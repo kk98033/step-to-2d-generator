@@ -26,6 +26,10 @@
 !experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/
 !experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/*.py
 !experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/ENGINE_MANIFEST.json
+!experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/
+!experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/*.py
+!experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/
+!experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/*.py
 !docs/
 !docs/generated/
 !docs/generated/api_graph.json

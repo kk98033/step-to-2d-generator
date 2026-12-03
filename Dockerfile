@@ -43,6 +43,8 @@ COPY web_app/backend/ /app/web_app/backend/
 COPY tools/ /app/tools/
 COPY experimental_lab/tolerance_extraction_audit/common/scripts/ /app/experimental_lab/tolerance_extraction_audit/common/scripts/
 COPY experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/ /app/experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/
+COPY experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/ /app/experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/
+COPY experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/ /app/experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/
 COPY docs/generated/api_graph.json /app/docs/generated/api_graph.json
 COPY --from=frontend-build /frontend/dist /app/web_app/frontend/dist
 
