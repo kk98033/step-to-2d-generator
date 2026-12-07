@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from web_app.backend.linux_resource_sampler import GpuSampler, LinuxResourceSampler
+
 
 class _FileTime(ctypes.Structure):
     _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
@@ -44,11 +46,13 @@ class _ProcessMemoryCountersEx(ctypes.Structure):
 
 
 class _SystemResourceSampler:
-    """Low-overhead Windows host/process sampler using native counters only."""
+    """Host/process sampler using Windows native counters or Linux procfs."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._last_cpu: tuple[int, int] | None = None
+        self._linux = LinuxResourceSampler()
+        self._gpu = GpuSampler()
 
     @staticmethod
     def _ticks(value: _FileTime) -> int:
@@ -69,6 +73,9 @@ class _SystemResourceSampler:
             "disk_percent": round(100.0 * (disk.total - disk.free) / disk.total, 3) if disk.total else None,
         }
         if os.name != "nt":
+            with self._lock:
+                result.update(self._linux.sample())
+                result.update(self._gpu.sample())
             return result
         with self._lock:
             idle, kernel, user = _FileTime(), _FileTime(), _FileTime()
@@ -113,6 +120,7 @@ class _SystemResourceSampler:
                     "process_working_set_bytes": int(counters.working_set_size),
                     "process_private_bytes": int(counters.private_usage),
                 })
+            result.update(self._gpu.sample())
         return result
 
 

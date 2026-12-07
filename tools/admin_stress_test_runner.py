@@ -10,11 +10,9 @@ run directory.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -85,68 +83,18 @@ def _health(url: str, timeout: float = 2.0) -> dict[str, Any]:
 
 
 class _WindowsSystemSampler:
-    """Small dependency-free Windows CPU and memory sampler."""
-
-    class _FileTime(ctypes.Structure):
-        _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
-
-    class _MemoryStatus(ctypes.Structure):
-        _fields_ = [
-            ("length", ctypes.c_uint32),
-            ("memory_load", ctypes.c_uint32),
-            ("total_physical", ctypes.c_uint64),
-            ("available_physical", ctypes.c_uint64),
-            ("total_page_file", ctypes.c_uint64),
-            ("available_page_file", ctypes.c_uint64),
-            ("total_virtual", ctypes.c_uint64),
-            ("available_virtual", ctypes.c_uint64),
-            ("available_extended_virtual", ctypes.c_uint64),
-        ]
+    """Compatibility wrapper sharing the live backend's cross-platform sampler."""
 
     def __init__(self) -> None:
-        self._previous: tuple[int, int, int] | None = None
-
-    @staticmethod
-    def _ticks(value: "_WindowsSystemSampler._FileTime") -> int:
-        return (int(value.high) << 32) | int(value.low)
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from web_app.backend.runtime_control_service import _SystemResourceSampler
+        self._sampler = _SystemResourceSampler()
 
     def sample(self) -> dict[str, Any]:
-        cpu_percent: float | None = None
-        if os.name == "nt":
-            idle = self._FileTime()
-            kernel = self._FileTime()
-            user = self._FileTime()
-            if ctypes.windll.kernel32.GetSystemTimes(
-                ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
-            ):
-                current = (self._ticks(idle), self._ticks(kernel), self._ticks(user))
-                if self._previous is not None:
-                    idle_delta = current[0] - self._previous[0]
-                    total_delta = (current[1] - self._previous[1]) + (current[2] - self._previous[2])
-                    if total_delta > 0:
-                        cpu_percent = round(100.0 * (1.0 - idle_delta / total_delta), 3)
-                self._previous = current
-
-            memory = self._MemoryStatus()
-            memory.length = ctypes.sizeof(self._MemoryStatus)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
-            memory_percent = float(memory.memory_load)
-            available_memory = int(memory.available_physical)
-            total_memory = int(memory.total_physical)
-        else:
-            memory_percent = 0.0
-            available_memory = 0
-            total_memory = 0
-
-        disk = shutil.disk_usage(REPO_ROOT)
-        return {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "cpu_percent": cpu_percent,
-            "memory_percent": memory_percent,
-            "memory_available_bytes": available_memory,
-            "memory_total_bytes": total_memory,
-            "disk_free_bytes": int(disk.free),
-        }
+        result = self._sampler.sample(REPO_ROOT)
+        result['at'] = result.pop('sampled_at')
+        return result
 
 
 def _invoke_worker(job: dict[str, Any], directory: Path, timeout_seconds: int) -> dict[str, Any]:
