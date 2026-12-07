@@ -43,6 +43,7 @@ from web_app.backend.presence_service import presence_service
 from web_app.backend.request_audit import audit_context
 from web_app.backend.stress_test_service import StressTestService
 from web_app.backend.runtime_control_service import RuntimeControlService
+from web_app.backend.stress_capacity_policy import CAD_CONCURRENCY_CEILING
 
 app = FastAPI(
     title="FORCECON STEP-to-2D API",
@@ -98,8 +99,9 @@ jobs: Dict[str, Dict[str, Any]] = {}
 jobs_lock = threading.RLock()
 ACTIVE_JOB_STATUSES = {"queued", "processing", "finalizing"}
 _initial_concurrency_limits = identity_store.cad_concurrency_limits()
-ANALYSIS_MAX_WORKERS = _initial_concurrency_limits["hard_limit"]
-ANNOTATION_MAX_CONCURRENCY = _initial_concurrency_limits["hard_limit"]
+# Threads are created lazily; actual admission remains governed by saved limits.
+ANALYSIS_MAX_WORKERS = CAD_CONCURRENCY_CEILING
+ANNOTATION_MAX_CONCURRENCY = CAD_CONCURRENCY_CEILING
 executor = ThreadPoolExecutor(max_workers=ANALYSIS_MAX_WORKERS, thread_name_prefix="cad-analysis")
 annotation_executor = ThreadPoolExecutor(
     max_workers=ANNOTATION_MAX_CONCURRENCY,
@@ -3497,6 +3499,10 @@ class AdminRestartRequest(BaseModel):
     force: bool = False
 
 
+class AdminApplyCapacityRequest(BaseModel):
+    mode: Literal['recommendation', 'verified_peak'] = 'recommendation'
+
+
 def _active_heavy_job_summary() -> Dict[str, int]:
     with jobs_lock:
         analysis_count = sum(job.get("status") in ACTIVE_JOB_STATUSES for job in jobs.values())
@@ -3841,36 +3847,31 @@ def admin_stop_stress_test(run_id: str, admin: CurrentUser = Depends(require_adm
 @app.post("/api/admin/stress-tests/{run_id}/apply-recommendation")
 def admin_apply_stress_recommendation(
     run_id: str,
+    payload: Optional[AdminApplyCapacityRequest] = Body(default=None),
     admin: CurrentUser = Depends(require_admin),
 ):
+    if stress_test_service.active_run_id:
+        raise HTTPException(status_code=409, detail='壓力測試執行中，請完成後再套用容量。')
     try:
-        recommendation = stress_test_service.recommendation(run_id)
-    except (ValueError, RuntimeError) as exc:
+        selection = stress_test_service.capacity_selection(run_id, payload.mode if isinstance(payload, AdminApplyCapacityRequest) else 'recommendation')
+    except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     current = identity_store.cad_concurrency_limits()
-    recommended_analysis = int(recommendation.get("recommended_analysis_concurrency") or 0)
-    recommended_annotation = int(
-        recommendation.get("recommended_annotation_concurrency")
-        or recommendation.get("recommended_active_heavy_users")
-        or 0
-    )
-    if recommended_analysis <= 0:
-        recommended_analysis = current["analysis_max_concurrency"]
-    if not (
-        1 <= recommended_analysis <= current["hard_limit"]
-        and 1 <= recommended_annotation <= current["hard_limit"]
-    ):
-        raise HTTPException(status_code=409, detail="Stress-test recommendation is outside the deployment limit")
+    recommended_analysis = selection['analysis_max_concurrency'] or current['analysis_max_concurrency']
+    recommended_annotation = selection['annotation_max_concurrency']
     settings = identity_store.set_cad_concurrency_limits(
         recommended_analysis,
         recommended_annotation,
         admin.id,
+        verified_hard_limit=max(recommended_analysis, recommended_annotation),
     )
     return {
         "status": "ok",
         "applied_from_run_id": run_id,
         "settings": settings,
-        "scope": "analysis_and_annotation" if recommendation.get("recommended_analysis_concurrency") else "annotation_max_concurrency",
+        "scope": selection['scope'],
+        "mode": selection['mode'],
+        "restart_required": False,
     }
 
 

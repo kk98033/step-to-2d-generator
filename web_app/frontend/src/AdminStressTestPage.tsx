@@ -47,6 +47,7 @@ type StressRun = {
     disk_free_bytes?: number;
   };
   recommendation?: Record<string, any>;
+  capacity_application?: Record<string, { available: boolean; reason?: string; analysis_max_concurrency?: number | null; annotation_max_concurrency?: number }>;
   report?: Record<string, any> | null;
   report_json_url?: string | null;
   report_markdown_url?: string | null;
@@ -277,11 +278,16 @@ export default function AdminStressTestPage() {
     setCurrent({ ...current, status: 'stopping' });
   };
 
-  const applyRecommendation = async () => {
-    if (!current?.report || !window.confirm('套用報告建議的智慧標註同時上限？目前分析上限不會變更。')) return;
+  const applyRecommendation = async (mode: 'recommendation' | 'verified_peak') => {
+    const target = current?.capacity_application?.[mode];
+    if (!current?.report || !target?.available) return;
+    const description = target.analysis_max_concurrency == null
+      ? `標註 ${target.annotation_max_concurrency}；分析容量保持不變`
+      : `分析 ${target.analysis_max_concurrency}、標註 ${target.annotation_max_concurrency}`;
+    if (!window.confirm(`套用${mode === 'verified_peak' ? '已驗證最高容量' : '報告建議容量'}：${description}？正式容量上限會依驗證結果同步調整，套用後立即生效。`)) return;
     setBusy(true);
     try {
-      const response = await axios.post(`${API_BASE}/api/admin/stress-tests/${current.run_id}/apply-recommendation`);
+      const response = await axios.post(`${API_BASE}/api/admin/stress-tests/${current.run_id}/apply-recommendation`, { mode });
       setConcurrency(response.data.settings);
       await load();
     } catch (reason) {
@@ -334,6 +340,7 @@ export default function AdminStressTestPage() {
 
   const report = current?.report || null;
   const recommendation = report?.recommendation || current?.recommendation || null;
+  const application = current?.capacity_application;
   const capacityPlanning = report?.capacity_planning || null;
   const assessments: any[] = recommendation?.level_assessments || [];
   const reportResults: any[] = report?.results || [];
@@ -519,10 +526,15 @@ export default function AdminStressTestPage() {
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {current?.report_json_url && <a href={current.report_json_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={15} />JSON</a>}
               {current?.report_markdown_url && <a href={current.report_markdown_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={15} />Markdown</a>}
-              <button onClick={applyRecommendation} disabled={busy || current?.status !== 'completed' || Number(recommendation.recommended_annotation_concurrency ?? recommendation.recommended_active_heavy_users ?? 0) < 1 || Number(recommendation.recommended_annotation_concurrency ?? recommendation.recommended_active_heavy_users ?? 0) > concurrency.hard_limit || Number(recommendation.recommended_analysis_concurrency || 1) > concurrency.hard_limit} title={(Number(recommendation.recommended_annotation_concurrency ?? recommendation.recommended_active_heavy_users ?? 0) > concurrency.hard_limit || Number(recommendation.recommended_analysis_concurrency || 1) > concurrency.hard_limit) ? `建議值超過目前正式服務硬上限 ${concurrency.hard_limit}` : undefined} style={{ ...buttonStyle, background: '#166534', borderColor: '#15803d' }}><Gauge size={15} />套用建議</button>
+              <button onClick={() => applyRecommendation('recommendation')} disabled={busy || current?.status !== 'completed' || !application?.recommendation?.available} title={application?.recommendation?.reason} style={{ ...buttonStyle, background: '#166534', borderColor: '#15803d' }}><Gauge size={15} />套用建議</button>
+              <button onClick={() => applyRecommendation('verified_peak')} disabled={busy || current?.status !== 'completed' || !application?.verified_peak?.available} title={application?.verified_peak?.reason} style={{ ...buttonStyle, background: '#2563eb', borderColor: '#2563eb' }}><Gauge size={15} />套用已驗證最高</button>
               <button onClick={restoreSettings} disabled={busy} style={{ ...buttonStyle, background: '#262626' }}><RotateCcw size={15} />還原測試前設定</button>
             </div>
-            {(Number(recommendation.recommended_annotation_concurrency ?? recommendation.recommended_active_heavy_users ?? 0) > concurrency.hard_limit || Number(recommendation.recommended_analysis_concurrency || 0) > concurrency.hard_limit) && <div style={{ color: '#fbbf24', fontSize: 12, maxWidth: 310 }}>建議值超過正式服務硬上限 {concurrency.hard_limit}，需要調整部署容量並重啟服務，因此不允許直接套用。</div>}
+            <div style={{ color: '#fbbf24', fontSize: 12, maxWidth: 400 }}>
+              {application?.verified_peak?.available
+                ? `最高已驗證組合：${application.verified_peak.analysis_max_concurrency == null ? '' : `分析 ${application.verified_peak.analysis_max_concurrency}、`}標註 ${application.verified_peak.annotation_max_concurrency}。套用時會同步調整正式容量上限，無需重啟；雙工作池以通過的混合負載組合為準。`
+                : application?.verified_peak?.reason || '正在檢查報告是否具備完整資源採樣與通過紀錄。'}
+            </div>
           </div>
         </section>}
 

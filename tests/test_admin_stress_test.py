@@ -273,12 +273,14 @@ class StressTestServiceTests(unittest.TestCase):
 
     def test_dual_recommendation_applies_both_work_pools(self):
         recommendation = {
-            "recommended_analysis_concurrency": 3,
-            "recommended_annotation_concurrency": 4,
+            "analysis_max_concurrency": 3,
+            "annotation_max_concurrency": 4,
+            "scope": "analysis_and_annotation", "mode": "recommendation",
         }
         applied = {"analysis_max_concurrency": 3, "annotation_max_concurrency": 4, "hard_limit": 8}
         with (
-            patch.object(server.stress_test_service, "recommendation", return_value=recommendation),
+            patch.object(server.stress_test_service, "capacity_selection", return_value=recommendation),
+            patch.object(type(server.stress_test_service), "active_run_id", new_callable=PropertyMock, return_value=None),
             patch.object(server.identity_store, "cad_concurrency_limits", return_value={
                 "analysis_max_concurrency": 4, "annotation_max_concurrency": 4, "hard_limit": 8,
             }),
@@ -288,7 +290,7 @@ class StressTestServiceTests(unittest.TestCase):
                 "stress-20261027-000000-abcdef",
                 admin=SimpleNamespace(id="admin-user"),
             )
-        setter.assert_called_once_with(3, 4, "admin-user")
+        setter.assert_called_once_with(3, 4, "admin-user", verified_hard_limit=4)
         self.assertEqual(response["scope"], "analysis_and_annotation")
 
 

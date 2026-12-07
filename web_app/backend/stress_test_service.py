@@ -15,6 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+from web_app.backend.stress_capacity_policy import capacity_options, select_capacity
+
 
 def _utc_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -309,6 +311,7 @@ class StressTestService:
             "requested_at": config.get("requested_at"),
             "settings_before": config.get("settings_before") or {},
             "report": report,
+            "capacity_application": capacity_options(report),
             "report_json_url": f"/api/files/_stress_tests/{run_id}/report.json" if report else None,
             "report_markdown_url": f"/api/files/_stress_tests/{run_id}/report.md" if report else None,
             "events": _read_events(run_dir),
@@ -381,3 +384,9 @@ class StressTestService:
         if report.get("status") != "completed":
             raise RuntimeError("Only a completed stress test can apply recommendations")
         return dict(report.get("recommendation") or {})
+
+    def capacity_selection(self, run_id: str, mode: str) -> dict[str, Any]:
+        path = self._run_dir(run_id) / 'report.json'
+        if not path.is_file():
+            raise ValueError('壓測尚未產生報告。')
+        return select_capacity(json.loads(path.read_text(encoding='utf-8')), mode)

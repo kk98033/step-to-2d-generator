@@ -205,6 +205,8 @@ def _run_round(
         analysis_workers=analysis_count, annotation_workers=annotation_count,
     )
     processes: list[dict[str, Any]] = []
+    sampler = _WindowsSystemSampler()
+    sampler.sample()  # Prime CPU deltas before workers begin, including short rounds.
     started = time.perf_counter()
     for index, job_kind in enumerate(job_kinds, start=1):
         worker_dir = round_dir / f"worker_{index}"
@@ -231,7 +233,6 @@ def _run_round(
             "workload": job_kind,
         })
 
-    sampler = _WindowsSystemSampler()
     health_samples: list[dict[str, Any]] = []
     resource_samples: list[dict[str, Any]] = []
     timed_out = False
