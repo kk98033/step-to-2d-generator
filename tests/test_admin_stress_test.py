@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, PropertyMock
 
-from tools.admin_stress_test_runner import _capacity_planning, _recommend
+from tools.admin_stress_test_runner import _capacity_planning, _recommend, _result_passed
 from tools import model_reanalysis_worker
 from tools.model_output_swap_worker import promote_reanalysis, replace_directory
 from web_app.backend import server
@@ -36,11 +36,11 @@ def _round(
 
 
 class StressRecommendationTests(unittest.TestCase):
-    def test_keeps_one_level_headroom_when_tested_ceiling_passes(self):
+    def test_recommends_an_actually_tested_level_when_throughput_keeps_improving(self):
         recommendation = _recommend([_round(1), _round(2), _round(3), _round(4)], 4)
         self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 4)
-        self.assertEqual(recommendation["recommended_active_heavy_users"], 3)
-        self.assertEqual(recommendation["headroom_policy"], "ONE_LEVEL_BELOW_TESTED_CEILING")
+        self.assertEqual(recommendation["recommended_active_heavy_users"], 4)
+        self.assertEqual(recommendation["headroom_policy"], "LOWEST_TESTED_LEVEL_WITHIN_95_PERCENT_OF_BEST_THROUGHPUT")
         self.assertFalse(recommendation["capacity_boundary_found"])
 
     def test_stops_contiguous_ceiling_at_first_failed_level(self):
@@ -55,10 +55,21 @@ class StressRecommendationTests(unittest.TestCase):
         self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 1)
         self.assertIn("MEMORY_PRESSURE_ABOVE_90", recommendation["level_assessments"][1]["reasons"])
 
-    def test_cpu_pressure_fails_level(self):
-        recommendation = _recommend([_round(1), _round(2, cpu=92.0)], 2)
-        self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 1)
-        self.assertIn("CPU_PRESSURE_ABOVE_85", recommendation["level_assessments"][1]["reasons"])
+    def test_cpu_full_utilization_does_not_fail_healthy_work(self):
+        recommendation = _recommend([_round(1), _round(2, cpu=100.0)], 2)
+        self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 2)
+        self.assertEqual(recommendation['level_assessments'][1]['reasons'], [])
+        self.assertTrue(_result_passed(_round(2, cpu=100)))
+        self.assertFalse(_result_passed(_round(2, cpu=100, memory=91)))
+        self.assertFalse(_result_passed(_round(2, cpu=100, failures=1)))
+
+    def test_throughput_plateau_chooses_lower_measured_concurrency(self):
+        results = [_round(1), _round(2), _round(4), _round(8)]
+        for result, rate in zip(results, (1, 1.95, 2, 1.9)):
+            result['throughput_jobs_per_second'] = rate
+        recommendation = _recommend(results, 8)
+        self.assertEqual(recommendation['verified_active_heavy_user_ceiling'], 8)
+        self.assertEqual(recommendation['recommended_active_heavy_users'], 2)
 
     def test_does_not_recommend_unverified_single_user_capacity(self):
         recommendation = _recommend([_round(1, failures=1)], 4)

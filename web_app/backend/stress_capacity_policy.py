@@ -46,7 +46,7 @@ def select_capacity(report: dict[str, Any], mode: str = 'recommendation') -> dic
                 or item.get('timed_out') or item.get('stop_requested') or item.get('safety_abort_reason')
                 or _number(health.get('availability_percent')) < 99.5
                 or not 0 <= _number(health.get('latency_p95_seconds')) <= 2
-                or resources['cpu_peak_percent'] >= 85 or resources['memory_peak_percent'] >= 90
+                or resources['memory_peak_percent'] >= 90
                 or _number(resources.get('minimum_disk_free_bytes')) < 1024 ** 3):
                 return False
         return True

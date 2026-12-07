@@ -55,10 +55,16 @@ class CapacityPolicyTests(unittest.TestCase):
             select_capacity(data, 'verified_peak')
 
     def test_failed_health_and_resource_thresholds_are_excluded(self):
-        for section, field, value in (('health', 'availability_percent', 90), ('health', 'latency_p95_seconds', 3), ('resources', 'cpu_peak_percent', 85), ('resources', 'memory_peak_percent', 90), ('resources', 'minimum_disk_free_bytes', 0)):
+        for section, field, value in (('health', 'availability_percent', 90), ('health', 'latency_p95_seconds', 3), ('resources', 'memory_peak_percent', 90), ('resources', 'minimum_disk_free_bytes', 0)):
             data = report()
             data['results'][-1][section][field] = value
             self.assertEqual(select_capacity(data, 'verified_peak')['analysis_max_concurrency'], 30)
+
+    def test_healthy_full_cpu_utilization_can_be_applied(self):
+        data = report()
+        for result in data['results']:
+            result['resources']['cpu_peak_percent'] = 100
+        self.assertEqual(select_capacity(data, 'verified_peak')['analysis_max_concurrency'], 31)
 
     def test_single_pool_peak_preserves_analysis_and_rejects_unverified_recommendation(self):
         data = {'status': 'completed', 'test_mode': 'annotation_capacity', 'rounds_per_level': 2,

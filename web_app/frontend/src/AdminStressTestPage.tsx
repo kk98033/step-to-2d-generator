@@ -162,7 +162,7 @@ function CapacityCharts({ assessments }: { assessments: any[] }) {
         <polyline points={line('memory')} fill="none" stroke="#34d399" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
       </svg>
       {axisLabels}
-      <div style={{ ...muted, display: 'flex', gap: 16 }}><span style={{ color: '#60a5fa' }}>CPU</span><span style={{ color: '#34d399' }}>記憶體</span><span style={{ color: '#f59e0b' }}>85% 警戒線</span></div>
+      <div style={{ ...muted, display: 'flex', gap: 16 }}><span style={{ color: '#60a5fa' }}>CPU</span><span style={{ color: '#34d399' }}>記憶體</span><span style={{ color: '#f59e0b' }}>85% 參考線（CPU 滿載不判失敗）</span></div>
     </div>
   </div>;
 }

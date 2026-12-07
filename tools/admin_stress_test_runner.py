@@ -26,7 +26,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKER = REPO_ROOT / "tools" / "cad_annotation_worker.py"
-SAFE_CPU_PEAK_PERCENT = 85.0
+THROUGHPUT_TARGET_RATIO = 0.95
 
 
 def _atomic_json(path: Path, payload: Any) -> None:
@@ -405,8 +405,6 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
             reasons.append("HEALTH_P95_ABOVE_2S")
         if maximum_memory >= 90.0:
             reasons.append("MEMORY_PRESSURE_ABOVE_90")
-        if maximum_cpu >= SAFE_CPU_PEAK_PERCENT:
-            reasons.append("CPU_PRESSURE_ABOVE_85")
         passed = not reasons
         level_assessments.append({
             "level": level,
@@ -431,12 +429,12 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
     if verified_ceiling <= 0:
         recommended = 0
         headroom_policy = "NO_SAFE_LEVEL_VERIFIED"
-    elif verified_ceiling >= max_tested and verified_ceiling > 1:
-        recommended = verified_ceiling - 1
-        headroom_policy = "ONE_LEVEL_BELOW_TESTED_CEILING"
     else:
-        recommended = verified_ceiling
-        headroom_policy = "HIGHEST_CONTIGUOUS_PASS"
+        stable = [item for item in level_assessments if item['passed'] and item['level'] <= verified_ceiling]
+        best_throughput = max(item['average_throughput_jobs_per_second'] for item in stable)
+        recommended = min(item['level'] for item in stable
+                          if item['average_throughput_jobs_per_second'] >= best_throughput * THROUGHPUT_TARGET_RATIO)
+        headroom_policy = "LOWEST_TESTED_LEVEL_WITHIN_95_PERCENT_OF_BEST_THROUGHPUT"
     capacity_boundary_found = bool(failed_levels)
     return {
         "verified_active_heavy_user_ceiling": verified_ceiling,
@@ -446,11 +444,9 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
         "headroom_policy": headroom_policy,
         "level_assessments": level_assessments,
         "note": (
-            "The first failing capacity level was found; the recommendation is for active CAD workers, "
-            "not logged-in or read-only users."
-            if capacity_boundary_found else
-            "No failing capacity level was found within the selected probe range. The verified value is "
-            "a lower bound, not the system limit; raise the probe range to continue."
+            "建議容量為穩定通過且達到已測最佳吞吐量 95% 的最小已測並行數。"
+            "CPU 使用率只作觀察，不因滿載判定失敗；錯誤、逾時、API 延遲與記憶體門檻仍有效。"
+            "已驗證最高值只代表本次模型與測試範圍，並非伺服器絕對容量。"
         ),
     }
 
@@ -462,7 +458,8 @@ def _result_passed(result: dict[str, Any]) -> bool:
         or result["health"]["availability_percent"] < 99.5
         or result["health"]["latency_p95_seconds"] > 2.0
         or float(result["resources"]["memory_peak_percent"] or 0.0) >= 90.0
-        or float(result["resources"]["cpu_peak_percent"] or 0.0) >= SAFE_CPU_PEAK_PERCENT
+        or result.get('stop_requested')
+        or result.get('safety_abort_reason')
     )
 
 
@@ -813,7 +810,7 @@ def run(config: dict[str, Any], run_dir: Path, status_path: Path, stop_path: Pat
             ],
             "analysis": analysis_recommendation,
             "annotation": annotation_recommendation,
-            "note": "分析池與標註池分別自動搜尋容量邊界，最後以兩者同時執行的混合負載驗證建議組合。",
+            "note": "分析與標註分別選取達到已測最佳吞吐量 95% 的最小穩定並行數，再以混合負載驗證組合。CPU 滿載本身不判失敗；已驗證最高值僅適用於本次測試範圍。",
         }
     else:
         for level in range(1, int(config["max_concurrency"]) + 1):
@@ -838,6 +835,7 @@ def run(config: dict[str, Any], run_dir: Path, status_path: Path, stop_path: Pat
     report = {
         "schema_version": 3,
         "method": "ADMIN_AUTO_DUAL_CAPACITY_V3" if test_mode == "auto_dual_capacity" else "ADMIN_ISOLATED_CAD_CAPACITY_SWEEP_V2",
+        "capacity_assessment_policy": "THROUGHPUT_SERVICE_HEALTH_V1",
         "test_mode": test_mode,
         "run_id": config["run_id"],
         "generated_at": datetime.now(timezone.utc).isoformat(),
