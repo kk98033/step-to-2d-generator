@@ -154,13 +154,22 @@ class StressTestService:
             key=lambda item: (source_info(item)[0], item.stat().st_size, item.name.lower()),
         )
         for path in ordered[:limit]:
-            relative = path.relative_to(self.repo_root).as_posix()
+            storage_root = "repo"
+            if path.is_relative_to(self.repo_root):
+                relative = path.relative_to(self.repo_root).as_posix()
+            elif path.is_relative_to(self.models_root):
+                storage_root = "models"
+                relative = path.relative_to(self.models_root).as_posix()
+            else:
+                storage_root = "output"
+                relative = path.relative_to(self.output_root).as_posix()
             fixture_id = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
             _priority, source = source_info(path)
             fixtures.append({
                 "id": fixture_id,
                 "name": path.name,
                 "relative_path": relative,
+                "storage_root": storage_root,
                 "bytes": path.stat().st_size,
                 "source": source,
                 "size_class": (
@@ -174,7 +183,13 @@ class StressTestService:
         fixture = next((item for item in self.fixture_catalog() if item["id"] == fixture_id), None)
         if fixture is None:
             raise ValueError("Unknown or unavailable stress-test fixture")
-        path = (self.repo_root / fixture["relative_path"]).resolve()
+        roots = {"repo": self.repo_root, "models": self.models_root, "output": self.output_root}
+        root = roots[fixture["storage_root"]]
+        path = (root / fixture["relative_path"]).resolve()
+        if not path.is_file() or not any(
+            path.is_relative_to(allowed) for allowed in (self.models_root, self.output_root)
+        ):
+            raise ValueError("Stress-test fixture is outside the configured model/output stores")
         return {**fixture, "path": str(path)}
 
     def start(
