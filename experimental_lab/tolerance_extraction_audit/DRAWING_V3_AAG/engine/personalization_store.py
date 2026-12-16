@@ -146,6 +146,7 @@ class V3PersonalizationStore:
                     part_name TEXT NOT NULL,
                     part_family TEXT NOT NULL,
                     material_process TEXT NOT NULL,
+                    render_id TEXT NOT NULL DEFAULT '',
                     structural_signature_json TEXT NOT NULL,
                     selections_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
@@ -177,6 +178,11 @@ class V3PersonalizationStore:
             if "total_instances_selected" not in h_cols:
                 conn.execute(
                     "ALTER TABLE v3_selection_habits ADD COLUMN total_instances_selected INTEGER NOT NULL DEFAULT 0"
+                )
+            s_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_drawing_snapshots)").fetchall()}
+            if "render_id" not in s_cols:
+                conn.execute(
+                    "ALTER TABLE v3_drawing_snapshots ADD COLUMN render_id TEXT NOT NULL DEFAULT ''"
                 )
             # Ensure default engineer profile exists
             conn.execute(
@@ -503,6 +509,7 @@ class V3PersonalizationStore:
         material_process: str,
         structural_signature: dict[str, Any],
         selections: Sequence[dict[str, Any]],
+        render_id: str = "",
     ) -> dict[str, Any]:
         sid = f"snap_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
@@ -511,17 +518,17 @@ class V3PersonalizationStore:
                 """
                 INSERT INTO v3_drawing_snapshots (
                     snapshot_id, profile_id, customer_id, part_name, part_family,
-                    material_process, structural_signature_json, selections_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    material_process, render_id, structural_signature_json, selections_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    sid, profile_id, customer_id, part_name, part_family, material_process,
+                    sid, profile_id, customer_id, part_name, part_family, material_process, render_id,
                     json.dumps(structural_signature, ensure_ascii=False),
                     json.dumps(list(selections), ensure_ascii=False),
                     now,
                 ),
             )
-            return {"snapshot_id": sid, "part_name": part_name, "created_at": now}
+            return {"snapshot_id": sid, "part_name": part_name, "render_id": render_id, "created_at": now}
 
     def find_similar_drawings(
         self,
@@ -536,22 +543,32 @@ class V3PersonalizationStore:
                 "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? ORDER BY created_at DESC LIMIT 60",
                 (profile_id,),
             ).fetchall()
+            cust_map = {
+                str(c["customer_id"]): str(c["name"])
+                for c in conn.execute("SELECT customer_id, name FROM v3_customers WHERE profile_id = ?", (profile_id,)).fetchall()
+            }
         matches: list[dict[str, Any]] = []
         for r in rows:
             sig = json.loads(r["structural_signature_json"])
             sim = _signature_similarity(structural_signature, sig)
             if sim >= min_similarity:
+                rid = str(r["render_id"] or "") if "render_id" in r.keys() else ""
+                cid = r["customer_id"]
                 matches.append({
                     "snapshot_id": r["snapshot_id"],
                     "part_name": r["part_name"],
                     "part_family": r["part_family"],
-                    "customer_id": r["customer_id"],
+                    "customer_id": cid,
+                    "customer_name": cust_map.get(str(cid), "個人通用") if cid else "個人通用",
                     "material_process": r["material_process"],
+                    "render_id": rid,
+                    "structural_signature": sig,
                     "similarity": sim,
                     "selections": json.loads(r["selections_json"]),
                     "created_at": r["created_at"],
                 })
-        matches.sort(key=lambda m: (-m["similarity"], m["created_at"]))
+        # Prefer highest similarity, and newest snapshot first on ties!
+        matches.sort(key=lambda m: (m["similarity"], m["created_at"]), reverse=True)
         return matches[:limit]
 
     # --- Learn-by-Demonstration Rules (Engineer × Customer AAG Topology Rules) ---

@@ -351,7 +351,21 @@ class V3EngineService:
                 shown_intents=enriched_analysis["intents"],
                 selected_items=selections,
             )
-            # Save drawing snapshot for Clone-from-Similar-Drawing
+            # Enrich selections with readable metadata for snapshot traceability (name/nominal/role/tol)
+            from .tolerance_engine import format_tolerance_value
+            enriched_snapshot_sels: list[dict[str, Any]] = []
+            for sel in selections:
+                it_meta = intents_by_id.get(sel.get("intent_id")) or sel.get("intent") or {}
+                tcfg = sel.get("tolerance_config")
+                tstr = format_tolerance_value(tcfg) if isinstance(tcfg, dict) and tcfg.get("mode") not in (None, "NONE") else ""
+                enriched_snapshot_sels.append({
+                    **sel,
+                    "name": sel.get("name") or it_meta.get("name") or sel.get("intent_id"),
+                    "measurement_role": sel.get("measurement_role") or it_meta.get("measurement_role") or "",
+                    "nominal_value": sel.get("nominal_value") or it_meta.get("nominal_value"),
+                    "tolerance_str": sel.get("tolerance_str") or tstr,
+                })
+            # Save drawing snapshot for Clone-from-Similar-Drawing with full render traceability
             snap = self.store.save_drawing_snapshot(
                 profile_id=profile_id,
                 customer_id=customer_id,
@@ -359,7 +373,8 @@ class V3EngineService:
                 part_family=fam,
                 material_process=material_process,
                 structural_signature=enriched_analysis["structural_signature"],
-                selections=selections,
+                selections=enriched_snapshot_sels,
+                render_id=render_id,
             )
             # Archive each selected feature that has an explicit tolerance AND learn user-picked face demonstrations!
             saved_demos = 0

@@ -79,10 +79,23 @@ export interface SimilarDrawing {
   part_name: string;
   part_family: string;
   customer_id: string | null;
+  customer_name?: string;
   material_process: string;
+  render_id?: string;
+  structural_signature?: {
+    part_family?: string;
+    bbox_sorted?: number[];
+    cylinder_count?: number;
+    hole_count?: number;
+    solid_count?: number;
+  };
   similarity: number;
   selections: Array<{
     intent_id: string;
+    name?: string;
+    measurement_role?: string;
+    nominal_value?: number;
+    tolerance_str?: string;
     view?: string;
     side?: string;
     fit_function?: string;

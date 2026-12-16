@@ -8,6 +8,7 @@ personalized tolerance, and 1:1 mm drawing capabilities.
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import sys
 import uuid
@@ -283,6 +284,9 @@ def _find_historical_drawing_file(drawing_ref: str) -> tuple[Path | None, str]:
 
     clean = Path(raw).stem
     candidates = [clean]
+    # Also strip trailing OCC part-export suffix like "_1" (e.g. 2AL0W5010H-R01_1 -> 2AL0W5010H-R01)
+    if re.search(r"_\d+$", clean):
+        candidates.append(re.sub(r"_\d+$", "", clean))
     if clean.upper().startswith("HIST") and "_" in clean:
         parts = clean.split("_")
         if len(parts) >= 2:
