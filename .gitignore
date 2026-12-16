@@ -111,6 +111,7 @@ docs/**
 !docs/generated/
 !docs/generated/api_graph.json
 experimental_lab/**/*.md
+!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/V3_API_AND_DEPLOYMENT_MAP.md
 experimental_lab/**/ARCHIVE/
 experimental_lab/**/DRAWING_V2_EXPERIMENT/runs/
 experimental_lab/**/DRAWING_V3_AAG/runs/
