@@ -252,16 +252,25 @@ class V3EngineService:
         if hstore is not None:
             try:
                 sig = analysis.get("structural_signature") or {}
-                bbox_sorted = sorted(float(v) for v in (sig.get("bbox_sorted") or []))
-                nom_anchors: dict[str, float] = {}
+                bbox_raw = sig.get("sorted_bbox_mm") or sig.get("bbox_sorted") or (analysis.get("aag_summary") or {}).get("size") or []
+                bbox_sorted = sorted(float(v) for v in bbox_raw)
+                nom_anchors: dict[str, Any] = {
+                    "diameters_mm": list(sig.get("diameters_mm") or []),
+                    "linears_mm": [],
+                }
                 if len(bbox_sorted) == 3:
                     nom_anchors["overall_height"] = bbox_sorted[0]
                     nom_anchors["overall_length"] = bbox_sorted[2]
                 for it in analysis["intents"]:
                     mr = str(it.get("measurement_role") or "").upper()
+                    dt = str(it.get("dim_type") or "").upper()
                     nv = float(it.get("nominal_value") or 0.0)
                     if nv <= 0:
                         continue
+                    if dt == "DIAMETER":
+                        nom_anchors["diameters_mm"].append(nv)
+                    elif dt == "LINEAR":
+                        nom_anchors["linears_mm"].append(nv)
                     if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr:
                         nom_anchors["outer_diameter"] = max(nom_anchors.get("outer_diameter", 0.0), nv)
                     elif "INNER_DIAMETER" in mr or "BORE" in mr:

@@ -93,7 +93,10 @@ export interface SimilarDrawing {
   verified_3d_count?: number;
   structural_signature?: {
     part_family?: string;
+    sorted_bbox_mm?: number[];
     bbox_sorted?: number[];
+    cyl_hole_count?: number;
+    cyl_shaft_count?: number;
     cylinder_count?: number;
     hole_count?: number;
     solid_count?: number;

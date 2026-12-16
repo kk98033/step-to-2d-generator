@@ -406,15 +406,40 @@ class HistoricalToleranceStoreV3:
         self,
         *,
         part_families: Optional[List[str]] = None,
-        nominal_anchors: Optional[Dict[str, float]] = None,
+        nominal_anchors: Optional[Dict[str, Any]] = None,
         limit: int = 5,
     ) -> List[Dict[str, Any]]:
-        """Find the most similar CORE_MECHANICAL Forcecon historical 2D drawings."""
+        """Find the most similar CORE_MECHANICAL Forcecon historical 2D drawings.
+
+        Compares:
+        1. Part family compatibility
+        2. Multi-diameter fingerprint overlap (all 3D diameters + swept outer envelope vs 2D Ø dims)
+        3. Overall envelope / linear dimension overlap (height / length / spans)
+        """
         anchors = nominal_anchors or {}
         target_len = float(anchors.get("overall_length") or 0.0)
         target_od = float(anchors.get("outer_diameter") or 0.0)
         target_id = float(anchors.get("inner_diameter") or 0.0)
         target_h = float(anchors.get("overall_height") or 0.0)
+        model_diams = sorted({
+            round(float(v), 2)
+            for v in (anchors.get("diameters_mm") or [])
+            if float(v) >= 1.0
+        })
+        # Include swept outer envelope (e.g. sculpted fan blade tip diameter from 3D bbox!)
+        if target_len >= 5.0 and all(abs(d - target_len) > 1.0 for d in model_diams):
+            model_diams.append(round(target_len, 2))
+        if target_od >= 1.0 and all(abs(d - target_od) > 0.5 for d in model_diams):
+            model_diams.append(round(target_od, 2))
+        model_linears = sorted({
+            round(float(v), 2)
+            for v in (anchors.get("linears_mm") or [])
+            if float(v) >= 0.5
+        })
+        for lv in (target_h, target_len):
+            if lv >= 0.5 and all(abs(x - lv) > 0.5 for x in model_linears):
+                model_linears.append(round(lv, 2))
+
         fam_set = {f.upper() for f in (part_families or [])}
 
         with self._connect() as conn:
@@ -428,7 +453,7 @@ class HistoricalToleranceStoreV3:
             ).fetchall()
             c_rows = conn.execute(
                 """
-                SELECT drawing_file, feature_role, nominal_value, prefix, upper_dev, lower_dev,
+                SELECT drawing_file, dimension_category, feature_role, nominal_value, prefix, upper_dev, lower_dev,
                        fit_class, tol_mode, is_critical_cpk, cpk_marker, evidence_tier, confidence
                 FROM tolerance_cases
                 WHERE drawing_domain = 'CORE_MECHANICAL' AND retrieval_eligible = 1
@@ -447,47 +472,68 @@ class HistoricalToleranceStoreV3:
             if not dcases:
                 continue
             fam = str(dr["part_family"] or "GENERAL").upper()
-            # Filter strictly to requested part families if provided & available
             fam_exact = fam in fam_set if fam_set else True
             if fam_set and not fam_exact:
                 continue
 
-            score = 0.45 if fam_exact else 0.25
+            # 1. Family base score (0.35)
+            score = 0.35 if fam_exact else 0.18
 
-            # Compare key nominal anchors against this historical drawing's extracted dimensions
-            anchor_scores: List[float] = []
-            def _best_role_sim(target_val: float, roles: set[str]) -> Optional[float]:
-                if target_val <= 0.1:
-                    return None
-                cands = [float(c["nominal_value"]) for c in dcases if c["feature_role"] in roles and float(c["nominal_value"]) > 0]
-                if not cands:
-                    return None
-                best_rel = min(abs(v - target_val) / max(1.0, target_val) for v in cands)
-                return max(0.0, 1.0 - min(1.0, best_rel / 0.35))
+            # 2. Multi-diameter fingerprint matching (0.38):
+            #    Check what fraction of this historical drawing's Ø dims exist on the 3D model!
+            dwg_diams = sorted({
+                round(float(c["nominal_value"]), 2)
+                for c in dcases
+                if c.get("dimension_category") == "DIAMETER" and float(c["nominal_value"]) >= 1.0
+            })
+            matched_diams: List[float] = []
+            diam_sim_val = 0.0
+            if dwg_diams and model_diams:
+                per_d_scores: List[float] = []
+                for dd in dwg_diams:
+                    best_err = min(abs(dd - md) for md in model_diams)
+                    tol_d = max(0.45, dd * 0.025)
+                    if best_err <= tol_d:
+                        matched_diams.append(dd)
+                        per_d_scores.append(1.0)
+                    else:
+                        rel = best_err / max(1.0, dd)
+                        per_d_scores.append(max(0.0, 1.0 - rel / 0.30))
+                diam_sim_val = sum(per_d_scores) / len(per_d_scores)
+                # Damp single-diameter coincidence slightly so an 8/9 match clearly outranks a 1/1 match
+                d_cov = min(1.0, (len(matched_diams) + 1.0) / 3.0) if matched_diams else 0.55
+                score += 0.38 * diam_sim_val * (0.65 + 0.35 * d_cov)
+            elif target_od > 0.1 or target_id > 0.1:
+                score += 0.12
 
-            for tval, rset in (
-                (target_len, {"overall_length", "step_length"}),
-                (target_od, {"outer_diameter", "shaft_od", "shaft_journal", "boss_od"}),
-                (target_id, {"bearing_bore", "bore_id", "mounting_hole"}),
-                (target_h, {"overall_height", "step_height", "wall_thickness", "plate_thickness"}),
-            ):
-                s_val = _best_role_sim(tval, rset)
-                if s_val is not None:
-                    anchor_scores.append(s_val)
-
-            if anchor_scores:
-                score += 0.40 * (sum(anchor_scores) / len(anchor_scores))
+            # 3. Envelope & linear dimension overlap (0.20)
+            dwg_linears = sorted({
+                round(float(c["nominal_value"]), 2)
+                for c in dcases
+                if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.5
+            })
+            lin_scores: List[float] = []
+            if dwg_linears and model_linears:
+                for dl in dwg_linears[:8]:
+                    best_err = min(abs(dl - ml) for ml in model_linears)
+                    rel = best_err / max(1.0, dl)
+                    lin_scores.append(1.0 if best_err <= max(0.4, dl * 0.03) else max(0.0, 1.0 - rel / 0.35))
+                # Focus on top-matching linear spans (since assembly drawings also have sub-assembly spans)
+                lin_scores.sort(reverse=True)
+                top_k = lin_scores[: max(1, min(4, len(lin_scores)))]
+                score += 0.20 * (sum(top_k) / len(top_k))
             else:
-                score += 0.18
+                score += 0.08
 
+            # 4. Richness / Verification bonus (up to 0.06)
             cpk_cnt = sum(1 for c in dcases if c.get("is_critical_cpk"))
             v3d_cnt = sum(1 for c in dcases if c.get("evidence_tier") == "VERIFIED_3D_AAG")
             if v3d_cnt > 0:
-                score += 0.06
-            if cpk_cnt > 0:
-                score += 0.04
-            if dr["material_process"] and dr["material_process"] != "UNKNOWN":
                 score += 0.03
+            if cpk_cnt > 0:
+                score += 0.02
+            if dr["material_process"] and dr["material_process"] != "UNKNOWN":
+                score += 0.01
 
             stem = Path(df).stem
             key_dims: List[Dict[str, Any]] = []
@@ -531,7 +577,9 @@ class HistoricalToleranceStoreV3:
                     "material_raw": str(dr["material_raw"] or ""),
                     "drawn_by": str(dr["drawn_by"] or ""),
                     "render_id": "",
-                    "similarity": round(min(0.98, score), 3),
+                    "matched_diameters_count": len(matched_diams),
+                    "total_diameters_count": len(dwg_diams),
+                    "similarity": round(min(0.99, score), 3),
                     "cpk_count": cpk_cnt,
                     "verified_3d_count": v3d_cnt,
                     "selections": key_dims,
@@ -539,5 +587,5 @@ class HistoricalToleranceStoreV3:
                 }
             )
 
-        scored.sort(key=lambda x: (-x["similarity"], -x["verified_3d_count"], -x["cpk_count"], x["part_name"]))
+        scored.sort(key=lambda x: (-x["similarity"], -x["matched_diameters_count"], -x["verified_3d_count"], x["part_name"]))
         return scored[:limit]

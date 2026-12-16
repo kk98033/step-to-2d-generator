@@ -988,11 +988,15 @@ export default function App() {
                                     ? `力致原圖 · 製程 ${simItem.material_process}${simItem.drawn_by ? ` · 繪圖 ${simItem.drawn_by}` : ''}${simItem.verified_3d_count ? ` · 3D核實 ${simItem.verified_3d_count}` : ''}`
                                     : `歸檔：${itemTime} · 客戶：${simItem.customer_name || '個人通用'} · 製程：${simItem.material_process}`}
                                 </div>
-                                {itemSig && itemSig.bbox_sorted && (
+                                {itemSig && (itemSig.sorted_bbox_mm || itemSig.bbox_sorted) && (
                                   <div style={{ color: '#94a3b8', marginTop: 1 }}>
                                     結構比對：族群 {itemSig.part_family || simItem.part_family} · 外框{' '}
-                                    {itemSig.bbox_sorted.map((v) => Number(v).toFixed(1)).join('×')} mm
-                                    {typeof itemSig.cylinder_count === 'number' ? ` · 圓柱 ${itemSig.cylinder_count}` : ''}
+                                    {(itemSig.sorted_bbox_mm || itemSig.bbox_sorted)!.map((v) => Number(v).toFixed(1)).join('×')} mm
+                                    {typeof itemSig.cyl_shaft_count === 'number'
+                                      ? ` · 軸/孔 ${itemSig.cyl_shaft_count}/${itemSig.cyl_hole_count ?? 0}`
+                                      : typeof itemSig.cylinder_count === 'number'
+                                        ? ` · 圓柱 ${itemSig.cylinder_count}`
+                                        : ''}
                                   </div>
                                 )}
                                 <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
