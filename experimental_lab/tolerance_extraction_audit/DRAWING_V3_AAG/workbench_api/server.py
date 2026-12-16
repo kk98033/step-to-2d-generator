@@ -285,14 +285,19 @@ def _find_historical_drawing_file(drawing_ref: str) -> tuple[Path | None, str]:
     clean = Path(raw).stem
     candidates = [clean]
     # Also strip trailing OCC part-export suffix like "_1" (e.g. 2AL0W5010H-R01_1 -> 2AL0W5010H-R01)
-    if re.search(r"_\d+$", clean):
-        candidates.append(re.sub(r"_\d+$", "", clean))
+    no_idx = re.sub(r"_\d+$", "", clean)
+    if no_idx != clean:
+        candidates.append(no_idx)
     if clean.upper().startswith("HIST") and "_" in clean:
         parts = clean.split("_")
         if len(parts) >= 2:
             candidates.insert(0, parts[1])
-    if "-" in clean:
-        candidates.append(clean.rsplit("-", 1)[0])
+    # Extract embedded Forcecon part number like 2AC084010H or 2AC085010H from MOTOR_CASING-2AC084010H_1
+    m_fc = re.search(r"([0-9][A-Z0-9]{6,11})", no_idx.upper())
+    if m_fc and m_fc.group(1) not in candidates:
+        candidates.append(m_fc.group(1))
+    if "-" in no_idx:
+        candidates.append(no_idx.rsplit("-", 1)[0])
 
     # 1. Check existing SVG cache first (instant)
     if COMPANY_SVG_CACHE.is_dir():
@@ -328,6 +333,41 @@ def _find_historical_drawing_file(drawing_ref: str) -> tuple[Path | None, str]:
     return None, ""
 
 
+def _find_latest_personal_render_png(drawing_ref: str) -> Path | None:
+    """Locate the latest archived V3 rendered PNG for a personal drawing snapshot / part_name."""
+    clean = Path(str(drawing_ref or "").strip()).stem.lower()
+    if not clean or not RENDERS_DIR.is_dir():
+        return None
+    # Map part filename stem -> model_id prefix (e.g. AL0W_BLADE_H-R01_1 -> blade_al)
+    matched_prefixes = [clean]
+    for m in _builtin_models():
+        fn_stem = Path(m["filename"]).stem.lower()
+        mid = m["model_id"].lower()
+        if clean == fn_stem or clean == mid or fn_stem.startswith(clean):
+            if mid not in matched_prefixes:
+                matched_prefixes.insert(0, mid)
+
+    # Also check any archived personal cases with render_id for this part_name
+    try:
+        for pc in service.store.list_personal_cases():
+            if Path(str(pc.get("part_name") or "")).stem.lower() == clean and pc.get("render_id"):
+                p = RENDERS_DIR / Path(str(pc["render_id"])).name / "v3_multiview.png"
+                if p.is_file():
+                    return p
+    except Exception:
+        pass
+
+    # Fallback: latest rendered folder matching {model_id}_*
+    for pref in matched_prefixes:
+        hits = sorted(
+            (d / "v3_multiview.png" for d in RENDERS_DIR.glob(f"{pref}_*") if (d / "v3_multiview.png").is_file()),
+            key=lambda p: -p.stat().st_mtime,
+        )
+        if hits:
+            return hits[0]
+    return None
+
+
 @app.get("/api/v3/reference-drawing/{drawing_ref}")
 def get_reference_drawing(drawing_ref: str, render_id: str | None = None):
     """Serve either a personal archived V3 render PNG or a company historical reference drawing."""
@@ -340,6 +380,12 @@ def get_reference_drawing(drawing_ref: str, render_id: str | None = None):
     found, media_type = _find_historical_drawing_file(drawing_ref)
     if found is not None and found.is_file():
         return FileResponse(str(found), media_type=media_type)
+
+    # Fallback for personal snapshots (old snapshots without render_id or custom uploaded STEP models)
+    personal_fallback = _find_latest_personal_render_png(drawing_ref)
+    if personal_fallback is not None and personal_fallback.is_file():
+        return FileResponse(str(personal_fallback), media_type="image/png")
+
     raise HTTPException(status_code=404, detail=f"找不到對應的歷史參考圖面：{drawing_ref}")
 
 
