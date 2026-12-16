@@ -154,6 +154,8 @@ async def upload_step(file: UploadFile = File(...)):
     target = UPLOADS_DIR / name
     with target.open("wb") as out:
         shutil.copyfileobj(file.file, out)
+    # Evict stale cached shape/AAG if user overwrote an uploaded file with the same filename
+    service._shape_cache.pop(str(target.resolve()), None)
     mid = "up_" + hashlib.sha1(name.encode("utf-8")).hexdigest()[:10]
     return {"model_id": mid, "name": target.stem, "filename": name, "source": "uploaded"}
 
@@ -250,6 +252,13 @@ def download_render_file(render_id: str, filename: str):
     target = (RENDERS_DIR / render_id / safe_name).resolve()
     if not str(target).startswith(str(RENDERS_DIR.resolve())) or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found")
+    # Open PDF/PNG/SVG inline in browser tabs; force download attachment only for CAD DXF files
+    if safe_name.lower().endswith(".pdf"):
+        return FileResponse(str(target), media_type="application/pdf")
+    if safe_name.lower().endswith(".png"):
+        return FileResponse(str(target), media_type="image/png")
+    if safe_name.lower().endswith(".svg"):
+        return FileResponse(str(target), media_type="image/svg+xml")
     return FileResponse(str(target), filename=safe_name)
 
 

@@ -434,11 +434,15 @@ def _draw_linear_dimension_outside(
 
     # Estimated text half-width (wider when stacked tolerance is present!)
     est_half_w = txt_h * (5.2 if upper_dev is not None else 2.6)
+    ux, uy = dx / span, dy / span
+    from .quality_audit import _segments_intersect_box
 
-    # Try progressive exterior rails until zero text collision and zero line-through-text hit
+    # Try progressive exterior rails + lateral offsets until ZERO text collision, ZERO self-cut, and ZERO cross-cut!
     dim_entity = None
-    for bump in range(12):
-        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + bump) * rail_step
+    for bump in range(18):
+        rail_bump = bump // 2
+        lateral_step = 0.0 if bump < 2 else (1.0 if bump % 2 == 0 else -1.0) * ((bump // 2) * (est_half_w * 0.75))
+        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + rail_bump) * rail_step
         raw_nx, raw_ny = -dy / span, dx / span
         sign = 1.0 if (raw_nx * nx + raw_ny * ny) >= 0 else -1.0
         dim = msp.add_aligned_dim(
@@ -451,32 +455,34 @@ def _draw_linear_dimension_outside(
             dxfattribs={"layer": "DIM"},
         )
         dim_line_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
-        above_shift = txt_h * (1.25 if upper_dev is not None else 0.95)
+        above_shift = txt_h * (1.60 if upper_dev is not None else 1.35)
         if parallel:
             # Place text cleanly beyond far side with full half-width clearance so zero lines touch it!
             if side_u == "RIGHT":
-                tx = x1 + est_half_w + 3.5 * inv_s + bump * 2.5 * inv_s
-                ty = dim_line_mid[1] + above_shift
+                tx = x1 + est_half_w + 3.8 * inv_s + rail_bump * 3.0 * inv_s
+                ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
             elif side_u == "LEFT":
-                tx = x0 - est_half_w - 3.5 * inv_s - bump * 2.5 * inv_s
-                ty = dim_line_mid[1] + above_shift
+                tx = x0 - est_half_w - 3.8 * inv_s - rail_bump * 3.0 * inv_s
+                ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
             elif side_u == "TOP":
-                tx = dim_line_mid[0] + above_shift
-                ty = y1 + txt_h * 2.2 + 3.5 * inv_s + bump * 2.5 * inv_s
+                tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
+                ty = y1 + txt_h * 2.4 + 3.8 * inv_s + rail_bump * 3.0 * inv_s
             else:
-                tx = dim_line_mid[0] + above_shift
-                ty = y0 - txt_h * 2.2 - 3.5 * inv_s - bump * 2.5 * inv_s
+                tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
+                ty = y0 - txt_h * 2.4 - 3.8 * inv_s - rail_bump * 3.0 * inv_s
             dim.set_location((tx, ty), leader=False, relative=False)
-        elif span < txt_h * 3.2:
-            ux, uy = dx / span, dy / span
-            tx = p2[0] + nx * dist + ux * (est_half_w + 2.2 * inv_s)
-            ty = p2[1] + ny * dist + uy * (est_half_w + 2.2 * inv_s) + (above_shift if abs(nx) < 0.5 else 0.0)
+        elif span < txt_h * 3.6:
+            # Narrow span: offset text completely outside p2 along dimension direction AND above dim line!
+            shift_sign = 1.0 if (bump % 2 == 0) else -1.0
+            base_pt = p2 if shift_sign > 0 else p1
+            extra_out = (est_half_w + 3.0 * inv_s) + (bump // 2) * (2.5 * inv_s)
+            tx = base_pt[0] + nx * (dist + above_shift) + ux * (shift_sign * extra_out)
+            ty = base_pt[1] + ny * (dist + above_shift) + uy * (shift_sign * extra_out)
             dim.set_location((tx, ty), leader=False, relative=False)
-        elif upper_dev is not None:
-            # Lift stacked tolerance MTEXT cleanly above the dimension line so lower tolerance never touches it
-            lift = txt_h * 1.45
-            tx = dim_line_mid[0] + nx * lift
-            ty = dim_line_mid[1] + ny * lift
+        else:
+            # Always lift text cleanly above the dimension line (prevents 1:2 scale MTEXT self-cut!)
+            tx = dim_line_mid[0] + nx * above_shift + ux * lateral_step
+            ty = dim_line_mid[1] + ny * above_shift + uy * lateral_step
             dim.set_location((tx, ty), leader=False, relative=False)
 
         dim.render()
@@ -487,33 +493,45 @@ def _draw_linear_dimension_outside(
             dim_entity = dim.dimension
             break
         tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
-        pad = 0.8 * inv_s
+        pad = 0.9 * inv_s
         collides = any(_boxes_overlap(tbox, ob, pad=pad) for ob in occupied_text_boxes)
         cx, cy = 0.5 * (tbox[0] + tbox[2]), 0.5 * (tbox[1] + tbox[3])
         inside_part = (x0 - 0.1 * inv_s < cx < x1 + 0.1 * inv_s) and (y0 - 0.1 * inv_s < cy < y1 + 0.1 * inv_s)
-        # Also ensure NONE of this dimension's own lines cut through its own text!
-        from .quality_audit import _segments_intersect_box
-        self_cut = any(
-            e.dxftype() == "LINE"
-            and _segments_intersect_box((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)), tbox)
+        virt_lines = [
+            ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
             for e in virt
+            if e.dxftype() == "LINE"
+        ]
+        # Check BOTH self-cut AND cross-cut against all previously placed text boxes!
+        self_cut = any(_segments_intersect_box(s, en, tbox) for s, en in virt_lines)
+        cross_cut = any(
+            _segments_intersect_box(s, en, ob)
+            for s, en in virt_lines
+            for ob in occupied_text_boxes
         )
-        if not collides and not inside_part and not self_cut:
+        if not collides and not inside_part and not self_cut and not cross_cut:
             occupied_text_boxes.append(tbox)
             dim_entity = dim.dimension
             break
         msp.delete_entity(dim.dimension)
 
     if dim_entity is None:
-        # Final fallback on far outer rail
-        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + 10) * rail_step
+        # Final safe fallback on guaranteed clear outer rail with lifted text
+        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + 12) * rail_step
         raw_nx, raw_ny = -dy / span, dx / span
         sign = 1.0 if (raw_nx * nx + raw_ny * ny) >= 0 else -1.0
         dim = msp.add_aligned_dim(
             p1=p1, p2=p2, distance=sign * dist, text=cad_text,
             dimstyle="EZDXF", override=dict(base_override), dxfattribs={"layer": "DIM"},
         )
+        above_shift = txt_h * (1.70 if upper_dev is not None else 1.45)
+        dim_line_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
+        dim.set_location((dim_line_mid[0] + nx * above_shift, dim_line_mid[1] + ny * above_shift), leader=False, relative=False)
         dim.render()
+        t_ents = [e for e in dim.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
+        ext = bbox.extents(t_ents)
+        if ext.has_data:
+            occupied_text_boxes.append((float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y)))
         dim_entity = dim.dimension
 
     dim_entity.set_xdata(APPID, [(1000, json.dumps(metadata, ensure_ascii=False))])
@@ -599,11 +617,18 @@ def _draw_circular_diameter(
         ext = bbox.extents(t_ents)
         if ext.has_data:
             tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
-            if not any(_boxes_overlap(tbox, ob, pad=0.8 * inv_s) for ob in occupied_text_boxes):
+            from .quality_audit import _segments_intersect_box
+            elbow_pt = (elbow_x, elbow_y)
+            land_pt = (elbow_x + land_dir * (11.5 * inv_s), elbow_y)
+            leader_cuts = any(
+                _segments_intersect_box(mpoint, elbow_pt, ob) or _segments_intersect_box(elbow_pt, land_pt, ob)
+                for ob in occupied_text_boxes
+            )
+            if not any(_boxes_overlap(tbox, ob, pad=0.9 * inv_s) for ob in occupied_text_boxes) and not leader_cuts:
                 occupied_text_boxes.append(tbox)
                 dim_entity = dim.dimension
                 chosen_rim = mpoint
-                chosen_elbow = (elbow_x, elbow_y)
+                chosen_elbow = elbow_pt
                 chosen_cos = land_dir
                 break
             msp.delete_entity(dim.dimension)
@@ -917,8 +942,15 @@ def render_v3_drawing(
             rail_counts: dict[str, int] = {}
             circ_angle_idx = 0
 
-            # Shorter dimensions go on inner rails; larger overall dimensions go on outer rails
-            items.sort(key=lambda pair: float(pair[1].get("nominal_value") or 0.0))
+            # Place LINEAR dimensions first (short-to-long on inner-to-outer rails), then CIRCULAR/ANGULAR/CALLOUT
+            # around them so radial leaders never sit in the path of linear extension lines!
+            def _render_order_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, float]:
+                anc = (pair[1].get("anchors_by_view") or {}).get(v) or {}
+                m_str = str(anc.get("mode") or "TRUE_LINEAR")
+                grp = 0 if m_str in ("TRUE_LINEAR", "SIDE_LINEAR_DIAMETER") else 1
+                return (grp, float(pair[1].get("nominal_value") or 0.0))
+
+            items.sort(key=_render_order_key)
 
             for sel, intent in items:
                 anchors_map = intent.get("anchors_by_view") or {}

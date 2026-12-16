@@ -139,7 +139,10 @@ class V3EngineService:
             if matched_prior is not None:
                 p_hist = float(matched_prior["presence_rate"])
                 cpk_boost = 0.08 if int(matched_prior.get("cpk_count", 0)) > 0 else 0.0
-                p0 = min(0.95, p_hist + cpk_boost)
+                # Core envelope features (priority >= 88, e.g. outer diameter / inner bore / overall height)
+                # get a modest cold-start prior floor so assembly-heavy families like blades still precheck core dims
+                base_p = max(p_hist, 0.56) if priority >= 88 else p_hist
+                p0 = min(0.95, base_p + cpk_boost)
                 hist_cap = max(1, min(4, int(math.ceil(float(matched_prior.get("avg_per_dwg", 1.5))))))
             else:
                 # Fallback prior for geometry roles not yet present in 2D archive (e.g. radial slot angles)

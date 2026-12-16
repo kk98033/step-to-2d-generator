@@ -197,7 +197,10 @@ export default function App() {
       setCustomers(listRes.customers);
       setCustomerId(created.customer_id);
       setNewCustomerName('');
-      setStatusMessage(`已建立客戶分類：${created.name}`);
+      if (activeModelId) {
+        await selectModel(activeModelId, created.customer_id);
+      }
+      setStatusMessage(`已建立並切換至客戶分類：${created.name}`);
     } catch (e: any) {
       setErrorMessage(e.message);
     }
@@ -299,8 +302,9 @@ export default function App() {
     }
   };
 
-  const handleRecommendTolerances = async () => {
+  const handleRecommendTolerances = async (overrideSource?: 'v3_historical' | 'legacy') => {
     if (!activeModelId) return;
+    const srcUse = overrideSource || companySource;
     setLoadingTol(true);
     setErrorMessage(null);
     try {
@@ -314,7 +318,7 @@ export default function App() {
         fit_functions: fitMap,
         extra_intents: pickedIntents,
         include_company_cases: includeCompanyCases,
-        company_source: companySource,
+        company_source: srcUse,
       });
       setRecommendations(res.recommendations);
       // Pre-attach recommended tolerance configs on Tier 1 & Tier 2 items
@@ -767,7 +771,7 @@ export default function App() {
               <button
                 type="button"
                 disabled={!activeModelId || loadingTol}
-                onClick={handleRecommendTolerances}
+                onClick={() => handleRecommendTolerances()}
                 style={{
                   flex: 1,
                   display: 'flex',
@@ -833,7 +837,12 @@ export default function App() {
               <div style={{ display: 'flex', gap: 4 }}>
                 <button
                   type="button"
-                  onClick={() => setCompanySource('v3_historical')}
+                  onClick={() => {
+                    setCompanySource('v3_historical');
+                    if (activeModelId && Object.keys(recommendations).length > 0) {
+                      handleRecommendTolerances('v3_historical');
+                    }
+                  }}
                   style={{
                     padding: '2px 7px',
                     background: companySource === 'v3_historical' ? '#2563eb' : '#262626',
@@ -849,7 +858,12 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setCompanySource('legacy')}
+                  onClick={() => {
+                    setCompanySource('legacy');
+                    if (activeModelId && Object.keys(recommendations).length > 0) {
+                      handleRecommendTolerances('legacy');
+                    }
+                  }}
                   style={{
                     padding: '2px 7px',
                     background: companySource === 'legacy' ? '#2563eb' : '#262626',
@@ -1181,7 +1195,8 @@ export default function App() {
                                   border: `1px solid ${ov.view === vb.id ? '#2563eb' : '#404040'}`,
                                   background: ov.view === vb.id ? '#2563eb' : '#262626',
                                   color: '#ffffff',
-                                  cursor: 'pointer',
+                                  opacity: supported ? 1 : 0.35,
+                                  cursor: supported ? 'pointer' : 'not-allowed',
                                 }}
                               >
                                 {vb.label}

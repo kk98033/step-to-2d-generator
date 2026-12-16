@@ -92,6 +92,20 @@ def _project_anchors_by_view(
                     "projected_length": proj_len,
                 }
                 scored_views.append((1.2 if view_name == "front" else 1.0, view_name))
+            elif dim_type == "ANGULAR":
+                mid = (0.5 * (q1[0] + q2[0]), 0.5 * (q1[1] + q2[1]))
+                base_ang = math.degrees(math.atan2(q2[1] - q1[1], q2[0] - q1[0])) if proj_len > 1e-4 else 0.0
+                anchors_by_view[view_name] = {
+                    "mode": "ANGULAR_RAYS",
+                    "center": [mid[0], mid[1]],
+                    "angle_start_deg": round(base_ang, 3),
+                    "angle_end_deg": round(base_ang + float(nominal), 3),
+                    "radius": max(4.0, 0.5 * proj_len),
+                    "p1": [q1[0], q1[1]],
+                    "p2": [q2[0], q2[1]],
+                    "projected_length": proj_len,
+                }
+                scored_views.append((1.3 if view_name == "front" else 1.1, view_name))
             elif nominal > 1e-6 and abs(proj_len - nominal) <= max(0.03, nominal * 0.015):
                 anchors_by_view[view_name] = {
                     "mode": "TRUE_LINEAR",

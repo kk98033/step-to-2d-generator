@@ -48,11 +48,20 @@ function CameraController({
 
   useEffect(() => {
     const dist = Math.max(radius * 2.6, 12);
-    if (preset === 'front') camera.position.set(0, -dist, 0);
-    else if (preset === 'top') camera.position.set(0, 0, dist);
-    else if (preset === 'right') camera.position.set(dist, 0, 0);
-    else camera.position.set(dist * 0.72, -dist * 0.72, dist * 0.62);
-    camera.up.set(0, 0, 1);
+    if (preset === 'front') {
+      camera.up.set(0, 0, 1);
+      camera.position.set(0, -dist, 0);
+    } else if (preset === 'top') {
+      // Avoid gimbal lock: camera.up must NOT be parallel to (0, 0, dist)
+      camera.up.set(0, 1, 0);
+      camera.position.set(0, 0, dist);
+    } else if (preset === 'right') {
+      camera.up.set(0, 0, 1);
+      camera.position.set(dist, 0, 0);
+    } else {
+      camera.up.set(0, 0, 1);
+      camera.position.set(dist * 0.72, -dist * 0.72, dist * 0.62);
+    }
     camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     if (controlsRef.current) {
@@ -98,6 +107,12 @@ function SolidFaceMesh({
     g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     return g;
   }, [mesh, center]);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
 
   // Fast triangle index -> face_id lookup
   const triToFace = useMemo(() => {
