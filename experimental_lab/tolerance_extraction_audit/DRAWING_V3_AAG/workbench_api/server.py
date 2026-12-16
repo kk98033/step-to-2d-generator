@@ -88,6 +88,7 @@ class RecommendRequest(BaseModel):
     fit_functions: dict[str, str] = {}
     extra_intents: list[dict[str, Any]] = []
     include_company_cases: bool = True
+    company_source: str = "auto"
 
 
 class RenderRequest(BaseModel):
@@ -200,9 +201,16 @@ def recommend_model_tolerances(model_id: str, req: RecommendRequest):
             material_process=req.material_process,
             fit_functions=req.fit_functions,
             include_company_cases=req.include_company_cases,
+            company_source=req.company_source,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/v3/historical-db/stats")
+def get_historical_db_stats():
+    """Return live stats of the isolated V3 Intelligent Historical SQLite corpus."""
+    return service.tolerance.get_historical_db_stats()
 
 
 @app.post("/api/v3/models/{model_id}/render")

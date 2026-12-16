@@ -16,6 +16,104 @@ from auto_2d_drawing.tolerance.case_base import FeatureCaseBase
 from auto_2d_drawing.tolerance.iso_tolerance_table import lookup_iso_fit_deviation
 
 from .personalization_store import V3PersonalizationStore
+try:
+    from ..historical_v3.schema_store import DEFAULT_V3_HIST_DB, HistoricalToleranceStoreV3
+except ImportError:
+    from historical_v3.schema_store import DEFAULT_V3_HIST_DB, HistoricalToleranceStoreV3
+
+
+def lookup_iso_286(nominal: float, fit_class: str) -> tuple[float, float] | None:
+    """Thin wrapper returning (upper_dev, lower_dev) in mm for ISO 286 fit codes."""
+    res = lookup_iso_fit_deviation(nominal, fit_class)
+    if res is None:
+        return None
+    return (float(res[0]), float(res[1]))
+
+
+_V3_ROLE_MAP: dict[str, list[str]] = {
+    "INNER_DIAMETER": ["bearing_bore", "bore_id", "mounting_hole", "pin_hole"],
+    "HOLE_DIAMETER": ["mounting_hole", "pin_hole", "bearing_bore", "bore_id"],
+    "BEARING_BORE": ["bearing_bore", "bore_id"],
+    "OUTER_DIAMETER": ["outer_diameter", "shaft_od", "shaft_journal", "boss_od"],
+    "SHAFT_DIAMETER": ["shaft_journal", "shaft_od", "outer_diameter"],
+    "BOSS_DIAMETER": ["boss_od", "outer_diameter", "shaft_od"],
+    "PCD": ["hole_pcd"],
+    "HOLE_PCD": ["hole_pcd"],
+    "HOLE_PITCH": ["hole_pitch"],
+    "CENTER_DISTANCE": ["hole_pitch"],
+    "OVERALL_LENGTH": ["overall_length", "overall_height", "overall_width"],
+    "OVERALL_HEIGHT": ["overall_height", "overall_length", "step_height"],
+    "OVERALL_WIDTH": ["overall_length", "overall_width", "overall_height"],
+    "WALL_THICKNESS": ["wall_thickness", "plate_thickness"],
+    "RADIAL_WALL": ["wall_thickness", "plate_thickness"],
+    "STEP_LENGTH": ["step_length", "locating_shoulder", "step_height", "planar_span"],
+    "AXIAL_SPAN": ["step_length", "overall_length", "step_height", "planar_span"],
+    "GROOVE_WIDTH": ["retaining_ring_groove"],
+    "CHAMFER": ["pilot_chamfer"],
+    "FILLET": ["transition_fillet", "arc_profile_radius"],
+    "RADIUS": ["transition_fillet", "arc_profile_radius"],
+    "ANGLE": ["angular_feature", "pilot_chamfer"],
+}
+
+_UI_MAT_TO_HIST_MAT: dict[str, set[str]] = {
+    "GRINDING_SHAFT": {"STEEL_TURNED", "BRASS_TURNED", "SINTERED_BEARING"},
+    "STAMPING_METAL": {"SHEET_METAL", "COPPER_FORMED"},
+    "INJECTION_PLASTIC": {"PLASTIC_INJECTION"},
+    "CNC_MACHINING": {"ALUMINUM_CNC", "STEEL_TURNED", "BRASS_TURNED"},
+    "DIE_CASTING": {"DIE_CAST_AL"},
+}
+
+
+def _target_hist_roles(dim_type: str, measurement_role: str) -> list[str]:
+    mr = measurement_role.upper()
+    if mr in _V3_ROLE_MAP:
+        return _V3_ROLE_MAP[mr]
+    for key, roles in _V3_ROLE_MAP.items():
+        if key in mr:
+            return roles
+    if dim_type == "DIAMETER":
+        if any(k in mr for k in ("INNER", "HOLE", "BORE")):
+            return ["bearing_bore", "bore_id", "mounting_hole", "pin_hole"]
+        return ["shaft_journal", "shaft_od", "outer_diameter", "boss_od"]
+    if dim_type == "RADIUS":
+        return ["transition_fillet", "arc_profile_radius"]
+    if dim_type == "CHAMFER":
+        return ["pilot_chamfer"]
+    if dim_type == "ANGULAR":
+        return ["angular_feature", "pilot_chamfer"]
+    return ["planar_span", "step_height", "step_length", "wall_thickness", "overall_length", "overall_height"]
+
+
+def _hist_row_to_tol_config(row: dict[str, Any]) -> dict[str, Any]:
+    mode = str(row.get("tol_mode") or "NONE")
+    up = row.get("upper_dev")
+    lo = row.get("lower_dev")
+    fit = row.get("fit_class") or ""
+    if mode == "FIT" and fit:
+        return {
+            "mode": "FIT",
+            "fit_class": fit,
+            "upper_dev": float(up or 0.0),
+            "lower_dev": float(lo or 0.0),
+            "source": row.get("tol_source") or "V3_HIST",
+        }
+    if up is not None and lo is not None:
+        u, l = float(up), float(lo)
+        if abs(u + l) < 1e-6 and u > 0:
+            return {
+                "mode": "CUSTOM_SYMMETRIC",
+                "dev": round(abs(u), 5),
+                "upper_dev": round(u, 5),
+                "lower_dev": round(l, 5),
+                "source": row.get("tol_source") or "V3_HIST",
+            }
+        return {
+            "mode": "CUSTOM_LIMITS",
+            "upper_dev": round(u, 5),
+            "lower_dev": round(l, 5),
+            "source": row.get("tol_source") or "V3_HIST",
+        }
+    return {"mode": "NONE"}
 
 
 MATERIAL_PROCESSES = {
@@ -141,11 +239,37 @@ def _iso_context_recommendation(
 class V3ToleranceEngine:
     """5-layer personalized tolerance recommender operating directly on V3 DimensionIntents."""
 
-    def __init__(self, store: V3PersonalizationStore, company_case_base: FeatureCaseBase | None = None):
+    def __init__(
+        self,
+        store: V3PersonalizationStore,
+        company_case_base: FeatureCaseBase | None = None,
+        v3_historical_db_path: str | None = None,
+    ):
         self.store = store
         self._company_cases = None
         self._unverified_company_cases = None
         self._injected_cb = company_case_base
+        self._v3_hist_db_path = v3_historical_db_path
+        self._v3_hist_store: HistoricalToleranceStoreV3 | None = None
+
+    def _get_v3_hist_store(self) -> HistoricalToleranceStoreV3 | None:
+        if self._injected_cb is not None:
+            return None
+        db_p = self._v3_hist_db_path or str(DEFAULT_V3_HIST_DB)
+        import os
+        if not os.path.exists(db_p):
+            return None
+        if self._v3_hist_store is None:
+            self._v3_hist_store = HistoricalToleranceStoreV3(db_p)
+        return self._v3_hist_store
+
+    def get_historical_db_stats(self) -> dict[str, Any]:
+        hstore = self._get_v3_hist_store()
+        if hstore is not None:
+            st = hstore.get_stats()
+            st["available"] = st.get("eligible_cases", 0) > 0
+            return st
+        return {"available": False, "eligible_cases": 0, "total_cases": 0}
 
     def _load_company_pools(self) -> None:
         if self._company_cases is None:
@@ -237,12 +361,23 @@ class V3ToleranceEngine:
         material_process: str = "UNSPECIFIED",
         fit_functions: dict[str, str] | None = None,
         include_company_cases: bool = True,
+        company_source: str = "auto",
     ) -> dict[str, Any]:
         profile = self.store.get_profile(profile_id)
         display_format = str(profile.get("tolerance_display_format") or "LIMITS")
         personal_cases = self.store.list_personal_cases(profile_id=profile_id)
         customer_names = {c["customer_id"]: c["name"] for c in self.store.list_customers(profile_id=profile_id)}
-        company_cases = self._get_company_cases() if include_company_cases else []
+
+        # Decide historical company source: prefer new isolated V3 SQLite DB unless 'legacy' requested
+        hstore = self._get_v3_hist_store() if include_company_cases else None
+        hist_stats = hstore.get_stats() if hstore is not None else {"eligible_cases": 0}
+        use_v3_hist = bool(
+            include_company_cases
+            and company_source in ("auto", "v3_historical")
+            and hstore is not None
+            and hist_stats.get("eligible_cases", 0) > 0
+        )
+        company_cases = [] if (not include_company_cases or use_v3_hist) else self._get_company_cases()
         fit_map = fit_functions or {}
 
         recommendations: dict[str, dict[str, Any]] = {}
@@ -258,6 +393,7 @@ class V3ToleranceEngine:
                 fit_function=fit_fn,
                 personal_cases=personal_cases,
                 company_cases=company_cases,
+                v3_hist_store=hstore if use_v3_hist else None,
                 display_format=display_format,
             )
             recommendations[iid] = rec
@@ -269,7 +405,9 @@ class V3ToleranceEngine:
             "material_process": material_process,
             "tolerance_display_format": display_format,
             "personal_case_count": len(personal_cases),
-            "company_eligible_case_count": len(company_cases),
+            "company_source_used": "v3_historical" if use_v3_hist else ("legacy" if include_company_cases else "disabled"),
+            "company_eligible_case_count": int(hist_stats.get("eligible_cases", 0)) if use_v3_hist else len(company_cases),
+            "historical_db_stats": hist_stats if use_v3_hist else None,
             "recommendations": recommendations,
         }
 
@@ -284,6 +422,7 @@ class V3ToleranceEngine:
         fit_function: str,
         personal_cases: Sequence[dict[str, Any]],
         company_cases: Sequence[Any],
+        v3_hist_store: HistoricalToleranceStoreV3 | None,
         display_format: str,
     ) -> dict[str, Any]:
         iid = str(intent["intent_id"])
@@ -350,66 +489,140 @@ class V3ToleranceEngine:
                 "tolerance_str": format_tolerance_value(pc["tolerance_config"], display_format=display_format),
             })
 
-        # Company read-only verified cases (Layer 5 baseline)
-        for cc in company_cases:
-            c_dims = getattr(cc, "nominal_dimensions", {}) or {}
-            c_nom = float(c_dims.get("diameter") or c_dims.get("length") or c_dims.get("width") or 0.0)
-            if c_nom <= 0.0:
-                continue
-            c_is_diam = "diameter" in c_dims and c_dims.get("diameter") is not None
-            if (dim_type == "DIAMETER") != c_is_diam:
-                continue
-            nom_diff = abs(c_nom - nominal)
-            nom_tol = max(0.5, nominal * 0.12)
-            if nom_diff > nom_tol:
-                continue
-            nom_sim = max(0.0, 1.0 - nom_diff / nom_tol)
-            c_tol = getattr(cc, "tolerance_config", None) or {"mode": "NONE"}
-            if c_tol.get("mode") in (None, "NONE"):
-                continue
-            fam_match = 0.08 if str(getattr(cc, "part_type", "")).upper() in part_family else 0.0
-            score = round(0.45 + 0.30 * nom_sim + fam_match, 4)
-            smeta = getattr(cc, "source_metadata", {}) or {}
-            raw_cid = str(getattr(cc, "case_id", ""))
-            # Read exact Forcecon drawing filename from source_metadata["drawing_file"] or evidence_source
-            dref_raw = str(
-                smeta.get("drawing_file")
-                or getattr(cc, "evidence_source", "")
-                or smeta.get("source_drawing")
-                or smeta.get("drawing_no")
-                or smeta.get("part_id")
-                or ""
-            ).strip()
-            if dref_raw.lower().endswith((".dxf", ".svg", ".pdf", ".png")):
-                dref_raw = dref_raw.rsplit(".", 1)[0]
-            if not dref_raw and raw_cid.startswith("HIST"):
-                parts = raw_cid.split("_")
-                if len(parts) >= 2:
-                    dref_raw = parts[1]
-            dref = dref_raw or raw_cid
-            scored.append({
-                "source": "COMPANY_VERIFIED",
-                "case_id": raw_cid,
-                "part_name": dref,
-                "drawing_ref": dref,
-                "render_id": "",
-                "customer_name": "公司驗證庫",
-                "material_process": "COMPANY_ARCHIVE",
-                "fit_function": "HISTORICAL",
-                "nominal_value": c_nom,
-                "adopted_count": 1,
-                "score": score,
-                "tolerance_config": c_tol,
-                "tolerance_str": format_tolerance_value(c_tol, display_format=display_format),
-            })
+        # Layer 5A: New Isolated V3 Intelligent Historical SQLite Corpus (auto-judged 3D AAG + 2D Geometry)
+        if v3_hist_store is not None:
+            target_roles = _target_hist_roles(dim_type, role)
+            target_mats = _UI_MAT_TO_HIST_MAT.get(material_process, set())
+            hist_rows = v3_hist_store.query_eligible_cases(
+                roles=target_roles,
+                nominal=nominal,
+                nominal_ratio=0.18,
+                part_family=part_family,
+                include_medium=True,
+                limit=60,
+            )
+            seen_hist_keys: set[tuple[str, str]] = set()
+            for hr in hist_rows:
+                c_nom = float(hr.get("nominal_value") or 0.0)
+                if c_nom <= 0.0:
+                    continue
+                nom_diff = abs(c_nom - nominal)
+                nom_tol = max(0.5, nominal * 0.14)
+                if nom_diff > nom_tol:
+                    continue
+                c_tol = _hist_row_to_tol_config(hr)
+                if c_tol.get("mode") in (None, "NONE"):
+                    continue
+                dfile = str(hr.get("drawing_file") or "")
+                dref = dfile.rsplit(".", 1)[0] if dfile.lower().endswith((".dxf", ".svg", ".pdf", ".png")) else dfile
+                tol_str = format_tolerance_value(c_tol, display_format=display_format)
+                dedup_k = (dref, tol_str)
+                if dedup_k in seen_hist_keys:
+                    continue
+                seen_hist_keys.add(dedup_k)
+
+                nom_sim = max(0.0, 1.0 - nom_diff / nom_tol)
+                h_role = str(hr.get("feature_role") or "")
+                # Primary role match (first role in target_roles) gets full bonus; compatible secondary gets slightly less
+                role_rank = target_roles.index(h_role) if h_role in target_roles else len(target_roles)
+                role_bonus = 0.08 if role_rank == 0 else (0.04 if role_rank == 1 else 0.01)
+                h_fam = str(hr.get("part_family") or "GENERAL").upper()
+                fam_bonus = 0.10 if (h_fam == part_family or (h_fam in part_family and h_fam != "GENERAL")) else 0.0
+                h_mat = str(hr.get("material_process") or "UNKNOWN").upper()
+                mat_bonus = 0.06 if (target_mats and h_mat in target_mats) else 0.0
+                tier_code = str(hr.get("evidence_tier") or "AUTO_2D_MEDIUM")
+                tier_bonus = 0.10 if tier_code == "VERIFIED_3D_AAG" else (0.06 if tier_code == "AUTO_2D_HIGH" else 0.01)
+                cpk_bonus = 0.04 if hr.get("is_critical_cpk") else 0.0
+                score = round(min(0.86, 0.42 + 0.26 * nom_sim + role_bonus + fam_bonus + mat_bonus + tier_bonus + cpk_bonus), 4)
+
+                tier_label = (
+                    "V3 3D-AAG 核實"
+                    if tier_code == "VERIFIED_3D_AAG"
+                    else ("V3 2D 智能高信度" if tier_code == "AUTO_2D_HIGH" else "V3 2D 幾何推論")
+                )
+                title_suffix = f" ({hr['title_raw']})" if hr.get("title_raw") else ""
+                scored.append({
+                    "source": f"V3_HIST_{tier_code}",
+                    "case_id": str(hr["case_id"]),
+                    "part_name": f"{dref}{title_suffix}",
+                    "drawing_ref": dref,
+                    "render_id": "",
+                    "customer_name": tier_label,
+                    "material_process": h_mat,
+                    "fit_function": h_role,
+                    "evidence_tier": tier_code,
+                    "feature_role": h_role,
+                    "is_critical_cpk": bool(hr.get("is_critical_cpk")),
+                    "cpk_marker": str(hr.get("cpk_marker") or ""),
+                    "evidence": list(hr.get("evidence") or []),
+                    "nominal_value": c_nom,
+                    "adopted_count": 1,
+                    "score": score,
+                    "tolerance_config": c_tol,
+                    "tolerance_str": tol_str,
+                })
+        else:
+            # Layer 5B: Legacy Company read-only verified cases fallback (A/B mode or unit tests)
+            for cc in company_cases:
+                c_dims = getattr(cc, "nominal_dimensions", {}) or {}
+                c_nom = float(c_dims.get("diameter") or c_dims.get("length") or c_dims.get("width") or 0.0)
+                if c_nom <= 0.0:
+                    continue
+                c_is_diam = "diameter" in c_dims and c_dims.get("diameter") is not None
+                if (dim_type == "DIAMETER") != c_is_diam:
+                    continue
+                nom_diff = abs(c_nom - nominal)
+                nom_tol = max(0.5, nominal * 0.12)
+                if nom_diff > nom_tol:
+                    continue
+                nom_sim = max(0.0, 1.0 - nom_diff / nom_tol)
+                c_tol = getattr(cc, "tolerance_config", None) or {"mode": "NONE"}
+                if c_tol.get("mode") in (None, "NONE"):
+                    continue
+                fam_match = 0.08 if str(getattr(cc, "part_type", "")).upper() in part_family else 0.0
+                score = round(0.45 + 0.30 * nom_sim + fam_match, 4)
+                smeta = getattr(cc, "source_metadata", {}) or {}
+                raw_cid = str(getattr(cc, "case_id", ""))
+                dref_raw = str(
+                    smeta.get("drawing_file")
+                    or getattr(cc, "evidence_source", "")
+                    or smeta.get("source_drawing")
+                    or smeta.get("drawing_no")
+                    or smeta.get("part_id")
+                    or ""
+                ).strip()
+                if dref_raw.lower().endswith((".dxf", ".svg", ".pdf", ".png")):
+                    dref_raw = dref_raw.rsplit(".", 1)[0]
+                if not dref_raw and raw_cid.startswith("HIST"):
+                    parts = raw_cid.split("_")
+                    if len(parts) >= 2:
+                        dref_raw = parts[1]
+                dref = dref_raw or raw_cid
+                scored.append({
+                    "source": "COMPANY_VERIFIED",
+                    "case_id": raw_cid,
+                    "part_name": dref,
+                    "drawing_ref": dref,
+                    "render_id": "",
+                    "customer_name": "公司驗證庫 (Legacy)",
+                    "material_process": "COMPANY_ARCHIVE",
+                    "fit_function": "HISTORICAL",
+                    "nominal_value": c_nom,
+                    "adopted_count": 1,
+                    "score": score,
+                    "tolerance_config": c_tol,
+                    "tolerance_str": format_tolerance_value(c_tol, display_format=display_format),
+                })
 
         scored.sort(key=lambda item: (-item["score"], -item["adopted_count"]))
         reference_cases = scored[:3]
+        # In V3 Historical Intelligence mode, historical drawings are automatically classified
+        # by 3D AAG + 2D Geometry — no manual "Promote to GOLD" clues needed!
         historical_clues = (
             self._search_historical_clues(
                 dim_type=dim_type, nominal=nominal, part_family=part_family, display_format=display_format, limit=3
             )
-            if company_cases
+            if (v3_hist_store is None and company_cases)
             else []
         )
 

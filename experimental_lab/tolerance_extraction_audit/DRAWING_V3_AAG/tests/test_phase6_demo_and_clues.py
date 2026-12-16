@@ -105,6 +105,7 @@ class TestDemoAndClues(unittest.TestCase):
         res = eng.recommend_for_intents(
             [intent], part_family="SHAFT", customer_id=cust["customer_id"],
             material_process="GRINDING_SHAFT", include_company_cases=True,
+            company_source="legacy",
         )
         rec = res["recommendations"]["test.d3"]
         clues = rec.get("historical_clues") or []

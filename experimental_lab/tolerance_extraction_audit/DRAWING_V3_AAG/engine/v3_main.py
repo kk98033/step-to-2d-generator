@@ -162,6 +162,7 @@ class V3EngineService:
         material_process: str = "UNSPECIFIED",
         fit_functions: dict[str, str] | None = None,
         include_company_cases: bool = True,
+        company_source: str = "auto",
     ) -> dict[str, Any]:
         analysis = self.load_and_analyse(step_path, profile_id=profile_id)
         all_intents = list(analysis["intents"]) + list(extra_intents)
@@ -173,6 +174,7 @@ class V3EngineService:
             material_process=material_process,
             fit_functions=fit_functions,
             include_company_cases=include_company_cases,
+            company_source=company_source,
         )
 
     def render_and_optionally_archive(

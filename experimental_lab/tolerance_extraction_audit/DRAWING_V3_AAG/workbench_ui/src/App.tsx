@@ -78,6 +78,7 @@ export default function App() {
   const [materialProcess, setMaterialProcess] = useState<string>('UNSPECIFIED');
   const [displayFormat, setDisplayFormat] = useState<'LIMITS' | 'ISO_CLASS'>('LIMITS');
   const [includeCompanyCases, setIncludeCompanyCases] = useState(true);
+  const [companySource, setCompanySource] = useState<'v3_historical' | 'legacy'>('v3_historical');
   const [recommendations, setRecommendations] = useState<Record<string, ToleranceRecommendation>>({});
   const [loadingTol, setLoadingTol] = useState(false);
 
@@ -313,6 +314,7 @@ export default function App() {
         fit_functions: fitMap,
         extra_intents: pickedIntents,
         include_company_cases: includeCompanyCases,
+        company_source: companySource,
       });
       setRecommendations(res.recommendations);
       // Pre-attach recommended tolerance configs on Tier 1 & Tier 2 items
@@ -329,8 +331,9 @@ export default function App() {
         }
         return next;
       });
+      const dbLabel = res.company_source_used === 'v3_historical' ? 'V3 智能歷史庫' : '舊版驗證庫';
       setStatusMessage(
-        `公差推薦完成（檢索個人庫 ${res.personal_case_count} 筆 + 公司驗證庫 ${res.company_eligible_case_count} 筆）`,
+        `公差推薦完成（個人庫 ${res.personal_case_count} 筆 + ${dbLabel} ${res.company_eligible_case_count} 筆）`,
       );
     } catch (e: any) {
       setErrorMessage(`公差推薦失敗：${e.message}`);
@@ -824,6 +827,44 @@ export default function App() {
                 <span>出圖自動歸檔個人庫</span>
               </label>
             </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11, color: '#a3a3a3', borderTop: '1px solid #262626', paddingTop: 6 }}>
+              <span>歷史公差資料庫：</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <button
+                  type="button"
+                  onClick={() => setCompanySource('v3_historical')}
+                  style={{
+                    padding: '2px 7px',
+                    background: companySource === 'v3_historical' ? '#2563eb' : '#262626',
+                    border: '1px solid #404040',
+                    borderRadius: 3,
+                    color: '#ffffff',
+                    cursor: 'pointer',
+                    fontSize: 10,
+                    fontWeight: companySource === 'v3_historical' ? 600 : 400,
+                  }}
+                >
+                  V3 智能新庫
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompanySource('legacy')}
+                  style={{
+                    padding: '2px 7px',
+                    background: companySource === 'legacy' ? '#2563eb' : '#262626',
+                    border: '1px solid #404040',
+                    borderRadius: 3,
+                    color: '#ffffff',
+                    cursor: 'pointer',
+                    fontSize: 10,
+                    fontWeight: companySource === 'legacy' ? 600 : 400,
+                  }}
+                >
+                  舊版庫 (A/B)
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Scrollable Intent & Tolerance Cards */}
@@ -981,160 +1022,76 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Top 3 Historical Reference Cards with 1-Click Original Drawing Preview */}
+                      {/* Top 3 Historical Reference Cards with V3 Evidence Badges & 1-Click Original Drawing Preview */}
                       {rec.reference_cases.length > 0 && (
                         <div style={{ marginTop: 6, borderTop: '1px solid #262626', paddingTop: 5, display: 'flex', flexDirection: 'column', gap: 4 }}>
                           <div style={{ fontSize: 10, color: '#737373' }}>查找到的歷史參考圖面（點「原圖」檢視）：</div>
                           {rec.reference_cases.map((ref, rIdx) => {
                             const dref = ref.drawing_ref || ref.part_name;
                             const refUrl = `/api/v3/reference-drawing/${encodeURIComponent(dref)}${ref.render_id ? `?render_id=${encodeURIComponent(ref.render_id)}` : ''}`;
+                            const evSummary = ref.evidence && ref.evidence.length > 0 ? ref.evidence.slice(0, 3).join(' · ') : '';
                             return (
                               <div
                                 key={rIdx}
+                                title={evSummary || ref.customer_name}
                                 style={{
                                   fontSize: 10,
                                   color: '#a3a3a3',
                                   display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 6,
+                                  flexDirection: 'column',
+                                  gap: 2,
                                   background: '#171717',
-                                  padding: '3px 6px',
+                                  border: '1px solid #262626',
+                                  padding: '4px 6px',
                                   borderRadius: 3,
                                 }}
                               >
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {ref.customer_name} · <strong style={{ color: '#e5e5e5' }}>{ref.part_name}</strong> ({ref.nominal_value.toFixed(2)} {'->'}{' '}
-                                  <span style={{ color: '#60a5fa' }}>{ref.tolerance_str}</span>)
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRefDrawingModal({
-                                      title: `歷史參考圖面：${ref.part_name}`,
-                                      subtitle: `${ref.customer_name} · 參考尺寸 ${ref.nominal_value.toFixed(2)} mm · 公差 ${ref.tolerance_str} · 相似度 ${Math.round(ref.score * 100)}%`,
-                                      url: refUrl,
-                                    })
-                                  }
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: 3,
-                                    padding: '2px 6px',
-                                    background: '#262626',
-                                    border: '1px solid #404040',
-                                    borderRadius: 3,
-                                    color: '#93c5fd',
-                                    cursor: 'pointer',
-                                    fontSize: 10,
-                                    whiteSpace: 'nowrap',
-                                  }}
-                                >
-                                  <Eye size={11} />
-                                  <span>原圖</span>
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {/* Unverified Historical Clues (from 2,069 unverified company pool): View Original + 1-Click Promote to GOLD */}
-                      {rec.historical_clues && rec.historical_clues.length > 0 && (
-                        <div style={{ marginTop: 6, borderTop: '1px solid #262626', paddingTop: 5, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                          <div style={{ fontSize: 10, color: '#eab308' }}>
-                            歷史未驗證線索（未自動套用，看原圖確認後可一鍵轉正 GOLD）：
-                          </div>
-                          {rec.historical_clues.map((clue, cIdx) => {
-                            const clueUrl = `/api/v3/reference-drawing/${encodeURIComponent(clue.drawing_ref)}`;
-                            return (
-                              <div
-                                key={cIdx}
-                                style={{
-                                  fontSize: 10,
-                                  color: '#a3a3a3',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'space-between',
-                                  gap: 4,
-                                  background: '#1c1917',
-                                  border: '1px solid #44403c',
-                                  padding: '3px 6px',
-                                  borderRadius: 3,
-                                }}
-                              >
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  <strong style={{ color: '#e5e5e5' }}>{clue.part_name}</strong> ({clue.nominal_value.toFixed(2)} {'->'}{' '}
-                                  <span style={{ color: '#facc15' }}>{clue.tolerance_str}</span>)
-                                </span>
-                                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    <span style={{ color: ref.evidence_tier === 'VERIFIED_3D_AAG' ? '#22c55e' : '#93c5fd', fontWeight: 600 }}>
+                                      {ref.customer_name}
+                                    </span>
+                                    {ref.is_critical_cpk && (
+                                      <span style={{ marginLeft: 4, padding: '0 3px', background: '#1e3a8a', color: '#bfdbfe', borderRadius: 2, fontSize: 9 }}>
+                                        CPK{ref.cpk_marker ? `(${ref.cpk_marker})` : ''}
+                                      </span>
+                                    )}
+                                    {' · '}
+                                    <strong style={{ color: '#e5e5e5' }}>{ref.part_name}</strong> ({ref.nominal_value.toFixed(2)} {'->'}{' '}
+                                    <span style={{ color: '#60a5fa' }}>{ref.tolerance_str}</span>)
+                                  </span>
                                   <button
                                     type="button"
                                     onClick={() =>
                                       setRefDrawingModal({
-                                        title: `未驗證歷史線索原圖：${clue.part_name}`,
-                                        subtitle: `${clue.verification_status} · 參考尺寸 ${clue.nominal_value.toFixed(2)} mm · 公差 ${clue.tolerance_str}`,
-                                        url: clueUrl,
+                                        title: `歷史參考圖面：${ref.part_name}`,
+                                        subtitle: `${ref.customer_name} · 參考尺寸 ${ref.nominal_value.toFixed(2)} mm · 公差 ${ref.tolerance_str} · 相似度 ${Math.round(ref.score * 100)}%${evSummary ? ` · ${evSummary}` : ''}`,
+                                        url: refUrl,
                                       })
                                     }
                                     style={{
                                       display: 'flex',
                                       alignItems: 'center',
-                                      gap: 2,
-                                      padding: '2px 5px',
+                                      gap: 3,
+                                      padding: '2px 6px',
                                       background: '#262626',
                                       border: '1px solid #404040',
                                       borderRadius: 3,
                                       color: '#93c5fd',
                                       cursor: 'pointer',
                                       fontSize: 10,
+                                      whiteSpace: 'nowrap',
                                     }}
                                   >
-                                    <Eye size={10} />
+                                    <Eye size={11} />
                                     <span>原圖</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      try {
-                                        await api.promoteClue({
-                                          customer_id: customerId || null,
-                                          part_name: clue.part_name,
-                                          part_family: analysis?.classification.part_family || 'GENERAL',
-                                          material_process: materialProcess,
-                                          fit_function: ov.fit_function || 'AUTO',
-                                          measurement_role: it.measurement_role,
-                                          dim_type: it.dim_type,
-                                          nominal_value: it.nominal_value,
-                                          tolerance_config: clue.tolerance_config,
-                                          source_drawing: clue.drawing_ref,
-                                        });
-                                        setOverrides((prev) => ({
-                                          ...prev,
-                                          [it.intent_id]: {
-                                            ...(prev[it.intent_id] || ov),
-                                            tolerance_config: clue.tolerance_config,
-                                            tolerance_str: clue.tolerance_str,
-                                          },
-                                        }));
-                                        setStatusMessage(`已確認並將 ${clue.part_name} (${clue.tolerance_str}) 轉正為個人/客戶 GOLD 案例`);
-                                      } catch (e: any) {
-                                        setErrorMessage(`轉正失敗：${e.message}`);
-                                      }
-                                    }}
-                                    style={{
-                                      padding: '2px 6px',
-                                      background: '#15803d',
-                                      border: 'none',
-                                      borderRadius: 3,
-                                      color: '#ffffff',
-                                      cursor: 'pointer',
-                                      fontSize: 10,
-                                      fontWeight: 600,
-                                    }}
-                                  >
-                                    轉正 GOLD
-                                  </button>
                                 </div>
+                                {evSummary && (
+                                  <div style={{ fontSize: 9, color: '#737373', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    判定依據：{evSummary}
+                                  </div>
+                                )}
                               </div>
                             );
                           })}

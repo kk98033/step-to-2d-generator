@@ -142,6 +142,11 @@ export interface ToleranceRecommendation {
     drawing_ref?: string;
     render_id?: string;
     customer_name: string;
+    evidence_tier?: string;
+    feature_role?: string;
+    is_critical_cpk?: boolean;
+    cpk_marker?: string;
+    evidence?: string[];
     nominal_value: number;
     tolerance_str: string;
     score: number;
@@ -242,11 +247,13 @@ export const api = {
       fit_functions: Record<string, string>;
       extra_intents: DimensionIntent[];
       include_company_cases: boolean;
+      company_source?: 'auto' | 'v3_historical' | 'legacy';
     },
   ) =>
     reqJson<{
       tolerance_display_format: string;
       personal_case_count: number;
+      company_source_used?: string;
       company_eligible_case_count: number;
       recommendations: Record<string, ToleranceRecommendation>;
     }>(`/api/v3/models/${encodeURIComponent(modelId)}/recommend-tolerances`, {
