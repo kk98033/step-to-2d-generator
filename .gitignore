@@ -113,6 +113,7 @@ docs/**
 experimental_lab/**/*.md
 experimental_lab/**/ARCHIVE/
 experimental_lab/**/DRAWING_V2_EXPERIMENT/runs/
+experimental_lab/**/DRAWING_V3_AAG/runs/
 experimental_lab/tolerance_extraction_audit/CURRENT_FINAL/
 experimental_lab/tolerance_extraction_audit/common/config/
 experimental_lab/tolerance_extraction_audit/common/configs/
@@ -129,6 +130,9 @@ experimental_lab/tolerance_extraction_audit/common/templates/
 !auto_2d_drawing/templates/impeller_standard_preset.json
 !auto_2d_drawing/templates/shaft_standard_preset.json
 !experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/ENGINE_MANIFEST.json
+!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/package.json
+!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/package-lock.json
+!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/tsconfig.json
 !docs/generated/api_graph.json
 
 
