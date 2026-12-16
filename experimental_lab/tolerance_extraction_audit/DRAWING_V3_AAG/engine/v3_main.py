@@ -317,16 +317,17 @@ class V3EngineService:
         archive_to_personal: bool = False,
     ) -> dict[str, Any]:
         key = str(Path(step_path).resolve())
-        if key not in self._shape_cache:
-            self.load_and_analyse(step_path, profile_id=profile_id)
-        shape, aag, analysis = self._shape_cache[key]
+        enriched_analysis = self.load_and_analyse(
+            step_path, profile_id=profile_id, customer_id=customer_id
+        )
+        shape, aag, _raw_analysis = self._shape_cache[key]
         mat_entry = MATERIAL_PROCESSES.get(material_process, {})
         mat_label = mat_entry.get("dxf_label") or mat_entry.get("label") or material_process
         render_id = output_dir.name
         result = render_v3_drawing(
             shape,
             aag,
-            analysis,
+            enriched_analysis,
             selections,
             output_dir,
             part_name=part_name,
@@ -337,14 +338,14 @@ class V3EngineService:
 
         archived_cases = []
         if result["success"] and archive_to_personal:
-            fam = str(analysis["classification"].get("part_family") or "GENERAL")
-            intents_by_id = {i["intent_id"]: i for i in analysis["intents"]}
+            fam = str(enriched_analysis["classification"].get("part_family") or "GENERAL")
+            intents_by_id = {i["intent_id"]: i for i in enriched_analysis["intents"]}
             # Record feature selection habits (both personal + customer-scoped!)
             self.store.record_selection_habits(
                 profile_id=profile_id,
                 customer_id=customer_id,
                 part_family=fam,
-                shown_intents=analysis["intents"],
+                shown_intents=enriched_analysis["intents"],
                 selected_items=selections,
             )
             # Save drawing snapshot for Clone-from-Similar-Drawing
@@ -354,7 +355,7 @@ class V3EngineService:
                 part_name=part_name,
                 part_family=fam,
                 material_process=material_process,
-                structural_signature=analysis["structural_signature"],
+                structural_signature=enriched_analysis["structural_signature"],
                 selections=selections,
             )
             # Archive each selected feature that has an explicit tolerance AND learn user-picked face demonstrations!

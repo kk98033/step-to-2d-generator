@@ -388,7 +388,7 @@ export default function App() {
           const ov = overrides[it.intent_id];
           return {
             intent_id: it.intent_id,
-            intent: it.source_layer === 'USER_FACE_PICK' ? it : undefined,
+            intent: it.source_layer === 'USER_FACE_PICK' || it.source_layer === 'DEMONSTRATED_RULE' ? it : undefined,
             view: ov?.view || it.preferred_view,
             side: ov?.side || it.default_side,
             fit_function: ov?.fit_function || 'AUTO',
@@ -900,12 +900,44 @@ export default function App() {
                             </span>
                           )}
                           {it.source_layer === 'DEMONSTRATED_RULE' && (
-                            <span
-                              title={it.selection_reason?.detail || '示範學習規則'}
-                              style={{ fontSize: 10, padding: '1px 5px', background: '#4c1d95', color: '#ddd6fe', borderRadius: 2 }}
-                            >
-                              示範學習 {Math.round((it.demonstration_similarity || 0.9) * 100)}%
-                            </span>
+                            <>
+                              <span
+                                title={it.selection_reason?.detail || '示範學習規則'}
+                                style={{ fontSize: 10, padding: '1px 5px', background: '#4c1d95', color: '#ddd6fe', borderRadius: 2 }}
+                              >
+                                示範學習 {Math.round((it.demonstration_similarity || 0.9) * 100)}%
+                              </span>
+                              {it.demonstration_rule_id && (
+                                <button
+                                  type="button"
+                                  title="刪除此示範學習規則"
+                                  onClick={async (e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    try {
+                                      await api.deleteDemonstrationRule(it.demonstration_rule_id!);
+                                      if (activeModelId) await selectModel(activeModelId);
+                                      setStatusMessage(`已刪除示範規則：${it.name}`);
+                                    } catch (err: any) {
+                                      setErrorMessage(`刪除示範規則失敗：${err.message}`);
+                                    }
+                                  }}
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    padding: '1px 4px',
+                                    background: '#262626',
+                                    border: '1px solid #404040',
+                                    borderRadius: 2,
+                                    color: '#f87171',
+                                    cursor: 'pointer',
+                                    fontSize: 10,
+                                  }}
+                                >
+                                  <Trash2 size={10} />
+                                </button>
+                              )}
+                            </>
                           )}
                           {it.source_layer !== 'DEMONSTRATED_RULE' && it.selection_reason?.auto_selected && (
                             <span
