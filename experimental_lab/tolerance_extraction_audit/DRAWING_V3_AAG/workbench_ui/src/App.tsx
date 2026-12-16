@@ -89,8 +89,12 @@ export default function App() {
     title: string;
     subtitle: string;
     url: string;
+    altUrl?: string;
+    altLabel?: string;
+    activeLabel?: string;
   } | null>(null);
   const [showSimilarTrace, setShowSimilarTrace] = useState(false);
+  const [similarSourceFilter, setSimilarSourceFilter] = useState<'all' | 'customer' | 'personal' | 'company'>('all');
 
   // Drawing render state
   const [includeSection, setIncludeSection] = useState(false);
@@ -720,12 +724,49 @@ export default function App() {
             <span style={{ fontSize: 11, color: '#a3a3a3' }}>已選 {selectedIds.size} / {allIntents.length}</span>
           </div>
 
-          {/* Clone from Similar Drawing Banner (with Full Traceability & Original/Archived Drawing Preview) */}
+          {/* Clone / Trace from Similar Drawings Banner (Multi-Source DB Selector: All / Customer / Personal / Company) */}
           {analysis && analysis.similar_drawings.length > 0 && (() => {
-            const topSim = analysis.similar_drawings[0];
-            const simUrl = `/api/v3/reference-drawing/${encodeURIComponent(topSim.part_name)}${topSim.render_id ? `?render_id=${encodeURIComponent(topSim.render_id)}` : ''}`;
-            const sig = topSim.structural_signature;
-            const createdShort = topSim.created_at ? topSim.created_at.slice(0, 16).replace('T', ' ') : '';
+            const allSims = analysis.similar_drawings;
+            const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
+            const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
+            const compSims = allSims.filter((s) => s.source_type === 'COMPANY_HISTORICAL');
+
+            const filteredSims =
+              similarSourceFilter === 'customer'
+                ? custSims
+                : similarSourceFilter === 'personal'
+                  ? persSims
+                  : similarSourceFilter === 'company'
+                    ? compSims
+                    : allSims;
+
+            const topSim = filteredSims[0] || allSims[0];
+            const buildSimUrl = (item: SimilarDrawing, forceSrc?: 'personal' | 'company') => {
+              const srcParam = forceSrc || (item.source_type === 'COMPANY_HISTORICAL' ? 'company' : 'personal');
+              const qs = new URLSearchParams();
+              if (item.render_id && srcParam !== 'company') qs.set('render_id', item.render_id);
+              qs.set('source', srcParam);
+              return `/api/v3/reference-drawing/${encodeURIComponent(item.part_name)}?${qs.toString()}`;
+            };
+            const openSimPreview = (item: SimilarDrawing) => {
+              const isCompany = item.source_type === 'COMPANY_HISTORICAL';
+              const createdShort = item.created_at ? item.created_at.slice(0, 16).replace('T', ' ') : '';
+              const primaryUrl = buildSimUrl(item);
+              const altUrl = isCompany ? undefined : buildSimUrl(item, 'company');
+              setRefDrawingModal({
+                title: `${item.source_label || '相似舊圖'}：${item.part_name}${item.title_raw ? ` (${item.title_raw})` : ''}`,
+                subtitle: `相似度 ${Math.round(item.similarity * 100)}% · ${item.customer_name || '個人通用'} · 製程 ${item.material_process} · ${item.selections.length} 項標註${item.drawn_by ? ` · 繪圖 ${item.drawn_by}` : ''}${createdShort ? ` · ${createdShort}` : ''}`,
+                url: primaryUrl,
+                activeLabel: isCompany ? '力致發行原圖' : '個人 V3 歸檔圖',
+                altUrl,
+                altLabel: altUrl ? '切換看力致原圖' : undefined,
+              });
+            };
+            const srcBadgeBg = (st?: string) =>
+              st === 'CUSTOMER_SNAPSHOT' ? '#1e3a8a' : st === 'PERSONAL_SNAPSHOT' ? '#14532d' : '#374151';
+            const srcBadgeColor = (st?: string) =>
+              st === 'CUSTOMER_SNAPSHOT' ? '#bfdbfe' : st === 'PERSONAL_SNAPSHOT' ? '#86efac' : '#e5e7eb';
+
             return (
               <div
                 style={{
@@ -737,198 +778,259 @@ export default function App() {
                   fontSize: 11,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 600, color: '#eff6ff' }}>
-                      偵測到高度相似舊圖（{Math.round(topSim.similarity * 100)}%）
-                    </div>
-                    <div style={{ color: '#bfdbfe', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {topSim.part_name} · {topSim.customer_name || '個人通用'} · {topSim.selections.length} 項已存標註
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                {/* 4-Source Database Selector Bar */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 7, flexWrap: 'wrap' }}>
+                  {(
+                    [
+                      ['all', `全部 (${allSims.length})`],
+                      ['customer', `僅此客戶 (${custSims.length})`],
+                      ['personal', `個人歸檔 (${persSims.length})`],
+                      ['company', `公司原圖庫 (${compSims.length})`],
+                    ] as const
+                  ).map(([key, lbl]) => (
                     <button
+                      key={key}
                       type="button"
-                      onClick={() =>
-                        setRefDrawingModal({
-                          title: `相似舊圖溯源：${topSim.part_name}`,
-                          subtitle: `相似度 ${Math.round(topSim.similarity * 100)}% · ${topSim.customer_name || '個人通用'} · 製程 ${topSim.material_process} · ${topSim.selections.length} 項標註 · 建檔 ${createdShort}`,
-                          url: simUrl,
-                        })
-                      }
+                      onClick={() => setSimilarSourceFilter(key)}
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        padding: '5px 7px',
-                        background: '#1e3a8a',
-                        color: '#dbeafe',
+                        padding: '2px 6px',
+                        fontSize: 10,
+                        borderRadius: 3,
                         border: '1px solid #3b82f6',
-                        borderRadius: 3,
+                        background: similarSourceFilter === key ? '#2563eb' : '#0f172a',
+                        color: similarSourceFilter === key ? '#ffffff' : '#93c5fd',
                         cursor: 'pointer',
-                        fontSize: 11,
-                        whiteSpace: 'nowrap',
-                      }}
-                      title="檢視此相似舊圖的實際圖面"
-                    >
-                      <Eye size={12} />
-                      <span>看舊圖</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyClone(topSim)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '5px 8px',
-                        background: '#2563eb',
-                        color: '#ffffff',
-                        border: 'none',
-                        borderRadius: 3,
-                        cursor: 'pointer',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        whiteSpace: 'nowrap',
+                        fontWeight: similarSourceFilter === key ? 600 : 400,
                       }}
                     >
-                      <Copy size={12} />
-                      <span>一鍵套用</span>
+                      {lbl}
                     </button>
-                  </div>
+                  ))}
                 </div>
 
-                {/* Expandable Traceability Details */}
-                <div style={{ marginTop: 6, borderTop: '1px solid #1e40af', paddingTop: 5 }}>
-                  <button
-                    type="button"
-                    onClick={() => setShowSimilarTrace((v) => !v)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 4,
-                      background: 'none',
-                      border: 'none',
-                      color: '#93c5fd',
-                      cursor: 'pointer',
-                      padding: 0,
-                      fontSize: 10,
-                    }}
-                  >
-                    {showSimilarTrace ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                    <span>{showSimilarTrace ? '收合溯源明細' : `展開溯源明細（共 ${analysis.similar_drawings.length} 筆相似舊圖）`}</span>
-                  </button>
-
-                  {showSimilarTrace && (
-                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                      {analysis.similar_drawings.map((simItem, sIdx) => {
-                        const itemUrl = `/api/v3/reference-drawing/${encodeURIComponent(simItem.part_name)}${simItem.render_id ? `?render_id=${encodeURIComponent(simItem.render_id)}` : ''}`;
-                        const itemSig = simItem.structural_signature;
-                        const itemTime = simItem.created_at ? simItem.created_at.slice(0, 16).replace('T', ' ') : '';
-                        return (
-                          <div
-                            key={simItem.snapshot_id}
+                {filteredSims.length === 0 ? (
+                  <div style={{ color: '#93c5fd', fontSize: 10, padding: '2px 0' }}>
+                    此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, color: '#eff6ff', display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                          <span>相似舊圖（{Math.round(topSim.similarity * 100)}%）</span>
+                          <span
                             style={{
-                              background: '#0f172a',
-                              border: '1px solid #1e3a8a',
-                              borderRadius: 3,
-                              padding: '6px 7px',
-                              fontSize: 10,
-                              color: '#cbd5e1',
+                              fontSize: 9,
+                              padding: '1px 5px',
+                              borderRadius: 2,
+                              background: srcBadgeBg(topSim.source_type),
+                              color: srcBadgeColor(topSim.source_type),
                             }}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                              <span style={{ fontWeight: 600, color: '#f8fafc' }}>
-                                #{sIdx + 1} {simItem.part_name} ({Math.round(simItem.similarity * 100)}%)
-                              </span>
-                              <div style={{ display: 'flex', gap: 4 }}>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRefDrawingModal({
-                                      title: `相似舊圖溯源：${simItem.part_name}`,
-                                      subtitle: `相似度 ${Math.round(simItem.similarity * 100)}% · ${simItem.customer_name || '個人通用'} · ${simItem.material_process} · ${itemTime}`,
-                                      url: itemUrl,
-                                    })
-                                  }
-                                  style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: 2,
-                                    padding: '2px 5px',
-                                    background: '#1e293b',
-                                    border: '1px solid #334155',
-                                    borderRadius: 2,
-                                    color: '#93c5fd',
-                                    cursor: 'pointer',
-                                    fontSize: 10,
-                                  }}
-                                >
-                                  <Eye size={10} />
-                                  <span>原圖</span>
-                                </button>
-                                {sIdx > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleApplyClone(simItem)}
-                                    style={{
-                                      padding: '2px 5px',
-                                      background: '#2563eb',
-                                      border: 'none',
-                                      borderRadius: 2,
-                                      color: '#ffffff',
-                                      cursor: 'pointer',
-                                      fontSize: 10,
-                                    }}
-                                  >
-                                    套用
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                            <div style={{ color: '#94a3b8', marginTop: 2 }}>
-                              歸檔時間：{itemTime} · 客戶：{simItem.customer_name || '個人通用'} · 製程：{simItem.material_process}
-                            </div>
-                            {itemSig && itemSig.bbox_sorted && (
-                              <div style={{ color: '#94a3b8', marginTop: 1 }}>
-                                結構比對：族群 {itemSig.part_family || simItem.part_family} · 外框{' '}
-                                {itemSig.bbox_sorted.map((v) => Number(v).toFixed(1)).join('×')} mm
-                                {typeof itemSig.cylinder_count === 'number' ? ` · 圓柱 ${itemSig.cylinder_count}` : ''}
-                              </div>
-                            )}
-                            <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
-                              {simItem.selections.slice(0, 8).map((s, kIdx) => {
-                                const matchedIntent = allIntents.find((x) => x.intent_id === s.intent_id);
-                                const dispName = s.name || matchedIntent?.name || s.intent_id;
-                                return (
-                                  <span
-                                    key={kIdx}
-                                    style={{
-                                      padding: '1px 5px',
-                                      background: '#1e293b',
-                                      border: '1px solid #334155',
-                                      borderRadius: 2,
-                                      color: '#e2e8f0',
-                                      fontSize: 9,
-                                    }}
-                                  >
-                                    {dispName}
-                                    {s.tolerance_str ? ` (${s.tolerance_str})` : ''}
-                                  </span>
-                                );
-                              })}
-                              {simItem.selections.length > 8 && (
-                                <span style={{ color: '#94a3b8', fontSize: 9 }}>
-                                  +{simItem.selections.length - 8} 項
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                            {topSim.source_label || '個人歸檔'}
+                          </span>
+                        </div>
+                        <div style={{ color: '#bfdbfe', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {topSim.part_name}
+                          {topSim.title_raw ? ` (${topSim.title_raw})` : ''} · {topSim.selections.length} 項標註
+                          {topSim.cpk_count ? ` · CPK ${topSim.cpk_count}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => openSimPreview(topSim)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            padding: '5px 7px',
+                            background: '#1e3a8a',
+                            color: '#dbeafe',
+                            border: '1px solid #3b82f6',
+                            borderRadius: 3,
+                            cursor: 'pointer',
+                            fontSize: 11,
+                            whiteSpace: 'nowrap',
+                          }}
+                          title="檢視此相似舊圖的實際圖面"
+                        >
+                          <Eye size={12} />
+                          <span>{topSim.source_type === 'COMPANY_HISTORICAL' ? '看原圖' : '看舊圖'}</span>
+                        </button>
+                        {topSim.can_apply_clone !== false && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyClone(topSim)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '5px 8px',
+                              background: '#2563eb',
+                              color: '#ffffff',
+                              border: 'none',
+                              borderRadius: 3,
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <Copy size={12} />
+                            <span>一鍵套用</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  )}
-                </div>
+
+                    {/* Expandable Traceability Details */}
+                    <div style={{ marginTop: 6, borderTop: '1px solid #1e40af', paddingTop: 5 }}>
+                      <button
+                        type="button"
+                        onClick={() => setShowSimilarTrace((v) => !v)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          background: 'none',
+                          border: 'none',
+                          color: '#93c5fd',
+                          cursor: 'pointer',
+                          padding: 0,
+                          fontSize: 10,
+                        }}
+                      >
+                        {showSimilarTrace ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                        <span>
+                          {showSimilarTrace
+                            ? '收合溯源明細'
+                            : `展開溯源明細（此來源共 ${filteredSims.length} 筆相似舊圖）`}
+                        </span>
+                      </button>
+
+                      {showSimilarTrace && (
+                        <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+                          {filteredSims.map((simItem, sIdx) => {
+                            const itemSig = simItem.structural_signature;
+                            const itemTime = simItem.created_at ? simItem.created_at.slice(0, 16).replace('T', ' ') : '';
+                            return (
+                              <div
+                                key={simItem.snapshot_id}
+                                style={{
+                                  background: '#0f172a',
+                                  border: '1px solid #1e3a8a',
+                                  borderRadius: 3,
+                                  padding: '6px 7px',
+                                  fontSize: 10,
+                                  color: '#cbd5e1',
+                                }}
+                              >
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                  <span style={{ fontWeight: 600, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                                    <span>
+                                      #{sIdx + 1} {simItem.part_name}
+                                      {simItem.title_raw ? ` (${simItem.title_raw})` : ''} · {Math.round(simItem.similarity * 100)}%
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontSize: 9,
+                                        padding: '0 4px',
+                                        borderRadius: 2,
+                                        background: srcBadgeBg(simItem.source_type),
+                                        color: srcBadgeColor(simItem.source_type),
+                                      }}
+                                    >
+                                      {simItem.source_label || '個人歸檔'}
+                                    </span>
+                                  </span>
+                                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => openSimPreview(simItem)}
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 2,
+                                        padding: '2px 5px',
+                                        background: '#1e293b',
+                                        border: '1px solid #334155',
+                                        borderRadius: 2,
+                                        color: '#93c5fd',
+                                        cursor: 'pointer',
+                                        fontSize: 10,
+                                      }}
+                                    >
+                                      <Eye size={10} />
+                                      <span>{simItem.source_type === 'COMPANY_HISTORICAL' ? '原圖' : '舊圖'}</span>
+                                    </button>
+                                    {simItem.can_apply_clone !== false && sIdx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleApplyClone(simItem)}
+                                        style={{
+                                          padding: '2px 5px',
+                                          background: '#2563eb',
+                                          border: 'none',
+                                          borderRadius: 2,
+                                          color: '#ffffff',
+                                          cursor: 'pointer',
+                                          fontSize: 10,
+                                        }}
+                                      >
+                                        套用
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <div style={{ color: '#94a3b8', marginTop: 2 }}>
+                                  {simItem.source_type === 'COMPANY_HISTORICAL'
+                                    ? `力致原圖 · 製程 ${simItem.material_process}${simItem.drawn_by ? ` · 繪圖 ${simItem.drawn_by}` : ''}${simItem.verified_3d_count ? ` · 3D核實 ${simItem.verified_3d_count}` : ''}`
+                                    : `歸檔：${itemTime} · 客戶：${simItem.customer_name || '個人通用'} · 製程：${simItem.material_process}`}
+                                </div>
+                                {itemSig && itemSig.bbox_sorted && (
+                                  <div style={{ color: '#94a3b8', marginTop: 1 }}>
+                                    結構比對：族群 {itemSig.part_family || simItem.part_family} · 外框{' '}
+                                    {itemSig.bbox_sorted.map((v) => Number(v).toFixed(1)).join('×')} mm
+                                    {typeof itemSig.cylinder_count === 'number' ? ` · 圓柱 ${itemSig.cylinder_count}` : ''}
+                                  </div>
+                                )}
+                                <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 3 }}>
+                                  {simItem.selections.slice(0, 8).map((s, kIdx) => {
+                                    const matchedIntent = allIntents.find((x) => x.intent_id === s.intent_id);
+                                    const dispName = s.name || matchedIntent?.name || s.intent_id;
+                                    return (
+                                      <span
+                                        key={kIdx}
+                                        style={{
+                                          padding: '1px 5px',
+                                          background: '#1e293b',
+                                          border: '1px solid #334155',
+                                          borderRadius: 2,
+                                          color: '#e2e8f0',
+                                          fontSize: 9,
+                                        }}
+                                      >
+                                        {s.is_critical_cpk ? '[CPK] ' : ''}
+                                        {dispName}
+                                        {s.tolerance_str ? ` (${s.tolerance_str})` : ''}
+                                      </span>
+                                    );
+                                  })}
+                                  {simItem.selections.length > 8 && (
+                                    <span style={{ color: '#94a3b8', fontSize: 9 }}>
+                                      +{simItem.selections.length - 8} 項
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })()}
@@ -1489,6 +1591,35 @@ export default function App() {
                 >
                   新分頁開啟
                 </a>
+                {refDrawingModal.altUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRefDrawingModal((prev) =>
+                        prev && prev.altUrl
+                          ? {
+                              ...prev,
+                              url: prev.altUrl,
+                              altUrl: prev.url,
+                              activeLabel: prev.altLabel === '切換看力致原圖' ? '力致發行原圖' : '個人 V3 歸檔圖',
+                              altLabel: prev.altLabel === '切換看力致原圖' ? '切換看個人 V3 歸檔圖' : '切換看力致原圖',
+                            }
+                          : prev,
+                      )
+                    }
+                    style={{
+                      padding: '4px 10px',
+                      background: '#1e3a8a',
+                      border: '1px solid #3b82f6',
+                      borderRadius: 4,
+                      color: '#dbeafe',
+                      cursor: 'pointer',
+                      fontSize: 11,
+                    }}
+                  >
+                    {refDrawingModal.altLabel}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setRefDrawingModal(null)}

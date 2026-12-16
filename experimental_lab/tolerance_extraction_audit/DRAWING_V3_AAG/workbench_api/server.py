@@ -369,22 +369,35 @@ def _find_latest_personal_render_png(drawing_ref: str) -> Path | None:
 
 
 @app.get("/api/v3/reference-drawing/{drawing_ref}")
-def get_reference_drawing(drawing_ref: str, render_id: str | None = None):
-    """Serve either a personal archived V3 render PNG or a company historical reference drawing."""
-    if render_id:
+def get_reference_drawing(drawing_ref: str, render_id: str | None = None, source: str = "auto"):
+    """Serve either a personal archived V3 render PNG or a company historical reference drawing.
+
+    `source` can be:
+    - 'auto' (default): render_id PNG -> company historical SVG/DXF -> personal archived PNG fallback
+    - 'personal': render_id PNG -> latest personal archived PNG -> company fallback
+    - 'company': strictly company historical Forcecon SVG/DXF
+    """
+    src = (source or "auto").lower()
+
+    if src in ("auto", "personal") and render_id:
         safe_rid = Path(render_id).name
         personal_png = (RENDERS_DIR / safe_rid / "v3_multiview.png").resolve()
         if str(personal_png).startswith(str(RENDERS_DIR.resolve())) and personal_png.is_file():
             return FileResponse(str(personal_png), media_type="image/png")
 
+    if src == "personal":
+        personal_fallback = _find_latest_personal_render_png(drawing_ref)
+        if personal_fallback is not None and personal_fallback.is_file():
+            return FileResponse(str(personal_fallback), media_type="image/png")
+
     found, media_type = _find_historical_drawing_file(drawing_ref)
     if found is not None and found.is_file():
         return FileResponse(str(found), media_type=media_type)
 
-    # Fallback for personal snapshots (old snapshots without render_id or custom uploaded STEP models)
-    personal_fallback = _find_latest_personal_render_png(drawing_ref)
-    if personal_fallback is not None and personal_fallback.is_file():
-        return FileResponse(str(personal_fallback), media_type="image/png")
+    if src != "company":
+        personal_fallback = _find_latest_personal_render_png(drawing_ref)
+        if personal_fallback is not None and personal_fallback.is_file():
+            return FileResponse(str(personal_fallback), media_type="image/png")
 
     raise HTTPException(status_code=404, detail=f"找不到對應的歷史參考圖面：{drawing_ref}")
 

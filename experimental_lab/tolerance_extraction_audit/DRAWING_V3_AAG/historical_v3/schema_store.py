@@ -401,3 +401,143 @@ class HistoricalToleranceStoreV3:
                 "total_drawings": int(total_dwgs),
             }
         return out
+
+    def find_similar_company_drawings(
+        self,
+        *,
+        part_families: Optional[List[str]] = None,
+        nominal_anchors: Optional[Dict[str, float]] = None,
+        limit: int = 5,
+    ) -> List[Dict[str, Any]]:
+        """Find the most similar CORE_MECHANICAL Forcecon historical 2D drawings."""
+        anchors = nominal_anchors or {}
+        target_len = float(anchors.get("overall_length") or 0.0)
+        target_od = float(anchors.get("outer_diameter") or 0.0)
+        target_id = float(anchors.get("inner_diameter") or 0.0)
+        target_h = float(anchors.get("overall_height") or 0.0)
+        fam_set = {f.upper() for f in (part_families or [])}
+
+        with self._connect() as conn:
+            d_rows = conn.execute(
+                """
+                SELECT drawing_file, title_raw, part_family, material_raw, material_process,
+                       drawn_by, has_cpk_notes, dim_count, extracted_at
+                FROM drawings
+                WHERE drawing_domain = 'CORE_MECHANICAL' AND dim_count > 0
+                """
+            ).fetchall()
+            c_rows = conn.execute(
+                """
+                SELECT drawing_file, feature_role, nominal_value, prefix, upper_dev, lower_dev,
+                       fit_class, tol_mode, is_critical_cpk, cpk_marker, evidence_tier, confidence
+                FROM tolerance_cases
+                WHERE drawing_domain = 'CORE_MECHANICAL' AND retrieval_eligible = 1
+                ORDER BY is_critical_cpk DESC, confidence DESC
+                """
+            ).fetchall()
+
+        cases_by_dwg: Dict[str, List[Dict[str, Any]]] = {}
+        for cr in c_rows:
+            cases_by_dwg.setdefault(str(cr["drawing_file"]), []).append(dict(cr))
+
+        scored: List[Dict[str, Any]] = []
+        for dr in d_rows:
+            df = str(dr["drawing_file"])
+            dcases = cases_by_dwg.get(df) or []
+            if not dcases:
+                continue
+            fam = str(dr["part_family"] or "GENERAL").upper()
+            # Filter strictly to requested part families if provided & available
+            fam_exact = fam in fam_set if fam_set else True
+            if fam_set and not fam_exact:
+                continue
+
+            score = 0.45 if fam_exact else 0.25
+
+            # Compare key nominal anchors against this historical drawing's extracted dimensions
+            anchor_scores: List[float] = []
+            def _best_role_sim(target_val: float, roles: set[str]) -> Optional[float]:
+                if target_val <= 0.1:
+                    return None
+                cands = [float(c["nominal_value"]) for c in dcases if c["feature_role"] in roles and float(c["nominal_value"]) > 0]
+                if not cands:
+                    return None
+                best_rel = min(abs(v - target_val) / max(1.0, target_val) for v in cands)
+                return max(0.0, 1.0 - min(1.0, best_rel / 0.35))
+
+            for tval, rset in (
+                (target_len, {"overall_length", "step_length"}),
+                (target_od, {"outer_diameter", "shaft_od", "shaft_journal", "boss_od"}),
+                (target_id, {"bearing_bore", "bore_id", "mounting_hole"}),
+                (target_h, {"overall_height", "step_height", "wall_thickness", "plate_thickness"}),
+            ):
+                s_val = _best_role_sim(tval, rset)
+                if s_val is not None:
+                    anchor_scores.append(s_val)
+
+            if anchor_scores:
+                score += 0.40 * (sum(anchor_scores) / len(anchor_scores))
+            else:
+                score += 0.18
+
+            cpk_cnt = sum(1 for c in dcases if c.get("is_critical_cpk"))
+            v3d_cnt = sum(1 for c in dcases if c.get("evidence_tier") == "VERIFIED_3D_AAG")
+            if v3d_cnt > 0:
+                score += 0.06
+            if cpk_cnt > 0:
+                score += 0.04
+            if dr["material_process"] and dr["material_process"] != "UNKNOWN":
+                score += 0.03
+
+            stem = Path(df).stem
+            key_dims: List[Dict[str, Any]] = []
+            for c in dcases[:10]:
+                u, l = c.get("upper_dev"), c.get("lower_dev")
+                if c.get("fit_class"):
+                    tstr = str(c["fit_class"])
+                elif u is not None and l is not None:
+                    if abs(float(u) + float(l)) < 1e-6:
+                        tstr = f"±{abs(float(u)):.2f}"
+                    else:
+                        tstr = f"({float(u):+.3f}/{float(l):+.3f})"
+                else:
+                    tstr = ""
+                pref = str(c.get("prefix") or "")
+                key_dims.append(
+                    {
+                        "intent_id": f"{stem}_{c['feature_role']}_{c['nominal_value']}",
+                        "name": f"{c['feature_role']} {pref}{float(c['nominal_value']):.2f}",
+                        "measurement_role": str(c["feature_role"]),
+                        "nominal_value": float(c["nominal_value"]),
+                        "tolerance_str": tstr,
+                        "is_critical_cpk": bool(c.get("is_critical_cpk")),
+                        "evidence_tier": str(c.get("evidence_tier") or ""),
+                    }
+                )
+
+            scored.append(
+                {
+                    "snapshot_id": f"comp_{stem}",
+                    "source_type": "COMPANY_HISTORICAL",
+                    "source_label": "力致發行原圖",
+                    "can_apply_clone": False,
+                    "part_name": stem,
+                    "drawing_file": df,
+                    "title_raw": str(dr["title_raw"] or ""),
+                    "part_family": fam,
+                    "customer_id": None,
+                    "customer_name": f"力致原圖庫 ({dr['title_raw'] or fam})",
+                    "material_process": str(dr["material_process"] or "UNKNOWN"),
+                    "material_raw": str(dr["material_raw"] or ""),
+                    "drawn_by": str(dr["drawn_by"] or ""),
+                    "render_id": "",
+                    "similarity": round(min(0.98, score), 3),
+                    "cpk_count": cpk_cnt,
+                    "verified_3d_count": v3d_cnt,
+                    "selections": key_dims,
+                    "created_at": str(dr["extracted_at"] or ""),
+                }
+            )
+
+        scored.sort(key=lambda x: (-x["similarity"], -x["verified_3d_count"], -x["cpk_count"], x["part_name"]))
+        return scored[:limit]

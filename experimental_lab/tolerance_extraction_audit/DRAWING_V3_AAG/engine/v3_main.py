@@ -229,15 +229,71 @@ class V3EngineService:
                 enriched["default_side"] = h["preferred_side"]
             enriched_intents.append(enriched)
 
-        similar = self.store.find_similar_drawings(
-            analysis["structural_signature"], profile_id=profile_id, min_similarity=0.72, limit=3
+        personal_similar = self.store.find_similar_drawings(
+            analysis["structural_signature"], profile_id=profile_id, min_similarity=0.72, limit=5
         )
+        tagged_similar: list[dict[str, Any]] = []
+        cust_sim_cnt = 0
+        pers_sim_cnt = 0
+        for ps in personal_similar:
+            is_cust_match = bool(customer_id and ps.get("customer_id") == customer_id)
+            if is_cust_match:
+                cust_sim_cnt += 1
+            pers_sim_cnt += 1
+            tagged_similar.append({
+                **ps,
+                "source_type": "CUSTOMER_SNAPSHOT" if is_cust_match else "PERSONAL_SNAPSHOT",
+                "source_label": "同客戶 V3 歸檔" if is_cust_match else "個人 V3 歸檔",
+                "can_apply_clone": True,
+            })
+
+        # Also query Company Historical Official Drawings (v3_historical_tolerances.db) for cold-start & original-drawing traceability!
+        company_similar: list[dict[str, Any]] = []
+        if hstore is not None:
+            try:
+                sig = analysis.get("structural_signature") or {}
+                bbox_sorted = sorted(float(v) for v in (sig.get("bbox_sorted") or []))
+                nom_anchors: dict[str, float] = {}
+                if len(bbox_sorted) == 3:
+                    nom_anchors["overall_height"] = bbox_sorted[0]
+                    nom_anchors["overall_length"] = bbox_sorted[2]
+                for it in analysis["intents"]:
+                    mr = str(it.get("measurement_role") or "").upper()
+                    nv = float(it.get("nominal_value") or 0.0)
+                    if nv <= 0:
+                        continue
+                    if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr:
+                        nom_anchors["outer_diameter"] = max(nom_anchors.get("outer_diameter", 0.0), nv)
+                    elif "INNER_DIAMETER" in mr or "BORE" in mr:
+                        nom_anchors["inner_diameter"] = max(nom_anchors.get("inner_diameter", 0.0), nv)
+                hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
+                company_similar = hstore.find_similar_company_drawings(
+                    part_families=hist_fams,
+                    nominal_anchors=nom_anchors,
+                    limit=5,
+                )
+            except Exception:
+                company_similar = []
+
+        # Smart-ranked merged list: Customer V3 > Personal V3 > Company Historical Official Drawings
+        source_rank = {"CUSTOMER_SNAPSHOT": 0, "PERSONAL_SNAPSHOT": 1, "COMPANY_HISTORICAL": 2}
+        all_similar = sorted(
+            tagged_similar + company_similar,
+            key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
+        )
+
         return {
             **analysis,
             "intents": enriched_intents,
             "demonstrated_rule_matches": len(demo_intents),
             "historical_prior_roles": len(hist_priors),
-            "similar_drawings": similar,
+            "similar_drawings": all_similar,
+            "similar_drawing_counts": {
+                "all": len(all_similar),
+                "customer": cust_sim_cnt,
+                "personal": pers_sim_cnt,
+                "company": len(company_similar),
+            },
             "material_options": MATERIAL_PROCESSES,
             "fit_options": FIT_FUNCTIONS,
         }

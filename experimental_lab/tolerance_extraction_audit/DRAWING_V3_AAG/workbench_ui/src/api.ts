@@ -76,12 +76,21 @@ export interface DimensionIntent {
 
 export interface SimilarDrawing {
   snapshot_id: string;
+  source_type?: 'CUSTOMER_SNAPSHOT' | 'PERSONAL_SNAPSHOT' | 'COMPANY_HISTORICAL';
+  source_label?: string;
+  can_apply_clone?: boolean;
   part_name: string;
+  drawing_file?: string;
+  title_raw?: string;
   part_family: string;
   customer_id: string | null;
   customer_name?: string;
   material_process: string;
+  material_raw?: string;
+  drawn_by?: string;
   render_id?: string;
+  cpk_count?: number;
+  verified_3d_count?: number;
   structural_signature?: {
     part_family?: string;
     bbox_sorted?: number[];
@@ -96,6 +105,8 @@ export interface SimilarDrawing {
     measurement_role?: string;
     nominal_value?: number;
     tolerance_str?: string;
+    is_critical_cpk?: boolean;
+    evidence_tier?: string;
     view?: string;
     side?: string;
     fit_function?: string;
