@@ -120,10 +120,24 @@ class V3PersonalizationStore:
                     measurement_role TEXT NOT NULL,
                     selected_count INTEGER NOT NULL DEFAULT 0,
                     shown_count INTEGER NOT NULL DEFAULT 0,
+                    total_instances_selected INTEGER NOT NULL DEFAULT 0,
                     preferred_view TEXT,
                     preferred_side TEXT,
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (profile_id, part_family, measurement_role)
+                );
+                CREATE TABLE IF NOT EXISTS v3_customer_selection_habits (
+                    profile_id TEXT NOT NULL,
+                    customer_id TEXT NOT NULL,
+                    part_family TEXT NOT NULL,
+                    measurement_role TEXT NOT NULL,
+                    selected_count INTEGER NOT NULL DEFAULT 0,
+                    shown_count INTEGER NOT NULL DEFAULT 0,
+                    total_instances_selected INTEGER NOT NULL DEFAULT 0,
+                    preferred_view TEXT,
+                    preferred_side TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (profile_id, customer_id, part_family, measurement_role)
                 );
                 CREATE TABLE IF NOT EXISTS v3_drawing_snapshots (
                     snapshot_id TEXT PRIMARY KEY,
@@ -155,10 +169,15 @@ class V3PersonalizationStore:
                 );
                 """
             )
-            # Safe migration for existing v3_personal.db without render_id column
+            # Safe migrations for existing v3_personal.db
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_personal_cases)").fetchall()}
             if "render_id" not in cols:
                 conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN render_id TEXT NOT NULL DEFAULT ''")
+            h_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_selection_habits)").fetchall()}
+            if "total_instances_selected" not in h_cols:
+                conn.execute(
+                    "ALTER TABLE v3_selection_habits ADD COLUMN total_instances_selected INTEGER NOT NULL DEFAULT 0"
+                )
             # Ensure default engineer profile exists
             conn.execute(
                 """
@@ -322,11 +341,12 @@ class V3PersonalizationStore:
             )
             return cur.rowcount > 0
 
-    # --- Feature Selection Habits (Auto-Precheck + Preferred View/Side) ---
+    # --- Feature Selection Habits (Auto-Precheck + Preferred View/Side + Customer Scopes) ---
     def record_selection_habits(
         self,
         *,
         profile_id: str = "default_engineer",
+        customer_id: str | None = None,
         part_family: str,
         shown_intents: Sequence[dict[str, Any]],
         selected_items: Sequence[dict[str, Any]],
@@ -341,15 +361,21 @@ class V3PersonalizationStore:
             if intent["intent_id"] in sel_by_id:
                 s = sel_by_id[intent["intent_id"]]
                 cnt, _, _ = role_sel.get(role, (0, None, None))
-                role_sel[role] = (cnt + 1, s.get("view") or intent.get("preferred_view"), s.get("side") or intent.get("default_side"))
+                role_sel[role] = (
+                    cnt + 1,
+                    s.get("view") or intent.get("preferred_view"),
+                    s.get("side") or intent.get("default_side"),
+                )
 
         now = _utc_now()
         with self._connect() as conn:
-            for role, sh_cnt in role_shown.items():
+            for role, _sh_cnt in role_shown.items():
                 sel_cnt, pview, pside = role_sel.get(role, (0, None, None))
-                # Track per-drawing presence (1 per drawing event so one part with 5 segments doesn't skew counts)
                 inc_shown = 1
                 inc_sel = 1 if sel_cnt > 0 else 0
+                inc_inst = int(sel_cnt)
+
+                # 1. Update general personal habit
                 existing = conn.execute(
                     "SELECT * FROM v3_selection_habits WHERE profile_id = ? AND part_family = ? AND measurement_role = ?",
                     (profile_id, part_family, role),
@@ -359,42 +385,110 @@ class V3PersonalizationStore:
                         """
                         UPDATE v3_selection_habits
                         SET selected_count = selected_count + ?, shown_count = shown_count + ?,
+                            total_instances_selected = total_instances_selected + ?,
                             preferred_view = COALESCE(?, preferred_view),
                             preferred_side = COALESCE(?, preferred_side),
                             updated_at = ?
                         WHERE profile_id = ? AND part_family = ? AND measurement_role = ?
                         """,
-                        (inc_sel, inc_shown, pview, pside, now, profile_id, part_family, role),
+                        (inc_sel, inc_shown, inc_inst, pview, pside, now, profile_id, part_family, role),
                     )
                 else:
                     conn.execute(
                         """
                         INSERT INTO v3_selection_habits (
                             profile_id, part_family, measurement_role, selected_count, shown_count,
-                            preferred_view, preferred_side, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            total_instances_selected, preferred_view, preferred_side, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (profile_id, part_family, role, inc_sel, inc_shown, pview, pside, now),
+                        (profile_id, part_family, role, inc_sel, inc_shown, inc_inst, pview, pside, now),
                     )
 
-    def get_habit_defaults(self, profile_id: str, part_family: str) -> dict[str, dict[str, Any]]:
+                # 2. Also update customer-scoped habit if drawing for a specific customer
+                if customer_id:
+                    c_existing = conn.execute(
+                        """
+                        SELECT * FROM v3_customer_selection_habits
+                        WHERE profile_id = ? AND customer_id = ? AND part_family = ? AND measurement_role = ?
+                        """,
+                        (profile_id, customer_id, part_family, role),
+                    ).fetchone()
+                    if c_existing:
+                        conn.execute(
+                            """
+                            UPDATE v3_customer_selection_habits
+                            SET selected_count = selected_count + ?, shown_count = shown_count + ?,
+                                total_instances_selected = total_instances_selected + ?,
+                                preferred_view = COALESCE(?, preferred_view),
+                                preferred_side = COALESCE(?, preferred_side),
+                                updated_at = ?
+                            WHERE profile_id = ? AND customer_id = ? AND part_family = ? AND measurement_role = ?
+                            """,
+                            (inc_sel, inc_shown, inc_inst, pview, pside, now, profile_id, customer_id, part_family, role),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO v3_customer_selection_habits (
+                                profile_id, customer_id, part_family, measurement_role, selected_count,
+                                shown_count, total_instances_selected, preferred_view, preferred_side, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (profile_id, customer_id, part_family, role, inc_sel, inc_shown, inc_inst, pview, pside, now),
+                        )
+
+    def get_habit_defaults(
+        self,
+        profile_id: str,
+        part_family: str,
+        customer_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM v3_selection_habits WHERE profile_id = ? AND part_family = ?",
                 (profile_id, part_family),
             ).fetchall()
+            cust_map: dict[str, Any] = {}
+            if customer_id:
+                c_rows = conn.execute(
+                    """
+                    SELECT * FROM v3_customer_selection_habits
+                    WHERE profile_id = ? AND customer_id = ? AND part_family = ?
+                    """,
+                    (profile_id, customer_id, part_family),
+                ).fetchall()
+                cust_map = {str(r["measurement_role"]): r for r in c_rows}
+
+            all_roles = {str(r["measurement_role"]) for r in rows} | set(cust_map.keys())
+            p_map = {str(r["measurement_role"]): r for r in rows}
             out: dict[str, dict[str, Any]] = {}
-            for r in rows:
-                shown = max(1, int(r["shown_count"]))
-                sel = int(r["selected_count"])
-                rate = sel / shown
-                out[r["measurement_role"]] = {
-                    "selected_count": sel,
-                    "shown_count": shown,
+            for role in all_roles:
+                pr = p_map.get(role)
+                cr = cust_map.get(role)
+                p_shown = int(pr["shown_count"]) if pr else 0
+                p_sel = int(pr["selected_count"]) if pr else 0
+                p_inst = int(pr["total_instances_selected"]) if (pr and "total_instances_selected" in pr.keys()) else p_sel
+                c_shown = int(cr["shown_count"]) if cr else 0
+                c_sel = int(cr["selected_count"]) if cr else 0
+                c_inst = int(cr["total_instances_selected"]) if cr else 0
+
+                eff_shown = c_shown if c_shown > 0 else max(1, p_shown)
+                eff_sel = c_sel if c_shown > 0 else p_sel
+                rate = eff_sel / max(1, eff_shown)
+                avg_inst = (
+                    (c_inst / max(1, c_sel)) if c_sel > 0
+                    else ((p_inst / max(1, p_sel)) if p_sel > 0 else 1.0)
+                )
+                out[role] = {
+                    "selected_count": p_sel,
+                    "shown_count": p_shown,
                     "selection_rate": round(rate, 3),
-                    "auto_precheck": shown >= 2 and rate >= 0.70,
-                    "preferred_view": r["preferred_view"],
-                    "preferred_side": r["preferred_side"],
+                    "customer_selected_count": c_sel,
+                    "customer_shown_count": c_shown,
+                    "avg_instances": round(max(1.0, avg_inst), 2),
+                    "auto_precheck": (c_shown >= 1 and (c_sel / max(1, c_shown)) >= 0.65) or (p_shown >= 2 and (p_sel / max(1, p_shown)) >= 0.70),
+                    "preferred_view": (cr["preferred_view"] if (cr and cr["preferred_view"]) else (pr["preferred_view"] if pr else None)),
+                    "preferred_side": (cr["preferred_side"] if (cr and cr["preferred_side"]) else (pr["preferred_side"] if pr else None)),
                 }
             return out
 

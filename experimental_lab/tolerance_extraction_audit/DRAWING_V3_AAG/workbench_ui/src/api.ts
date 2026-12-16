@@ -54,9 +54,19 @@ export interface DimensionIntent {
     selected_count: number;
     shown_count: number;
     selection_rate: number;
+    customer_selected_count?: number;
+    customer_shown_count?: number;
     auto_precheck: boolean;
     preferred_view?: string;
     preferred_side?: string;
+  } | null;
+  selection_reason?: {
+    auto_selected: boolean;
+    score: number;
+    source: string;
+    badge: string;
+    detail: string;
+    historical_presence_rate?: number | null;
   } | null;
   verification: {
     status: string;

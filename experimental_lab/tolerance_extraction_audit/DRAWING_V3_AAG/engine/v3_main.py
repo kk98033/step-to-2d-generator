@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -12,8 +13,16 @@ from .demonstration_memory import compute_face_signature, match_demonstration_ru
 from .face_measurement import measure_faces
 from .intent_builder import _make_verified_intent, build_v3_analysis
 from .personalization_store import V3PersonalizationStore
-from .tolerance_engine import FIT_FUNCTIONS, MATERIAL_PROCESSES, V3ToleranceEngine
+from .tolerance_engine import FIT_FUNCTIONS, MATERIAL_PROCESSES, V3ToleranceEngine, _target_hist_roles
 from .v3_renderer import render_v3_drawing
+
+
+_AAG_TO_HIST_FAMILIES: dict[str, list[str]] = {
+    "SHAFT": ["SHAFT"],
+    "CASING_RING": ["CASING", "BUSHING"],
+    "IMPELLER_BLADE": ["BLADE_IMPELLER"],
+    "PLATE_HOUSING_BRACKET": ["COVER", "CASING"],
+}
 
 
 class V3EngineService:
@@ -43,9 +52,19 @@ class V3EngineService:
             self._shape_cache[key] = (shape, aag, analysis)
         _, aag, analysis = self._shape_cache[key]
 
-        # Attach personalized selection habits & similar drawing clone suggestions
+        # Attach personalized/customer selection habits + empirical company historical priors
         fam = str(analysis["classification"].get("part_family") or "GENERAL")
-        habits = self.store.get_habit_defaults(profile_id, fam)
+        habits = self.store.get_habit_defaults(profile_id, fam, customer_id=customer_id)
+        hist_priors: dict[str, dict[str, Any]] = {}
+        hstore = self.tolerance._get_v3_hist_store()
+        if hstore is not None:
+            try:
+                hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
+                hist_priors = hstore.get_selection_priors(hist_fams)
+                if not hist_priors and hist_fams:
+                    hist_priors = hstore.get_selection_priors(None)
+            except Exception:
+                hist_priors = {}
 
         # Transfer saved engineer/customer Learn-by-Demonstration rules via AAG face signatures
         demo_rules = self.store.list_demonstration_rules(
@@ -80,6 +99,13 @@ class V3EngineService:
                     "demonstration_source_part": dm["demonstration_source_part"],
                     "inherited_tolerance_config": dm.get("inherited_tolerance_config"),
                     "inherited_fit_function": dm.get("inherited_fit_function", "AUTO"),
+                    "selection_reason": {
+                        "auto_selected": True,
+                        "score": round(float(dm.get("demonstration_similarity") or 0.95), 3),
+                        "source": "DEMONSTRATED_RULE",
+                        "badge": f"示範學習 ({dm.get('demonstration_source_part') or '已記憶'})",
+                        "detail": "依工程師先前 3D 點面示範的 AAG 拓樸指紋自動匹配並勾選",
+                    },
                 },
             )
             if dm.get("inherited_view") in (v_intent.get("supported_views") or []):
@@ -88,14 +114,112 @@ class V3EngineService:
                 v_intent["default_side"] = dm["inherited_side"]
             demo_intents.append(v_intent)
 
+        # Bayesian Historical-Prior + Engineer/Customer Habit Auto-Selection
+        # Track per-role selected count so multi-instance models (e.g. 54-intent blades)
+        # stay clean and respect learned typical counts per drawing.
         enriched_intents = list(demo_intents)
-        for idx, it in enumerate(analysis["intents"]):
+        role_picked_counts: dict[str, int] = {}
+        total_auto_picked = 0
+        for it in analysis["intents"]:
             role = str(it.get("measurement_role") or "")
+            dim_type = str(it.get("dim_type") or "LINEAR").upper()
+            priority = int(it.get("priority", 0))
             h = habits.get(role)
-            auto_checked = bool(h["auto_precheck"]) if h else (idx < 6 and int(it.get("priority", 0)) >= 80)
+
+            # 1. Empirical company historical prior from CORE_MECHANICAL drawings
+            matched_prior: dict[str, Any] | None = None
+            matched_prior_role = ""
+            if hist_priors:
+                for hr in _target_hist_roles(dim_type, role):
+                    pr = hist_priors.get(hr)
+                    if pr and (matched_prior is None or pr["presence_rate"] > matched_prior["presence_rate"]):
+                        matched_prior = pr
+                        matched_prior_role = hr
+
+            if matched_prior is not None:
+                p_hist = float(matched_prior["presence_rate"])
+                cpk_boost = 0.08 if int(matched_prior.get("cpk_count", 0)) > 0 else 0.0
+                p0 = min(0.95, p_hist + cpk_boost)
+                hist_cap = max(1, min(4, int(math.ceil(float(matched_prior.get("avg_per_dwg", 1.5))))))
+            else:
+                # Fallback prior for geometry roles not yet present in 2D archive (e.g. radial slot angles)
+                p_hist = 0.65 if priority >= 84 else 0.25
+                cpk_boost = 0.0
+                p0 = p_hist
+                hist_cap = 2 if priority >= 84 else 1
+
+            # 2. Engineer personal + customer-scoped habit counts
+            u_sel = int(h["selected_count"]) if h else 0
+            u_shown = int(h["shown_count"]) if h else 0
+            c_sel = int(h.get("customer_selected_count", 0)) if h else 0
+            c_shown = int(h.get("customer_shown_count", 0)) if h else 0
+
+            # 3. Bayesian smooth posterior blending:
+            #    Company historical prior (w=2.0) + Personal history (w=1.0/dwg) + Customer history (w=1.5/dwg)
+            w_hist = 2.0
+            posterior = (w_hist * p0 + float(u_sel) + 1.5 * float(c_sel)) / (
+                w_hist + float(u_shown) + 1.5 * float(c_shown)
+            )
+            posterior = round(min(1.0, max(0.0, posterior)), 3)
+
+            # Learned instance cap per role
+            if h and (c_sel > 0 or u_sel > 0):
+                role_cap = max(1, min(6, int(math.ceil(float(h.get("avg_instances", 1.0))))))
+            else:
+                role_cap = hist_cap
+
+            used_in_role = role_picked_counts.get(role, 0)
+            has_personal_signal = (u_shown > 0 or c_shown > 0)
+            # On cold start without personal history, keep drawing clean (<= 8 auto-selected);
+            # once engineer/customer habits exist, trust their learned preferences!
+            max_total_cap = 14 if has_personal_signal else 8
+            auto_checked = (
+                posterior >= 0.52
+                and used_in_role < role_cap
+                and total_auto_picked < max_total_cap
+            )
+            if auto_checked:
+                role_picked_counts[role] = used_in_role + 1
+                total_auto_picked += 1
+
+            # Build transparent human-readable selection_reason badge
+            if c_shown > 0:
+                src_tag = "CUSTOMER_HABIT"
+                badge = f"客戶習慣 {c_sel}/{c_shown}"
+            elif u_shown > 0:
+                src_tag = "PERSONAL_HABIT"
+                badge = f"個人習慣 {u_sel}/{u_shown}"
+            elif matched_prior is not None:
+                src_tag = "COMPANY_HISTORY"
+                pct = int(round(p_hist * 100))
+                cpk_txt = " · CPK" if int(matched_prior.get("cpk_count", 0)) > 0 else ""
+                badge = f"歷史圖常標 {pct}%{cpk_txt}"
+            else:
+                src_tag = "CORE_FALLBACK"
+                badge = "核心特徵"
+
+            detail_parts: list[str] = []
+            if matched_prior is not None:
+                detail_parts.append(
+                    f"力致歷史 {matched_prior['drawing_count']}/{matched_prior['total_drawings']} 張 "
+                    f"({int(round(p_hist * 100))}%, {matched_prior_role})"
+                )
+            if u_shown > 0:
+                detail_parts.append(f"個人出圖 {u_sel}/{u_shown}")
+            if c_shown > 0:
+                detail_parts.append(f"該客戶 {c_sel}/{c_shown}")
+
             enriched = dict(it)
             enriched["habit"] = h
             enriched["default_selected"] = auto_checked
+            enriched["selection_reason"] = {
+                "auto_selected": auto_checked,
+                "score": posterior,
+                "source": src_tag,
+                "badge": badge,
+                "detail": " · ".join(detail_parts) or "核心幾何優先度兜底",
+                "historical_presence_rate": round(p_hist, 3) if matched_prior else None,
+            }
             if h and h.get("preferred_view") in (it.get("supported_views") or []):
                 enriched["preferred_view"] = h["preferred_view"]
             if h and h.get("preferred_side"):
@@ -109,6 +233,7 @@ class V3EngineService:
             **analysis,
             "intents": enriched_intents,
             "demonstrated_rule_matches": len(demo_intents),
+            "historical_prior_roles": len(hist_priors),
             "similar_drawings": similar,
             "material_options": MATERIAL_PROCESSES,
             "fit_options": FIT_FUNCTIONS,
@@ -214,9 +339,10 @@ class V3EngineService:
         if result["success"] and archive_to_personal:
             fam = str(analysis["classification"].get("part_family") or "GENERAL")
             intents_by_id = {i["intent_id"]: i for i in analysis["intents"]}
-            # Record feature selection habits
+            # Record feature selection habits (both personal + customer-scoped!)
             self.store.record_selection_habits(
                 profile_id=profile_id,
+                customer_id=customer_id,
                 part_family=fam,
                 shown_intents=analysis["intents"],
                 selected_items=selections,

@@ -338,3 +338,66 @@ class HistoricalToleranceStoreV3:
             "drawing_part_families": fams,
             "drawing_domains": domains,
         }
+
+    def get_selection_priors(
+        self,
+        part_families: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Compute empirical Forcecon annotation priors per feature_role from CORE_MECHANICAL drawings.
+
+        Returns {feature_role: {presence_rate, avg_per_dwg, cpk_count, drawing_count, total_drawings}}.
+        """
+        with self._connect() as conn:
+            if part_families:
+                ph = ",".join("?" for _ in part_families)
+                total_dwgs = conn.execute(
+                    f"SELECT COUNT(*) FROM drawings WHERE drawing_domain = 'CORE_MECHANICAL' AND part_family IN ({ph})",
+                    part_families,
+                ).fetchone()[0]
+                rows = conn.execute(
+                    f"""
+                    SELECT feature_role,
+                           COUNT(DISTINCT drawing_file) AS dwg_cnt,
+                           COUNT(*) AS dim_cnt,
+                           SUM(is_critical_cpk) AS cpk_cnt
+                    FROM tolerance_cases
+                    WHERE drawing_domain = 'CORE_MECHANICAL'
+                      AND retrieval_eligible = 1
+                      AND part_family IN ({ph})
+                    GROUP BY feature_role
+                    """,
+                    part_families,
+                ).fetchall()
+            else:
+                total_dwgs = conn.execute(
+                    "SELECT COUNT(*) FROM drawings WHERE drawing_domain = 'CORE_MECHANICAL'"
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT feature_role,
+                           COUNT(DISTINCT drawing_file) AS dwg_cnt,
+                           COUNT(*) AS dim_cnt,
+                           SUM(is_critical_cpk) AS cpk_cnt
+                    FROM tolerance_cases
+                    WHERE drawing_domain = 'CORE_MECHANICAL'
+                      AND retrieval_eligible = 1
+                    GROUP BY feature_role
+                    """
+                ).fetchall()
+
+        if total_dwgs <= 0:
+            return {}
+        out: Dict[str, Dict[str, Any]] = {}
+        for r in rows:
+            dwg_cnt = int(r["dwg_cnt"] or 0)
+            dim_cnt = int(r["dim_cnt"] or 0)
+            cpk_cnt = int(r["cpk_cnt"] or 0)
+            rate = dwg_cnt / total_dwgs
+            out[str(r["feature_role"])] = {
+                "presence_rate": round(min(1.0, rate), 4),
+                "avg_per_dwg": round(dim_cnt / max(1, dwg_cnt), 2),
+                "cpk_count": cpk_cnt,
+                "drawing_count": dwg_cnt,
+                "total_drawings": int(total_dwgs),
+            }
+        return out

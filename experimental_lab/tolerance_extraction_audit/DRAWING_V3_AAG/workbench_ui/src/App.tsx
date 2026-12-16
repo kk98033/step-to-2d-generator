@@ -892,7 +892,7 @@ export default function App() {
                     <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', flex: 1 }}>
                       <input type="checkbox" checked={isSel} onChange={() => handleToggleIntent(it.intent_id)} />
                       <div>
-                        <div style={{ fontSize: 12, fontWeight: 500, color: '#f5f5f5', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontSize: 12, fontWeight: 500, color: '#f5f5f5', display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 5 }}>
                           <span>{it.name}</span>
                           {it.source_layer === 'USER_FACE_PICK' && (
                             <span style={{ fontSize: 10, padding: '1px 5px', background: '#164e63', color: '#67e8f9', borderRadius: 2 }}>
@@ -900,13 +900,36 @@ export default function App() {
                             </span>
                           )}
                           {it.source_layer === 'DEMONSTRATED_RULE' && (
-                            <span style={{ fontSize: 10, padding: '1px 5px', background: '#4c1d95', color: '#ddd6fe', borderRadius: 2 }}>
+                            <span
+                              title={it.selection_reason?.detail || '示範學習規則'}
+                              style={{ fontSize: 10, padding: '1px 5px', background: '#4c1d95', color: '#ddd6fe', borderRadius: 2 }}
+                            >
                               示範學習 {Math.round((it.demonstration_similarity || 0.9) * 100)}%
                             </span>
                           )}
-                          {it.habit?.auto_precheck && (
-                            <span style={{ fontSize: 10, padding: '1px 5px', background: '#14532d', color: '#86efac', borderRadius: 2 }}>
-                              習慣 {Math.round(it.habit.selection_rate * 100)}%
+                          {it.source_layer !== 'DEMONSTRATED_RULE' && it.selection_reason?.auto_selected && (
+                            <span
+                              title={it.selection_reason.detail}
+                              style={{
+                                fontSize: 10,
+                                padding: '1px 5px',
+                                borderRadius: 2,
+                                background:
+                                  it.selection_reason.source === 'CUSTOMER_HABIT'
+                                    ? '#1e3a8a'
+                                    : it.selection_reason.source === 'PERSONAL_HABIT'
+                                      ? '#14532d'
+                                      : '#262626',
+                                color:
+                                  it.selection_reason.source === 'CUSTOMER_HABIT'
+                                    ? '#bfdbfe'
+                                    : it.selection_reason.source === 'PERSONAL_HABIT'
+                                      ? '#86efac'
+                                      : '#d4d4d4',
+                                border: '1px solid #404040',
+                              }}
+                            >
+                              {it.selection_reason.badge}
                             </span>
                           )}
                         </div>
