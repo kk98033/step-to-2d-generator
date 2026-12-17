@@ -25,7 +25,10 @@ from ezdxf import bbox
 
 
 APPID = "DRAWING_V3"
-STANDARD_SCALES = (0.05, 0.1, 0.2, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 8.0, 10.0, 20.0)
+STANDARD_SCALES = (
+    0.05, 0.1, 0.2, 0.25, 1.0 / 3.0, 0.4, 0.5, 2.0 / 3.0, 0.8,
+    1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 8.0, 10.0, 20.0,
+)
 
 
 def _metadata(entity: Any) -> dict[str, Any]:
@@ -83,13 +86,13 @@ def _box_overlaps(a: tuple[float, float, float, float], b: tuple[float, float, f
 
 def format_standard_scale(scale: float) -> str:
     if scale >= 1.0:
-        if abs(scale - round(scale)) < 1e-6:
+        if abs(scale - round(scale)) < 1e-4:
             return f"{int(round(scale))}:1"
-        return f"{scale:g}:1"
+        return f"{round(scale, 2):g}:1"
     inv = 1.0 / scale
-    if abs(inv - round(inv)) < 1e-6:
+    if abs(inv - round(inv)) < 1e-4:
         return f"1:{int(round(inv))}"
-    return f"1:{inv:g}"
+    return f"1:{round(inv, 2):g}"
 
 
 def is_standard_scale(scale: float) -> bool:
@@ -172,6 +175,10 @@ def audit_v3_dxf(
     center_ents = [e for e in msp if e.dxf.layer.upper() == "CENTER"]
     hidden_ents = [e for e in msp if e.dxf.layer.upper() == "HIDDEN"]
     circle_arc_ents = [e for e in msp if e.dxftype() in ("CIRCLE", "ARC")]
+    callout_text_ents = [
+        e for e in msp
+        if e.dxftype() in ("TEXT", "MTEXT") and str(e.dxf.layer).upper() in ("DIM", "DIMENSIONS")
+    ]
 
     hidden_layer = doc.layers.get("HIDDEN") if "HIDDEN" in doc.layers else None
     center_layer = doc.layers.get("CENTER") if "CENTER" in doc.layers else None
@@ -204,6 +211,8 @@ def audit_v3_dxf(
         "units_mm": units_mm,
         "native_geometry_scale": 1.0,
         "dimension_count": len(dimensions),
+        "callout_count": len(callout_text_ents),
+        "total_annotation_count": len(dimensions) + len(callout_text_ents),
         "audit_error_count": len(auditor.errors),
         "audit_fix_count": len(auditor.fixes),
         "text_collision_pairs": collisions,

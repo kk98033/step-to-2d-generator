@@ -8,6 +8,7 @@ personalized tolerance, and 1:1 mm drawing capabilities.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import shutil
 import sys
@@ -37,6 +38,9 @@ RENDERS_DIR = RUNS_DIR / "renders"
 REF_CACHE_DIR = RUNS_DIR / "ref_cache"
 COMPANY_SVG_CACHE = REPO_ROOT / "auto_2d_drawing" / "tolerance" / "data" / "svg_cache"
 COMPANY_DXF_DIR = Path(r"D:\School\力致\力致_ref\temp_dxf_cache_ref")
+INGESTED_DXF_DIR = V3_ROOT / "runs" / "historical_v3" / "ingested_20260625_dxf"
+HELDOUT_DXF_DIR = V3_ROOT / "runs" / "historical_v3" / "heldout_ground_truth_dxf"
+HELDOUT_MANIFEST_PATH = V3_ROOT / "runs" / "historical_v3" / "heldout_generalization_manifest.json"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 RENDERS_DIR.mkdir(parents=True, exist_ok=True)
 REF_CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -57,17 +61,42 @@ def _builtin_models() -> list[dict[str, str]]:
         ("shaft_al", "軸心 2AL0W5010H (風扇主力)", REPO_ROOT / "auto_2d_drawing/output/1AL0W5000H-R03_batch/_parts/2AL0W5010H-R01_1.stp"),
         ("shaft_ac", "軸心 2AC085010H (風扇主力)", REPO_ROOT / "auto_2d_drawing/output/BLADE_ASSY-1AC085000H-R01_37f6697b_batch/_parts/SHAFT-2AC085010H_1.stp"),
         ("casing_ac", "馬達外殼 2AC084010H (風扇主力)", REPO_ROOT / "auto_2d_drawing/output/BLADE_ASSY-1AC085000H-R01_37f6697b_batch/_parts/MOTOR_CASING-2AC084010H_1.stp"),
-        ("blade_al", "扇葉 AL0W_BLADE_H (風扇主力)", REPO_ROOT / "auto_2d_drawing/output/1AL0W5000H-R03_batch/_parts/AL0W_BLADE_H-R01_1.stp"),
+        ("blade_al", "扇葉單件 AL0W_BLADE_H (純塑膠葉輪)", REPO_ROOT / "auto_2d_drawing/output/1AL0W5000H-R03_batch/_parts/AL0W_BLADE_H-R01_1.stp"),
+        ("blade_al_assy", "葉片組合 1AL0W5000H-R03 (含軸心鐵殼)", REPO_ROOT / "models/1AL0W5000H-R03.stp"),
+        ("housing_ac08", "底座組合 1AC086000H-R03 (散熱外框)", REPO_ROOT / "models/Housing_Assy-1AC086000H_R03.stp"),
+        ("housing_al0w", "底座組合 1AL0W6000H-R00 (散熱外框)", REPO_ROOT / "models/1AL0W6000H-R00.stp"),
         ("dish_fs0d", "沖壓底盤 DISH-2FS0D3010H (板金件)", REPO_ROOT / "models/DISH-2FS0D3010H_A01.stp"),
         ("cover_fs1d", "上蓋總成 COVER_ASSY_1FS1D8000H", REPO_ROOT / "models/COVER_ASSY_1FS1D8000H-R00.stp"),
     ]
-    items: list[dict[str, str]] = []
+    items: list[dict[str, Any]] = []
     for mid, label, path in candidates:
         if path.is_file():
-            items.append({"model_id": mid, "name": label, "filename": path.name, "path": str(path), "source": "builtin"})
+            items.append({"model_id": mid, "name": label, "filename": path.name, "path": str(path), "source": "builtin", "is_heldout": False})
+    # Append stratified unseen held-out generalization models (strictly excluded from historical DB!)
+    if HELDOUT_MANIFEST_PATH.is_file():
+        try:
+            manifest = json.loads(HELDOUT_MANIFEST_PATH.read_text(encoding="utf-8"))
+            for hm in manifest.get("heldout_models") or []:
+                sp = Path(str(hm.get("step_path") or ""))
+                if sp.is_file():
+                    items.append({
+                        "model_id": str(hm["model_id"]),
+                        "name": str(hm["name"]),
+                        "filename": sp.name,
+                        "path": str(sp),
+                        "source": "heldout",
+                        "is_heldout": True,
+                        "category": str(hm.get("category") or ""),
+                        "part_code": str(hm.get("part_code") or ""),
+                        "ground_truth_drawing_file": str(hm.get("ground_truth_drawing_file") or ""),
+                        "ground_truth_dxf": str(hm.get("ground_truth_dxf") or ""),
+                        "default_material_process": str(hm.get("material_process") or "UNSPECIFIED"),
+                    })
+        except Exception:
+            pass
     for up in sorted(UPLOADS_DIR.glob("*.st*p"), key=lambda p: -p.stat().st_mtime):
         mid = "up_" + hashlib.sha1(up.name.encode("utf-8")).hexdigest()[:10]
-        items.append({"model_id": mid, "name": up.stem, "filename": up.name, "path": str(up), "source": "uploaded"})
+        items.append({"model_id": mid, "name": up.stem, "filename": up.name, "path": str(up), "source": "uploaded", "is_heldout": False})
     return items
 
 
@@ -92,11 +121,18 @@ class RecommendRequest(BaseModel):
     company_source: str = "auto"
 
 
+class ApplyCompanyDrawingRequest(BaseModel):
+    drawing_ref: str
+    profile_id: str = "default_engineer"
+    customer_id: str | None = None
+
+
 class RenderRequest(BaseModel):
     part_name: str | None = None
     profile_id: str = "default_engineer"
     customer_id: str | None = None
     material_process: str = "UNSPECIFIED"
+    drawing_notes: list[str] = []
     include_section: bool = False
     simplified_views: bool = False
     archive_to_personal: bool = True
@@ -144,7 +180,7 @@ def health():
 @app.get("/api/v3/models")
 def list_models():
     models = _builtin_models()
-    return {"models": [{k: v for k, v in m.items() if k != "path"} for m in models]}
+    return {"models": [{k: v for k, v in m.items() if k not in ("path", "ground_truth_dxf")} for m in models]}
 
 
 @app.post("/api/v3/upload")
@@ -210,6 +246,23 @@ def recommend_model_tolerances(model_id: str, req: RecommendRequest):
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.post("/api/v3/models/{model_id}/apply-company-drawing")
+def apply_company_drawing(model_id: str, req: ApplyCompanyDrawingRequest):
+    """Safely map a Forcecon official historical drawing's features & tolerances onto this 3D model."""
+    item = _resolve_model(model_id)
+    try:
+        return service.map_company_drawing_rules(
+            Path(item["path"]),
+            req.drawing_ref,
+            profile_id=req.profile_id,
+            customer_id=req.customer_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.get("/api/v3/historical-db/stats")
 def get_historical_db_stats():
     """Return live stats of the isolated V3 Intelligent Historical SQLite corpus."""
@@ -230,6 +283,7 @@ def render_model(model_id: str, req: RenderRequest):
             profile_id=req.profile_id,
             customer_id=req.customer_id,
             material_process=req.material_process,
+            drawing_notes=req.drawing_notes,
             include_section=req.include_section,
             simplified_views=req.simplified_views,
             archive_to_personal=req.archive_to_personal,
@@ -308,28 +362,58 @@ def _find_historical_drawing_file(drawing_ref: str) -> tuple[Path | None, str]:
             for hit in COMPANY_SVG_CACHE.glob(f"*{name}*.svg"):
                 return hit, "image/svg+xml"
 
-    # 2. Check direct dxf_path or Forcecon historical DXF folder and render once into REF_CACHE_DIR
+    # 2. Check direct dxf_path or Forcecon historical DXF folders (base 1,744 + newly ingested 20260625)
     dxf_hit = direct_dxf_path
-    if dxf_hit is None and COMPANY_DXF_DIR.is_dir():
-        for name in candidates:
-            exact = COMPANY_DXF_DIR / f"{name}.dxf"
-            if exact.is_file():
-                dxf_hit = exact
-                break
-            matches = list(COMPANY_DXF_DIR.glob(f"*{name}*.dxf"))
-            if matches:
-                dxf_hit = matches[0]
+    if dxf_hit is None:
+        for dxf_dir in (INGESTED_DXF_DIR, COMPANY_DXF_DIR):
+            if not dxf_dir.is_dir():
+                continue
+            for name in candidates:
+                exact = dxf_dir / f"{name}.dxf"
+                if exact.is_file():
+                    dxf_hit = exact
+                    break
+                matches = list(dxf_dir.glob(f"*{name}*.dxf"))
+                if matches:
+                    dxf_hit = matches[0]
+                    break
+            if dxf_hit is not None:
                 break
     if dxf_hit is not None and dxf_hit.is_file():
-        cached_png = REF_CACHE_DIR / f"{dxf_hit.stem}.png"
-        if not cached_png.is_file():
-            import ezdxf
-            from auto_2d_drawing.pdf_exporter import export_png
-            doc = ezdxf.readfile(str(dxf_hit))
-            export_png(doc, doc.modelspace(), str(cached_png), dark_bg=True)
-        if cached_png.is_file():
-            return cached_png, "image/png"
+        return _render_dxf_to_cached_preview(dxf_hit)
 
+    return None, ""
+
+
+def _render_dxf_to_cached_preview(dxf_hit: Path) -> tuple[Path | None, str]:
+    cached_svg = REF_CACHE_DIR / f"{dxf_hit.stem}.svg"
+    if not cached_svg.is_file():
+        try:
+            import ezdxf
+            from ezdxf.addons.drawing import Frontend, RenderContext
+            from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration
+            from ezdxf.addons.drawing.layout import Margins, Page, Units
+            from ezdxf.addons.drawing.svg import SVGBackend
+
+            doc = ezdxf.readfile(str(dxf_hit))
+            ctx = RenderContext(doc)
+            backend = SVGBackend()
+            cfg = Configuration(background_policy=BackgroundPolicy.CUSTOM, custom_bg_color="#121820")
+            Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace())
+            svg_str = backend.get_string(Page(0, 0, Units.mm, Margins.all(2)))
+            cached_svg.write_text(svg_str, encoding="utf-8")
+        except Exception:
+            pass
+    if cached_svg.is_file():
+        return cached_svg, "image/svg+xml"
+    cached_png = REF_CACHE_DIR / f"{dxf_hit.stem}.png"
+    if not cached_png.is_file():
+        import ezdxf
+        from auto_2d_drawing.pdf_exporter import export_png
+        doc = ezdxf.readfile(str(dxf_hit))
+        export_png(doc, doc.modelspace(), str(cached_png), dark_bg=True)
+    if cached_png.is_file():
+        return cached_png, "image/png"
     return None, ""
 
 
@@ -400,6 +484,22 @@ def get_reference_drawing(drawing_ref: str, render_id: str | None = None, source
             return FileResponse(str(personal_fallback), media_type="image/png")
 
     raise HTTPException(status_code=404, detail=f"找不到對應的歷史參考圖面：{drawing_ref}")
+
+
+@app.get("/api/v3/heldout-ground-truth/{model_id}")
+def get_heldout_ground_truth(model_id: str):
+    """Serve the hidden Forcecon original drawing for an unseen held-out test model (visual Before/After only)."""
+    model = _resolve_model(model_id)
+    gt_dxf_str = str(model.get("ground_truth_dxf") or "")
+    if not gt_dxf_str:
+        raise HTTPException(status_code=404, detail="此模型非盲測保留模型，無隱藏本尊原圖")
+    gt_dxf = Path(gt_dxf_str)
+    if not gt_dxf.is_file():
+        raise HTTPException(status_code=404, detail=f"盲測原圖檔案不存在：{gt_dxf.name}")
+    found, media_type = _render_dxf_to_cached_preview(gt_dxf)
+    if found is not None and found.is_file():
+        return FileResponse(str(found), media_type=media_type)
+    raise HTTPException(status_code=500, detail="盲測原圖轉檔預覽失敗")
 
 
 @app.get("/api/v3/profile")

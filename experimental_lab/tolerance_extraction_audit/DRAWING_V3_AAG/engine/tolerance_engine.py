@@ -37,6 +37,8 @@ _V3_ROLE_MAP: dict[str, list[str]] = {
     "OUTER_DIAMETER": ["outer_diameter", "shaft_od", "shaft_journal", "boss_od"],
     "SHAFT_DIAMETER": ["shaft_journal", "shaft_od", "outer_diameter"],
     "BOSS_DIAMETER": ["boss_od", "outer_diameter", "shaft_od"],
+    "CONICAL_END_DIAMETER": ["outer_diameter", "shaft_od", "boss_od"],
+    "CONICAL_END_HOLE_DIAMETER": ["bore_id", "mounting_hole", "bearing_bore"],
     "PCD": ["hole_pcd"],
     "HOLE_PCD": ["hole_pcd"],
     "HOLE_PITCH": ["hole_pitch"],
@@ -47,12 +49,26 @@ _V3_ROLE_MAP: dict[str, list[str]] = {
     "WALL_THICKNESS": ["wall_thickness", "plate_thickness"],
     "RADIAL_WALL": ["wall_thickness", "plate_thickness"],
     "STEP_LENGTH": ["step_length", "locating_shoulder", "step_height", "planar_span"],
+    "SHAFT_SEGMENT_LENGTH": ["step_length", "locating_shoulder", "step_height", "planar_span"],
+    "GROOVE_END_LOCATOR": ["step_length", "locating_shoulder", "planar_span"],
+    "TAPER_AXIAL_LENGTH": ["step_length", "locating_shoulder", "planar_span"],
     "AXIAL_SPAN": ["step_length", "overall_length", "step_height", "planar_span"],
+    "DATUM_STEP_SPAN": ["step_height", "step_length", "planar_span", "wall_thickness"],
+    "DATUM_FEATURE_COORD": ["planar_span", "step_height", "hole_pitch"],
+    "DATUM_HOLE_COORD": ["hole_pitch", "planar_span"],
+    "REVOLVED_ENVELOPE_OD": ["outer_diameter", "boss_od", "overall_length"],
+    "OBLONG_SLOT_LENGTH": ["oblong_slot_length", "planar_span", "wall_thickness"],
+    "OBLONG_SLOT_WIDTH": ["oblong_slot_width", "wall_thickness", "planar_span"],
     "GROOVE_WIDTH": ["retaining_ring_groove"],
     "CHAMFER": ["pilot_chamfer"],
     "FILLET": ["transition_fillet", "arc_profile_radius"],
     "RADIUS": ["transition_fillet", "arc_profile_radius"],
-    "ANGLE": ["angular_feature", "pilot_chamfer"],
+    "PLANAR_DIHEDRAL_ANGLE": ["planar_bevel_angle", "angular_feature"],
+    "HOLE_PATTERN_ANGLE": ["circular_hole_pitch_angle", "angular_feature"],
+    "RADIAL_SLOT_WIDTH_ANGLE": ["radial_slot_width_angle", "angular_feature"],
+    "RADIAL_SLOT_HALF_ANGLE": ["radial_slot_half_angle", "angular_feature"],
+    "RADIAL_PATTERN_ANGLE": ["radial_slot_width_angle", "radial_slot_half_angle", "angular_feature"],
+    "ANGLE": ["angular_feature", "radial_slot_width_angle", "radial_slot_half_angle", "circular_hole_pitch_angle", "planar_bevel_angle", "pilot_chamfer"],
 }
 
 _UI_MAT_TO_HIST_MAT: dict[str, set[str]] = {
@@ -62,6 +78,33 @@ _UI_MAT_TO_HIST_MAT: dict[str, set[str]] = {
     "CNC_MACHINING": {"ALUMINUM_CNC", "STEEL_TURNED", "BRASS_TURNED"},
     "DIE_CASTING": {"DIE_CAST_AL"},
 }
+
+_HIST_MAT_TO_UI_MAT: dict[str, str] = {
+    "PLASTIC_INJECTION": "INJECTION_PLASTIC",
+    "STEEL_TURNED": "GRINDING_SHAFT",
+    "BRASS_TURNED": "CNC_MACHINING",
+    "SHEET_METAL": "STAMPING_METAL",
+    "COPPER_FORMED": "STAMPING_METAL",
+    "DIE_CAST_AL": "DIE_CASTING",
+    "ALUMINUM_CNC": "CNC_MACHINING",
+}
+
+# Map V3 AAG part families to historical SQLite part families (fixes IMPELLER_BLADE <-> BLADE_IMPELLER etc.)
+_V3_FAMILY_TO_HIST_FAMILIES: dict[str, set[str]] = {
+    "SHAFT": {"SHAFT"},
+    "CASING_RING": {"CASING", "BUSHING"},
+    "IMPELLER_BLADE": {"BLADE_IMPELLER"},
+    "BLADE_IMPELLER": {"BLADE_IMPELLER"},
+    "PLATE_HOUSING_BRACKET": {"COVER", "CASING", "BRACKET"},
+    "COVER": {"COVER", "CASING"},
+    "CASING": {"CASING", "BUSHING"},
+    "BUSHING": {"BUSHING", "CASING"},
+    "BEARING": {"BEARING"},
+    "LAMINATION": {"LAMINATION"},
+}
+
+# Specialty precision families that must NOT cross-contaminate unrelated part families (e.g. sintered oilite bearing -> plastic blade)
+_ISOLATED_HIST_FAMILIES: set[str] = {"BEARING", "LAMINATION", "BUSHING"}
 
 
 def _target_hist_roles(dim_type: str, measurement_role: str) -> list[str]:
@@ -362,6 +405,7 @@ class V3ToleranceEngine:
         fit_functions: dict[str, str] | None = None,
         include_company_cases: bool = True,
         company_source: str = "auto",
+        similar_drawing_scores: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         profile = self.store.get_profile(profile_id)
         display_format = str(profile.get("tolerance_display_format") or "LIMITS")
@@ -379,6 +423,7 @@ class V3ToleranceEngine:
         )
         company_cases = [] if (not include_company_cases or use_v3_hist) else self._get_company_cases()
         fit_map = fit_functions or {}
+        sim_scores = dict(similar_drawing_scores or {})
 
         recommendations: dict[str, dict[str, Any]] = {}
         for intent in intents:
@@ -395,6 +440,7 @@ class V3ToleranceEngine:
                 company_cases=company_cases,
                 v3_hist_store=hstore if use_v3_hist else None,
                 display_format=display_format,
+                similar_drawing_scores=sim_scores,
             )
             recommendations[iid] = rec
 
@@ -408,6 +454,7 @@ class V3ToleranceEngine:
             "company_source_used": "v3_historical" if use_v3_hist else ("legacy" if include_company_cases else "disabled"),
             "company_eligible_case_count": int(hist_stats.get("eligible_cases", 0)) if use_v3_hist else len(company_cases),
             "historical_db_stats": hist_stats if use_v3_hist else None,
+            "twin_drawings_considered": len(sim_scores),
             "recommendations": recommendations,
         }
 
@@ -424,6 +471,7 @@ class V3ToleranceEngine:
         company_cases: Sequence[Any],
         v3_hist_store: HistoricalToleranceStoreV3 | None,
         display_format: str,
+        similar_drawing_scores: dict[str, float] | None = None,
     ) -> dict[str, Any]:
         iid = str(intent["intent_id"])
         dim_type = str(intent.get("dim_type") or "").upper()
@@ -493,13 +541,22 @@ class V3ToleranceEngine:
         if v3_hist_store is not None:
             target_roles = _target_hist_roles(dim_type, role)
             target_mats = _UI_MAT_TO_HIST_MAT.get(material_process, set())
+            pf_upper = str(part_family or "GENERAL").upper()
+            compat_fams = _V3_FAMILY_TO_HIST_FAMILIES.get(pf_upper, set())
+            exclude_fams = sorted(_ISOLATED_HIST_FAMILIES - compat_fams) if compat_fams else []
+            sim_map = similar_drawing_scores or {}
+            prefer_dwgs = [k for k, v in sim_map.items() if k.lower().endswith(".dxf") and float(v) >= 0.72]
+
             hist_rows = v3_hist_store.query_eligible_cases(
                 roles=target_roles,
                 nominal=nominal,
                 nominal_ratio=0.18,
-                part_family=part_family,
+                part_families=sorted(compat_fams) if compat_fams else None,
+                part_family=pf_upper,
+                exclude_families=exclude_fams or None,
+                prefer_drawings=prefer_dwgs or None,
                 include_medium=True,
-                limit=60,
+                limit=80,
             )
             seen_hist_keys: set[tuple[str, str]] = set()
             for hr in hist_rows:
@@ -526,32 +583,61 @@ class V3ToleranceEngine:
                 # Primary role match (first role in target_roles) gets full bonus; compatible secondary gets slightly less
                 role_rank = target_roles.index(h_role) if h_role in target_roles else len(target_roles)
                 role_bonus = 0.08 if role_rank == 0 else (0.04 if role_rank == 1 else 0.01)
+
                 h_fam = str(hr.get("part_family") or "GENERAL").upper()
-                fam_bonus = 0.10 if (h_fam == part_family or (h_fam in part_family and h_fam != "GENERAL")) else 0.0
+                if compat_fams:
+                    fam_match = h_fam in compat_fams
+                else:
+                    fam_match = (h_fam == pf_upper) or (h_fam in pf_upper and h_fam != "GENERAL")
+                is_cross_family = bool(compat_fams and not fam_match)
+                fam_bonus = 0.10 if fam_match else (-0.14 if is_cross_family else 0.0)
+
                 h_mat = str(hr.get("material_process") or "UNKNOWN").upper()
                 mat_bonus = 0.06 if (target_mats and h_mat in target_mats) else 0.0
                 tier_code = str(hr.get("evidence_tier") or "AUTO_2D_MEDIUM")
                 tier_bonus = 0.10 if tier_code == "VERIFIED_3D_AAG" else (0.06 if tier_code == "AUTO_2D_HIGH" else 0.01)
                 cpk_bonus = 0.04 if hr.get("is_critical_cpk") else 0.0
-                score = round(min(0.86, 0.42 + 0.26 * nom_sim + role_bonus + fam_bonus + mat_bonus + tier_bonus + cpk_bonus), 4)
+
+                # Whole-model similar-drawing twin boost (ties 3D whole-part similarity directly into tolerance precision!)
+                sim_score = max(float(sim_map.get(dfile, 0.0)), float(sim_map.get(dref, 0.0)))
+                is_twin_match = bool(sim_score >= 0.72 and not is_cross_family)
+                twin_bonus = 0.0
+                if is_twin_match:
+                    exact_nom = nom_diff <= max(0.30, nominal * 0.025)
+                    scale = min(1.0, max(0.25, (sim_score - 0.65) / 0.30))
+                    twin_bonus = (0.18 if exact_nom else 0.10) * scale
+
+                cap = 0.93 if is_twin_match else (0.70 if is_cross_family else 0.84)
+                raw_score = 0.42 + 0.26 * nom_sim + role_bonus + fam_bonus + mat_bonus + tier_bonus + cpk_bonus + twin_bonus
+                score = round(max(0.10, min(cap, raw_score)), 4)
 
                 tier_label = (
                     "V3 3D-AAG 核實"
                     if tier_code == "VERIFIED_3D_AAG"
                     else ("V3 2D 智能高信度" if tier_code == "AUTO_2D_HIGH" else "V3 2D 幾何推論")
                 )
+                if is_twin_match:
+                    display_label = f"相似原圖 {int(round(sim_score * 100))}% 命中 · {tier_label}"
+                elif is_cross_family:
+                    display_label = f"{tier_label} · 跨家族參考"
+                else:
+                    display_label = tier_label
                 title_suffix = f" ({hr['title_raw']})" if hr.get("title_raw") else ""
                 scored.append({
-                    "source": f"V3_HIST_{tier_code}",
+                    "source": "V3_HIST_TWIN" if is_twin_match else f"V3_HIST_{tier_code}",
                     "case_id": str(hr["case_id"]),
                     "part_name": f"{dref}{title_suffix}",
                     "drawing_ref": dref,
                     "render_id": "",
-                    "customer_name": tier_label,
+                    "customer_name": display_label,
                     "material_process": h_mat,
                     "fit_function": h_role,
                     "evidence_tier": tier_code,
                     "feature_role": h_role,
+                    "part_family": h_fam,
+                    "is_cross_family": is_cross_family,
+                    "is_similar_drawing_match": is_twin_match,
+                    "similar_drawing_score": round(sim_score, 3) if is_twin_match else 0.0,
                     "is_critical_cpk": bool(hr.get("is_critical_cpk")),
                     "cpk_marker": str(hr.get("cpk_marker") or ""),
                     "evidence": list(hr.get("evidence") or []),
@@ -646,10 +732,18 @@ class V3ToleranceEngine:
             # Detect whether another distinct tolerance is competitive:
             # - If top group is PERSONAL_SAME_CUSTOMER, only other PERSONAL cases trigger a conflict banner
             #   (company archive diffs still stay visible in alternatives/reference_cases for transparency).
+            # - If top group is a high-confidence whole-model Twin Drawing (>=85% similarity, score >=0.88),
+            #   only PERSONAL or another Twin Drawing within 0.12 triggers a conflict banner.
             if top_case["source"] == "PERSONAL_SAME_CUSTOMER":
                 competing = [
                     g for g in ranked_groups[1:]
                     if g[0]["source"].startswith("PERSONAL") and (top_case["score"] - g[0]["score"]) <= 0.18
+                ]
+            elif top_case.get("is_similar_drawing_match") and float(top_case.get("similar_drawing_score") or 0.0) >= 0.85 and top_case["score"] >= 0.88:
+                competing = [
+                    g for g in ranked_groups[1:]
+                    if (g[0]["source"].startswith("PERSONAL") or g[0].get("is_similar_drawing_match"))
+                    and (top_case["score"] - g[0]["score"]) <= 0.12
                 ]
             else:
                 competing = [g for g in ranked_groups[1:] if (top_case["score"] - g[0]["score"]) <= 0.18]

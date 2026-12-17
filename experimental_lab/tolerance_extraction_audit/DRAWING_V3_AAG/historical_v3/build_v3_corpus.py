@@ -222,19 +222,22 @@ def build_v3_historical_corpus(
         drawing_cases: List[Dict[str, Any]] = []
         any_3d_hit = False
 
+        is_core_mech = ctx.drawing_domain == "CORE_MECHANICAL"
         for idx, dim in enumerate(dims):
-            # Skip pure non-toleranced dimensions from the tolerance case base
-            if dim.tol_mode == "NONE" or dim.is_reference:
+            # For non-core drawings skip non-toleranced & reference dims to stay fast;
+            # For CORE_MECHANICAL drawings preserve ALL dims (explicit-tol, general-tol, AND reference dims "( )")
+            # with strict retrieval_eligible gating so tolerance recommendation stays 100% pure!
+            has_tol = (dim.tol_mode != "NONE") and (not dim.is_reference)
+            if (not has_tol) and (not is_core_mech):
                 continue
 
-            inf = infer2d.infer_dimension(dim)
+            inf = infer2d.infer_dimension(dim, all_dims=dims)
             role = inf["feature_role"]
             subtype = inf["feature_subtype"]
             conf = float(inf["confidence"])
             evidence = list(inf["evidence"])
             aag_match: Optional[Dict[str, Any]] = None
 
-            is_core_mech = ctx.drawing_domain == "CORE_MECHANICAL"
             if linker is not None and step_p and is_core_mech:
                 aag_match = linker.link_dimension(step_p, dim, role, conf)
                 if aag_match and aag_match.get("verified"):
@@ -247,23 +250,27 @@ def build_v3_historical_corpus(
                         ctx.part_family = str(aag_match["aag_part_family"])
                         ctx.part_family_confidence = 0.88
 
-            # Determine evidence tier & automatic eligibility (STRICTLY CORE_MECHANICAL only!)
+            # Determine evidence tier & automatic eligibility:
+            # - retrieval_eligible=True ONLY for CORE_MECHANICAL + explicit tolerance (keeps tolerance engine 100% pure!)
+            # - general-tolerance CORE_MECHANICAL dims (has_tol=False) keep their tier for full-drawing similarity & 1-click apply!
             if not is_core_mech:
                 tier = f"EXCLUDED_{ctx.drawing_domain}"
                 eligible = False
                 evidence.append(f"自動排除非核心機構圖面: {ctx.drawing_domain_reason}")
             elif aag_match and aag_match.get("verified"):
                 tier = "VERIFIED_3D_AAG"
-                eligible = True
+                eligible = has_tol
             elif conf >= 0.80:
                 tier = "AUTO_2D_HIGH"
-                eligible = True
+                eligible = has_tol
             elif conf >= 0.65:
                 tier = "AUTO_2D_MEDIUM"
-                eligible = True
+                eligible = has_tol
             else:
                 tier = "UNRESOLVED_LOW"
                 eligible = False
+            if is_core_mech and not has_tol:
+                evidence.append("一般公差標註（供全圖相似度與原圖套用規則使用）")
 
             cid = _make_case_id(bn, dim.entity_handle, idx, dim.nominal_value)
             rec = {
@@ -285,7 +292,7 @@ def build_v3_historical_corpus(
                 "lower_dev": dim.lower_dev,
                 "tol_span": dim.tol_span,
                 "tol_source": dim.tol_source,
-                "is_explicit_tol": dim.is_explicit_tol,
+                "is_explicit_tol": bool(has_tol),
                 "drawing_domain": ctx.drawing_domain,
                 "part_family": ctx.part_family,
                 "material_process": ctx.material_process,
@@ -370,6 +377,7 @@ def build_v3_historical_corpus(
                 "view_count": len(infer2d.views),
                 "dim_count": len(drawing_cases),
                 "notes_excerpt": ctx.notes_excerpt,
+                "process_callouts": ctx.process_callouts,
             }
         )
         store.upsert_cases_batch(drawing_cases)

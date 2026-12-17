@@ -13,7 +13,15 @@ from .demonstration_memory import compute_face_signature, match_demonstration_ru
 from .face_measurement import measure_faces
 from .intent_builder import _make_verified_intent, build_v3_analysis
 from .personalization_store import V3PersonalizationStore
-from .tolerance_engine import FIT_FUNCTIONS, MATERIAL_PROCESSES, V3ToleranceEngine, _target_hist_roles
+from .tolerance_engine import (
+    FIT_FUNCTIONS,
+    MATERIAL_PROCESSES,
+    V3ToleranceEngine,
+    _HIST_MAT_TO_UI_MAT,
+    _hist_row_to_tol_config,
+    _target_hist_roles,
+    format_tolerance_value,
+)
 from .v3_renderer import render_v3_drawing
 
 
@@ -261,6 +269,11 @@ class V3EngineService:
                 if len(bbox_sorted) == 3:
                     nom_anchors["overall_height"] = bbox_sorted[0]
                     nom_anchors["overall_length"] = bbox_sorted[2]
+                    nom_anchors["aspect_min_max"] = round(bbox_sorted[0] / max(bbox_sorted[2], 1e-6), 4)
+                nom_anchors["part_family_3d"] = fam
+                nom_anchors["is_rotationally_symmetric"] = bool(
+                    (analysis.get("classification") or {}).get("is_rotationally_symmetric")
+                )
                 for it in analysis["intents"]:
                     mr = str(it.get("measurement_role") or "").upper()
                     dt = str(it.get("dim_type") or "").upper()
@@ -276,6 +289,10 @@ class V3EngineService:
                     elif "INNER_DIAMETER" in mr or "BORE" in mr:
                         nom_anchors["inner_diameter"] = max(nom_anchors.get("inner_diameter", 0.0), nv)
                 hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
+                if fam == "PLATE_HOUSING_BRACKET" and float(nom_anchors.get("aspect_min_max") or 1.0) <= 0.14:
+                    # Thin sheet-metal covers / stamping dishes match COVER/CASING(底座)/PLATE/BRACKET
+                    # (cylindrical motor cups 馬達外殼/鐵殼 are already strictly filtered out in schema_store!)
+                    hist_fams = ["COVER", "CASING", "PLATE", "BRACKET"]
                 company_similar = hstore.find_similar_company_drawings(
                     part_families=hist_fams,
                     nominal_anchors=nom_anchors,
@@ -357,8 +374,24 @@ class V3EngineService:
         include_company_cases: bool = True,
         company_source: str = "auto",
     ) -> dict[str, Any]:
-        analysis = self.load_and_analyse(step_path, profile_id=profile_id)
+        analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
         all_intents = list(analysis["intents"]) + list(extra_intents)
+
+        # Feed whole-model similar company drawings directly into tolerance precision scoring!
+        similar_drawing_scores: dict[str, float] = {}
+        for m in analysis.get("similar_drawings") or []:
+            if m.get("source_type") != "COMPANY_HISTORICAL":
+                continue
+            sim_v = float(m.get("similarity") or 0.0)
+            if sim_v < 0.70:
+                continue
+            df = str(m.get("drawing_file") or "").strip()
+            pn = str(m.get("part_name") or "").strip()
+            if df:
+                similar_drawing_scores[df] = max(similar_drawing_scores.get(df, 0.0), sim_v)
+            if pn:
+                similar_drawing_scores[pn] = max(similar_drawing_scores.get(pn, 0.0), sim_v)
+
         return self.tolerance.recommend_for_intents(
             all_intents,
             part_family=str(analysis["classification"].get("part_family") or "GENERAL"),
@@ -368,7 +401,329 @@ class V3EngineService:
             fit_functions=fit_functions,
             include_company_cases=include_company_cases,
             company_source=company_source,
+            similar_drawing_scores=similar_drawing_scores,
         )
+
+    def map_company_drawing_rules(
+        self,
+        step_path: Path,
+        drawing_ref: str,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Safely map a Forcecon official historical drawing's extracted features & tolerances
+        onto the current 3D model's verified V3 DimensionIntents (Tier A / B / C, 1-to-1 greedy).
+        """
+        hstore = self.tolerance._get_v3_hist_store()
+        if hstore is None:
+            raise ValueError("V3 智能歷史公差資料庫尚未建立")
+        d_meta, raw_cases = hstore.get_drawing_cases(
+            drawing_ref, only_eligible=False, include_general_tol=True, include_reference=True
+        )
+        if d_meta is None:
+            raise ValueError(f"找不到公司原圖紀錄：{drawing_ref}")
+
+        analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
+        raw_key = str(Path(step_path).resolve())
+        raw_intents_by_id = {
+            str(it["intent_id"]): it
+            for it in (self._shape_cache.get(raw_key, (None, None, {}))[2].get("intents") or [])
+        }
+        profile = self.store.get_profile(profile_id)
+        display_format = str(profile.get("tolerance_display_format") or "LIMITS")
+
+        verified_intents = [
+            it for it in analysis["intents"]
+            if (it.get("verification") or {}).get("status") == "AUTO_VERIFIED"
+            and float(it.get("nominal_value") or 0.0) > 0.0
+        ]
+
+        # Normalize historical category -> V3 dim_type
+        def _cat_to_dim_type(cat: str) -> str:
+            c_up = cat.upper()
+            if c_up in ("DIAMETER", "RADIUS", "CHAMFER", "ANGULAR"):
+                return c_up
+            return "LINEAR"
+
+        # Check whole-model similarity of this company drawing to distinguish:
+        #   - High-similarity Twin (>= 0.80): tight 1-to-1 exact reproduction (no sloppy TIER_C drift)
+        #   - Cross-model Sibling (< 0.80): semantic style + tolerance transfer PLUS retain new model's own core features!
+        df_match = str(d_meta.get("drawing_file") or "")
+        stem_match = Path(df_match).stem.upper()
+        drawing_sim = 0.0
+        for sd in analysis.get("similar_drawings") or []:
+            if sd.get("source_type") == "COMPANY_HISTORICAL":
+                if str(sd.get("drawing_file") or "").upper() == df_match.upper() or str(sd.get("part_name") or "").upper() == stem_match:
+                    drawing_sim = max(drawing_sim, float(sd.get("similarity") or 0.0))
+
+        # Deduplicate company cases by (dim_type, rounded nominal, tol_sig, is_reference):
+        # - Exact duplicate callouts across two views collapse cleanly.
+        # - Distinct tolerances on the same nominal BOTH survive so they bind 1-to-1 onto distinct 3D segments!
+        # - Orthogonal twin-axis dimensions (e.g. square housing X & Y both 120.00 or 105.08) keep up to 2 instances!
+        dedup_cases: list[dict[str, Any]] = []
+        seen_ck_counts: dict[tuple[str, float, str, bool], int] = {}
+        for c in raw_cases:
+            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            nom = float(c.get("nominal_value") or 0.0)
+            if nom <= 0.0:
+                continue
+            is_ref = bool(c.get("is_reference"))
+            has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
+            if has_tol:
+                u = c.get("upper_dev")
+                l = c.get("lower_dev")
+                tol_sig = f"{c.get('fit_class') or ''}:{round(float(u),4) if u is not None else ''}/{round(float(l),4) if l is not None else ''}"
+            else:
+                tol_sig = "REF" if is_ref else "GEN"
+            ck = (c_dt, round(nom, 2), tol_sig, is_ref)
+            prev_n = seen_ck_counts.get(ck, 0)
+            # Allow 2 copies for large orthogonal linear spans (e.g. square housing W=H=120 or pitch X=Y=105.08)
+            max_allowed = 2 if (c_dt == "LINEAR" and nom >= 25.0 and str(c.get("feature_role") or "") in ("overall_length", "overall_width", "hole_pitch", "planar_span")) else 1
+            if prev_n >= max_allowed:
+                continue
+            seen_ck_counts[ck] = prev_n + 1
+            dedup_cases.append(c)
+
+        # Build candidate (case, intent) pairs across 3 safe tiers (exact-nominal-first!)
+        _TIER_C_ROLES = {
+            "overall_length", "overall_height", "overall_width",
+            "outer_diameter", "shaft_journal", "shaft_od", "boss_od",
+            "bore_id", "bearing_bore", "mounting_hole", "pin_hole",
+            "step_length", "step_height", "wall_thickness", "plate_thickness",
+            "hole_pcd", "hole_pitch",
+        }
+        tier_c_rel_cap = 0.08 if drawing_sim >= 0.80 else 0.22
+
+        candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
+        for ci, c in enumerate(dedup_cases):
+            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            c_role = str(c.get("feature_role") or "")
+            c_nom = float(c.get("nominal_value") or 0.0)
+            c_is_inner = any(k in c_role for k in ("bore", "hole"))
+            for ii, it in enumerate(verified_intents):
+                i_dt = str(it.get("dim_type") or "LINEAR").upper()
+                is_linear_chamfer_pair = (c_dt == "LINEAR" and i_dt == "CHAMFER")
+                if c_dt != i_dt and not is_linear_chamfer_pair:
+                    continue
+                i_role = str(it.get("measurement_role") or "").upper()
+                i_nom = float(it.get("nominal_value") or 0.0)
+                i_prio = int(it.get("priority") or 50)
+                target_roles = _target_hist_roles(i_dt, i_role)
+                role_compat = (not is_linear_chamfer_pair) and (c_role in target_roles)
+                role_rank = target_roles.index(c_role) if role_compat else 99
+                nom_err = abs(c_nom - i_nom)
+                rel_err = nom_err / max(1.0, i_nom)
+
+                # Guard: never map axial overall_height to a radial hole coordinate (e.g. 4.35 height -> 4.33 radial hole!)
+                if c_role == "overall_height" and i_role == "DATUM_HOLE_COORD":
+                    continue
+                # Tier 0: ultra-tight compatible role + exact nominal (<= 0.04mm or 1.0%, or <= 0.5° for angular)
+                ang_exact = (c_dt == "ANGULAR" and nom_err <= 0.6)
+                if (role_compat and nom_err <= max(0.04, i_nom * 0.01)) or ang_exact:
+                    candidates.append((0, rel_err + 0.004 * role_rank, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸"))
+                # Tier 1: exact nominal match (<= 0.12mm or 1.5%) on same dim_type (or linear->chamfer <= 0.08mm)
+                elif (not is_linear_chamfer_pair and nom_err <= max(0.12, i_nom * 0.015)) or (
+                    is_linear_chamfer_pair and nom_err <= 0.08
+                ):
+                    i_is_inner = any(k in i_role for k in ("INNER", "HOLE", "BORE"))
+                    side_pen = 0.0 if (c_dt != "DIAMETER" or c_is_inner == i_is_inner) else 0.04
+                    candidates.append((1, rel_err + side_pen, role_rank, -i_prio, ci, ii, "TIER_B_NOMINAL", "精準尺寸對應"))
+                # Tier 2: near-exact compatible role + nominal (<= 0.35mm or 2.5%)
+                elif role_compat and nom_err <= max(0.35, i_nom * 0.025):
+                    candidates.append((2, rel_err + 0.005 * role_rank, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸"))
+                # Tier 3: proportional role transfer for scaled/variant drawings (strictly guarded on high-sim twins)
+                elif role_compat and role_rank <= 1 and c_role in _TIER_C_ROLES and nom_err <= max(0.25, i_nom * tier_c_rel_cap):
+                    candidates.append((3, rel_err + 0.02 * role_rank, role_rank, -i_prio, ci, ii, "TIER_C_ROLE_TRANSFER", "同類特徵遷移"))
+
+        candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+
+        used_cases: set[int] = set()
+        used_intents: set[int] = set()
+        used_diam_nominals: set[float] = set()
+        matched_items: list[dict[str, Any]] = []
+        for _t_ord, _err, _rr, _np, ci, ii, tier_code, tier_label in candidates:
+            if ci in used_cases or ii in used_intents:
+                continue
+            it = verified_intents[ii]
+            i_dt_u = str(it.get("dim_type") or "").upper()
+            i_nom_r = round(float(it.get("nominal_value") or 0.0), 2)
+            # Never duplicate identical coaxial diameter nominals (e.g. two Ø21.60 rings) across two different source rules!
+            if i_dt_u == "DIAMETER" and i_nom_r in used_diam_nominals:
+                continue
+            used_cases.add(ci)
+            used_intents.add(ii)
+            if i_dt_u == "DIAMETER":
+                used_diam_nominals.add(i_nom_r)
+            c = dedup_cases[ci]
+            is_ref = bool(c.get("is_reference"))
+            has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
+            if is_ref:
+                tol_cfg = {"mode": "REFERENCE"}
+                tol_str = "參考尺寸 ( )"
+            elif has_tol:
+                tol_cfg = _hist_row_to_tol_config(c)
+                tol_str = format_tolerance_value(tol_cfg, display_format=display_format)
+            else:
+                tol_cfg = {"mode": "NONE"}
+                tol_str = "一般公差"
+            raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+            src_pat = int(c.get("pattern_count") or 1)
+            it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
+            eff_pat = max(src_pat, it_pat) if (src_pat >= 2 or it_pat >= 2) else 1
+            matched_items.append({
+                "intent_id": str(it["intent_id"]),
+                "intent_name": str(it["name"]),
+                "intent_role": str(it.get("measurement_role") or ""),
+                "intent_nominal": float(it["nominal_value"]),
+                "dim_type": str(it.get("dim_type") or ""),
+                "prefix": str(it.get("default_prefix") or ""),
+                "pattern_count": eff_pat,
+                "view": str(raw_it.get("preferred_view") or it.get("preferred_view") or "front"),
+                "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
+                "source_case_id": str(c.get("case_id") or ""),
+                "source_role": str(c.get("feature_role") or ""),
+                "source_nominal": float(c.get("nominal_value") or 0.0),
+                "source_prefix": str(c.get("prefix") or ""),
+                "source_pattern_count": src_pat,
+                "match_tier": tier_code,
+                "match_label": tier_label,
+                "has_explicit_tol": has_tol,
+                "is_reference": is_ref,
+                "is_critical_cpk": bool(c.get("is_critical_cpk")),
+                "cpk_marker": str(c.get("cpk_marker") or ""),
+                "evidence_tier": str(c.get("evidence_tier") or ""),
+                "tolerance_config": tol_cfg,
+                "tolerance_str": tol_str,
+            })
+
+        # Cross-Model Semantic Core Supplement (S2):
+        # When applying a sibling company drawing (similarity < 0.80, e.g. dish_fs0d or cover_fs1d),
+        # ensure the new 3D part's OWN essential structural features (overall W/H/D, primary plate thickness,
+        # primary bore, and hole patterns / PCDs) are NEVER dropped just because the sibling lacked that exact number!
+        if drawing_sim < 0.80:
+            # Build lookup of company drawing's role-level tolerance standard
+            role_tol_bank: dict[str, dict[str, Any]] = {}
+            for c in dedup_cases:
+                if bool(c.get("is_reference")) or not bool(c.get("is_explicit_tol")):
+                    continue
+                cr = str(c.get("feature_role") or "")
+                if cr and cr not in role_tol_bank:
+                    role_tol_bank[cr] = c
+
+            core_roles = {
+                "OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z",
+                "PLANAR_WALL_THICKNESS", "ANNULAR_OUTER_DIAMETER", "ANNULAR_INNER_DIAMETER",
+                "REVOLVED_ENVELOPE_OD", "HOLE_PATTERN_DIAMETER", "HOLE_PATTERN_PITCH",
+                "HOLE_PATTERN_PCD", "HOLE_PATTERN_ANGLE",
+            }
+            supp_added = 0
+            supp_wall_added = 0
+            for ii, it in enumerate(verified_intents):
+                if ii in used_intents or supp_added >= 8:
+                    break
+                mr = str(it.get("measurement_role") or "").upper()
+                if mr not in core_roles:
+                    continue
+                if mr == "PLANAR_WALL_THICKNESS":
+                    if supp_wall_added >= 1:
+                        continue
+                    supp_wall_added += 1
+                i_dt = str(it.get("dim_type") or "LINEAR").upper()
+                target_roles = _target_hist_roles(i_dt, mr)
+                donor_case = None
+                for tr in target_roles:
+                    if tr in role_tol_bank:
+                        donor_case = role_tol_bank[tr]
+                        break
+                if donor_case is not None:
+                    tol_cfg = _hist_row_to_tol_config(donor_case)
+                    tol_str = format_tolerance_value(tol_cfg, display_format=display_format)
+                    has_tol = True
+                else:
+                    tol_cfg = {"mode": "NONE"}
+                    tol_str = "一般公差"
+                    has_tol = False
+                raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+                it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
+                matched_items.append({
+                    "intent_id": str(it["intent_id"]),
+                    "intent_name": str(it["name"]),
+                    "intent_role": mr,
+                    "intent_nominal": float(it["nominal_value"]),
+                    "dim_type": i_dt,
+                    "prefix": str(it.get("default_prefix") or ""),
+                    "pattern_count": it_pat,
+                    "view": str(raw_it.get("preferred_view") or it.get("preferred_view") or "front"),
+                    "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
+                    "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
+                    "source_role": str(donor_case.get("feature_role") or mr) if donor_case else mr,
+                    "source_nominal": float(donor_case.get("nominal_value") or it["nominal_value"]) if donor_case else float(it["nominal_value"]),
+                    "source_prefix": str(it.get("default_prefix") or ""),
+                    "source_pattern_count": it_pat,
+                    "match_tier": "TIER_S_SEMANTIC_CORE",
+                    "match_label": "跨型號核心特徵補齊",
+                    "has_explicit_tol": has_tol,
+                    "is_reference": False,
+                    "is_critical_cpk": False,
+                    "cpk_marker": "",
+                    "evidence_tier": str(donor_case.get("evidence_tier") or "SEMANTIC_CORE") if donor_case else "SEMANTIC_CORE",
+                    "tolerance_config": tol_cfg,
+                    "tolerance_str": tol_str,
+                })
+                used_intents.add(ii)
+                supp_added += 1
+
+        # Sort matched items cleanly: explicit-tolerance critical items first, then general-tol, then reference dims
+        matched_items.sort(
+            key=lambda x: (
+                0 if x["has_explicit_tol"] else (2 if x["is_reference"] else 1),
+                0 if x["is_critical_cpk"] else 1,
+                x["match_tier"],
+            )
+        )
+
+        unmatched_cases: list[dict[str, Any]] = []
+        for ci, c in enumerate(dedup_cases):
+            if ci in used_cases:
+                continue
+            is_ref = bool(c.get("is_reference"))
+            has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
+            tol_cfg = _hist_row_to_tol_config(c) if has_tol else ({"mode": "REFERENCE"} if is_ref else {"mode": "NONE"})
+            unmatched_cases.append({
+                "source_case_id": str(c.get("case_id") or ""),
+                "source_role": str(c.get("feature_role") or ""),
+                "dimension_category": str(c.get("dimension_category") or ""),
+                "source_nominal": float(c.get("nominal_value") or 0.0),
+                "source_prefix": str(c.get("prefix") or ""),
+                "has_explicit_tol": has_tol,
+                "is_reference": is_ref,
+                "tolerance_str": (
+                    "參考尺寸 ( )" if is_ref else (format_tolerance_value(tol_cfg, display_format=display_format) if has_tol else "一般公差")
+                ),
+                "is_critical_cpk": bool(c.get("is_critical_cpk")),
+                "reason": "本 3D 模型未自動提取出對應此原圖尺寸的驗證特徵（可透過自由點面補選）",
+            })
+
+        hist_mat = str(d_meta.get("material_process") or "UNKNOWN").upper()
+        ui_mat = _HIST_MAT_TO_UI_MAT.get(hist_mat, "")
+        df = str(d_meta.get("drawing_file") or drawing_ref)
+        stem = Path(df).stem
+        return {
+            "drawing_file": df,
+            "part_name": stem,
+            "title_raw": str(d_meta.get("title_raw") or ""),
+            "part_family": str(d_meta.get("part_family") or "GENERAL"),
+            "material_process": hist_mat,
+            "material_raw": str(d_meta.get("material_raw") or ""),
+            "material_process_ui": ui_mat,
+            "drawn_by": str(d_meta.get("drawn_by") or ""),
+            "process_callouts": list(d_meta.get("process_callouts") or []),
+            "matched_count": len(matched_items),
+            "unmatched_count": len(unmatched_cases),
+            "matched_items": matched_items,
+            "unmatched_cases": unmatched_cases,
+        }
 
     def render_and_optionally_archive(
         self,
@@ -380,6 +735,7 @@ class V3EngineService:
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
         material_process: str = "UNSPECIFIED",
+        drawing_notes: Sequence[str] = (),
         include_section: bool = False,
         simplified_views: bool = False,
         archive_to_personal: bool = False,
@@ -400,6 +756,7 @@ class V3EngineService:
             output_dir,
             part_name=part_name,
             material_note=mat_label,
+            drawing_notes=drawing_notes,
             include_section=include_section,
             simplified_views=simplified_views,
         )

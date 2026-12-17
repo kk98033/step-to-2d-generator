@@ -55,6 +55,7 @@ class DrawingContextV3:
     notes_excerpt: str = ""
     section_labels: List[Dict[str, Any]] = field(default_factory=list)
     detail_labels: List[Dict[str, Any]] = field(default_factory=list)
+    process_callouts: List[str] = field(default_factory=list)
     title_block_bbox: Optional[Tuple[float, float, float, float]] = None
 
 
@@ -143,7 +144,7 @@ _RE_STACK = re.compile(r"\\S\s*([+-]?\d*\.?\d+)\s*\^\s*([+-]?\d*\.?\d+)\s*;?")
 _RE_SYM = re.compile(r"(?:%%[pP]|±|\+/-)\s*(\d*\.?\d+)")
 _RE_DUAL = re.compile(r"[\(\[]?\s*([+-]\d*\.?\d+)\s*/\s*([+-]?\d*\.?\d+)\s*[\)\]]?")
 _RE_CPK_MARKER = re.compile(r"^\s*[\(\[]\s*([A-Za-z]{1,2}\d?|\d{1,2})\s*[\)\]]")
-_RE_PATTERN_PREFIX = re.compile(r"(?:^|\s)(\d{1,2})\s*[-xX×*]\s*(?:%%[cC]|Φ|Ø|R|M|C|\d|<)")
+_RE_PATTERN_PREFIX = re.compile(r"(?:^|\s)(\d{1,2})\s*[-xX×*]\s*(?:%%[cC]|Φ|Ø|∅|R|M|C|\(|\d|<)")
 _RE_PATTERN_SUFFIX = re.compile(r"[xX×*]\s*(\d{1,2})\s*$")
 _RE_CHAMFER = re.compile(r"(?:^|\s)(?:C\s*(\d*\.?\d+)|(\d*\.?\d+)\s*[xX×*]\s*45)", re.IGNORECASE)
 _RE_THREAD = re.compile(r"(?:^|\s)M(\d+(?:\.\d+)?)(?:\s*[xX×]\s*\d+(?:\.\d+)?)?(?![A-Za-z])")
@@ -202,6 +203,9 @@ class DxfParserV3:
         texts = self._collect_texts(doc, msp)
         ctx = self._extract_drawing_context(dxf_path, step_path, texts)
         dims = self._extract_dimensions(msp, doc)
+        callout_dims = self._extract_text_callouts(ctx, texts, dims)
+        if callout_dims:
+            dims.extend(callout_dims)
         return doc, ctx, dims
 
     # ------------------------------------------------------------------
@@ -529,14 +533,40 @@ class DxfParserV3:
             etype = e.dxftype()
             if "DIMENSION" not in etype:
                 continue
-            parsed = self._parse_dimension_entity(e)
+            parsed = self._parse_dimension_entity(e, doc=doc)
             if parsed is not None:
                 out.append(parsed)
         return out
 
-    def _parse_dimension_entity(self, entity) -> Optional[ParsedDimensionV3]:
+    def _parse_dimension_entity(self, entity, doc=None) -> Optional[ParsedDimensionV3]:
         raw_text = str(getattr(entity.dxf, "text", "") or "")
-        clean_text = _clean_mtext(raw_text)
+        # Also read AutoCAD/Creo's pre-rendered MTEXT/TEXT inside the anonymous geometry block (*Dxxx):
+        # it preserves exact dimpost prefixes (e.g. "9-40°", "6*(60°)", "(B)%%c37.6{\S+0.05^ -0;}")
+        # that are omitted from entity.dxf.text when default <> is used.
+        block_raw_text = ""
+        if doc is not None:
+            try:
+                bname = getattr(entity.dxf, "geometry", None)
+                if bname and bname in doc.blocks:
+                    parts = []
+                    for be in doc.blocks[bname]:
+                        bt = be.dxftype()
+                        if bt == "MTEXT":
+                            s = str(be.text if hasattr(be, "text") else getattr(be.dxf, "text", "") or "")
+                            if s.strip():
+                                parts.append(s)
+                        elif bt == "TEXT":
+                            s = str(getattr(be.dxf, "text", "") or "")
+                            if s.strip():
+                                parts.append(s)
+                    if parts:
+                        block_raw_text = " ".join(parts)
+            except Exception:
+                block_raw_text = ""
+
+        effective_raw = raw_text if raw_text.strip() else block_raw_text
+        clean_text = _clean_mtext(effective_raw)
+        block_clean_text = _clean_mtext(block_raw_text)
         layer = str(getattr(entity.dxf, "layer", "") or "")
 
         # Ignore obvious title-block/border layer dims
@@ -555,18 +585,32 @@ class DxfParserV3:
         }
         dim_type = dim_type_map.get(dimtype_code, "LINEAR")
 
-        # Measurement
-        try:
-            measured = float(entity.get_measurement())
-        except Exception:
-            measured = float(getattr(entity.dxf, "actual_measurement", 0.0) or 0.0)
+        # Measurement:
+        # CRITICAL: For ANGULAR dimensions, ezdxf's entity.get_measurement() recomputes an undirected/
+        # opposite-quadrant angle (e.g. 160° instead of 20°, 350° instead of 10°, 315° instead of 45°),
+        # whereas AutoCAD/Creo writes the exact true angle (in radians) into entity.dxf.actual_measurement!
+        measured = 0.0
+        if dim_type == "ANGULAR":
+            am = getattr(entity.dxf, "actual_measurement", None)
+            if am is not None:
+                try:
+                    am_f = float(am)
+                    if math.isfinite(am_f) and 1e-6 < abs(am_f) <= 2.0 * math.pi + 0.02:
+                        measured = math.degrees(abs(am_f))
+                except Exception:
+                    measured = 0.0
+            if measured <= 1e-4:
+                try:
+                    measured = float(entity.get_measurement())
+                except Exception:
+                    measured = 0.0
+        else:
+            try:
+                measured = float(entity.get_measurement())
+            except Exception:
+                measured = float(getattr(entity.dxf, "actual_measurement", 0.0) or 0.0)
         if not math.isfinite(measured):
             measured = 0.0
-        # For angular dimensions in ezdxf, actual_measurement can be in radians!
-        if dim_type == "ANGULAR" and 0.0 < measured <= 2.0 * math.pi + 0.01:
-            # Check actual_measurement vs get_measurement: ezdxf get_measurement returns degrees for angular,
-            # actual_measurement returns radians; get_measurement already converts if supported.
-            pass
 
         # Read dimstyle overrides cleanly (NO `or` bug on 0.0!)
         dimpost = ""
@@ -585,8 +629,17 @@ class DxfParserV3:
                 raw_tp = ov.get("dimtp", None)
                 raw_tm = ov.get("dimtm", None)
                 tp = float(raw_tp) if raw_tp is not None else 0.0
-                # IMPORTANT: Only fall back to tp when raw_tm is strictly None, NOT when 0.0!
-                tm = float(raw_tm) if raw_tm is not None else tp
+                if raw_tm is not None:
+                    tm = float(raw_tm)
+                else:
+                    # AutoCAD omits dimtm from XDATA when dimtm == 0.0! Only treat as symmetric
+                    # if block_raw_text explicitly shows ±/%%p (not a stacked asymmetric \S+0.05^ -0;).
+                    if block_raw_text and ("%%p" in block_raw_text.lower() or "±" in block_raw_text):
+                        tm = tp
+                    elif block_raw_text and _RE_STACK.search(block_raw_text):
+                        tm = 0.0
+                    else:
+                        tm = 0.0
                 upper = _norm_zero(tp)
                 lower = _norm_zero(-tm)
                 if upper < lower:
@@ -603,37 +656,47 @@ class DxfParserV3:
         except Exception:
             pass
 
-        # CPK marker & Reference dimension detection
+        # CPK marker & Reference dimension detection (check both raw_text and rendered block text)
         cpk_marker = ""
         is_critical_cpk = False
-        m_cpk = _RE_CPK_MARKER.search(clean_text)
+        m_cpk = _RE_CPK_MARKER.search(clean_text) or (_RE_CPK_MARKER.search(block_clean_text) if block_clean_text else None)
+        cpk_src = clean_text if _RE_CPK_MARKER.search(clean_text) else block_clean_text
         if m_cpk:
             candidate_mark = m_cpk.group(1)
             # Distinguish "(E)%%C<>" (CPK marker) from "(12.5)" (reference dim)
-            remainder = clean_text[m_cpk.end():].strip()
+            remainder = cpk_src[m_cpk.end():].strip()
             if remainder:
                 cpk_marker = candidate_mark
                 is_critical_cpk = True
         if any(sym in clean_text for sym in ("★", "◆", "◇", "CPK", "FAI")):
             is_critical_cpk = True
 
-        # Reference dimension: entire text wrapped in parens like "(<>)" or "(12.5)" or contains REF
-        stripped_no_cpk = clean_text[m_cpk.end():].strip() if is_critical_cpk and m_cpk else clean_text
+        # Reference dimension: entire text wrapped in parens like "(<>)", "(12.5)", "6*(60°)", "6*Ø(1.5)" or REF
+        stripped_no_cpk = clean_text[m_cpk.end():].strip() if (is_critical_cpk and m_cpk and cpk_src == clean_text) else clean_text
+        block_no_cpk = block_clean_text[m_cpk.end():].strip() if (is_critical_cpk and m_cpk and cpk_src == block_clean_text) else block_clean_text
+        _ref_re = re.compile(
+            r"^(?:\d{1,2}\s*[-xX×*]\s*)?(?:%%[cC]|Φ|Ø|∅|R|C)?\s*\(\s*(?:%%[cC]|Φ|Ø|∅|R|C)?\s*(?:<>|\d+(?:\.\d+)?)\s*(?:%%[dD]|°)?\s*\)$"
+        )
         is_reference = bool(
-            re.match(r"^\(\s*(?:%%[cC]|Φ|Ø|R|C)?\s*(?:<>|\d+(?:\.\d+)?)\s*\)$", stripped_no_cpk)
-            or re.search(r"\bREF\.?\b|參考", clean_text, re.IGNORECASE)
+            _ref_re.match(stripped_no_cpk)
+            or (block_no_cpk and _ref_re.match(block_no_cpk))
+            or re.search(r"\bREF\.?\b|參考", f"{clean_text} {block_clean_text}", re.IGNORECASE)
         )
 
-        # Pattern count (e.g. "4-%%C3.2", "4x Ø3.2", "2-M3")
+        # Pattern count (e.g. "4-%%C3.2", "4x Ø3.2", "9-40°", "6*(60°)", "2-M3")
         pattern_count = 1
-        m_pat = _RE_PATTERN_PREFIX.search(stripped_no_cpk) or _RE_PATTERN_SUFFIX.search(stripped_no_cpk)
-        if m_pat:
-            try:
-                pc = int(m_pat.group(1))
-                if 2 <= pc <= 64:
-                    pattern_count = pc
-            except Exception:
-                pass
+        for pat_src in (stripped_no_cpk, block_no_cpk):
+            if not pat_src:
+                continue
+            m_pat = _RE_PATTERN_PREFIX.search(pat_src) or _RE_PATTERN_SUFFIX.search(pat_src)
+            if m_pat:
+                try:
+                    pc = int(m_pat.group(1))
+                    if 2 <= pc <= 64:
+                        pattern_count = pc
+                        break
+                except Exception:
+                    pass
 
         # Prefix & Category
         prefix = ""
@@ -646,18 +709,18 @@ class DxfParserV3:
         elif _RE_CHAMFER.search(stripped_no_cpk) or "倒角" in stripped_no_cpk or "CHAMFER" in stripped_no_cpk.upper():
             prefix = "C"
             category = "CHAMFER"
-        elif dim_type == "DIAMETER" or any(tok in text_plus_post for tok in ("%%C", "%%c", "Φ", "Ø", "\\U+2205")):
+        elif dim_type == "DIAMETER" or any(tok in text_plus_post for tok in ("%%C", "%%c", "Φ", "Ø", "∅", "\\U+2205")):
             prefix = "Ø"
             category = "DIAMETER"
-        elif dim_type == "RADIUS" or re.search(r"(?:^|\s|\d[-xX×])S?R\s*(?:<>|\d)", text_plus_post):
+        elif dim_type == "RADIUS" or re.search(r"(?:^|\s|\d[-xX×*])S?R\s*(?:<>|\d|\()", text_plus_post):
             prefix = "SR" if "SR" in text_plus_post else "R"
             category = "RADIUS"
         elif dim_type == "ANGULAR" or "%%D" in stripped_no_cpk.upper() or "°" in stripped_no_cpk:
             category = "ANGULAR"
 
-        # Parse nominal value (override number if text replaced <>; else measured)
+        # Parse nominal value (override number ONLY if raw_text explicitly replaced <>; else use exact measured)
         nominal = abs(measured)
-        if "<>" not in raw_text and stripped_no_cpk:
+        if ((raw_text.strip() and "<>" not in raw_text) or nominal <= 1e-4) and stripped_no_cpk:
             # Look for explicit numeric value in text (e.g. "C0.3", "M3", "Ø3.00 h6")
             if category == "CHAMFER":
                 mc = _RE_CHAMFER.search(stripped_no_cpk)
@@ -671,7 +734,7 @@ class DxfParserV3:
                     nominal = float(mt.group(1))
             else:
                 # Strip tolerance substrings first so we don't grab tolerance as nominal
-                base_str = _RE_STACK.sub(" ", raw_text)
+                base_str = _RE_STACK.sub(" ", effective_raw)
                 base_str = _RE_SYM.sub(" ", base_str)
                 base_str = _RE_DUAL.sub(" ", base_str)
                 base_str = _clean_mtext(base_str)
@@ -690,7 +753,7 @@ class DxfParserV3:
         if nominal <= 1e-4 or nominal > 50000.0:
             return None
 
-        # Parse Tolerance (priority: Text explicit FIT/STACK/SYM/DUAL -> DXF DIMTOL/DIMLIM)
+        # Parse Tolerance (priority: Text explicit FIT/STACK/SYM/DUAL -> Rendered Block -> DXF DIMTOL/DIMLIM)
         tol_mode = "NONE"
         fit_class: Optional[str] = None
         upper_dev: Optional[float] = None
@@ -709,9 +772,9 @@ class DxfParserV3:
             if iso_devs:
                 upper_dev, lower_dev = iso_devs
 
-        # 2. Text stacked \S+0.02^-0.01;
+        # 2. Text stacked \S+0.02^-0.01; (check raw_text first, then pre-rendered anonymous block text!)
         if tol_mode == "NONE":
-            m_st = _RE_STACK.search(raw_text)
+            m_st = _RE_STACK.search(raw_text) or (_RE_STACK.search(block_raw_text) if block_raw_text else None)
             if m_st:
                 try:
                     u = _norm_zero(float(m_st.group(1)))
@@ -728,7 +791,7 @@ class DxfParserV3:
 
         # 3. Text symmetric %%p / ±
         if tol_mode == "NONE":
-            m_sym = _RE_SYM.search(raw_text)
+            m_sym = _RE_SYM.search(raw_text) or (_RE_SYM.search(block_raw_text) if block_raw_text else None)
             if m_sym:
                 try:
                     val = _norm_zero(abs(float(m_sym.group(1))))
@@ -771,7 +834,7 @@ class DxfParserV3:
 
         # Geometry points & 2D span
         pts: Dict[str, List[float]] = {}
-        for attr in ("defpoint", "defpoint2", "defpoint3", "defpoint4", "text_midpoint"):
+        for attr in ("defpoint", "defpoint2", "defpoint3", "defpoint4", "defpoint5", "text_midpoint"):
             xy = _pt_xy(getattr(entity.dxf, attr, None))
             if xy is not None:
                 pts[attr] = [round(xy[0], 4), round(xy[1], 4)]
@@ -828,6 +891,133 @@ class DxfParserV3:
             dim_angle_deg=dim_angle_deg,
             dim_span_2d=round(dim_span_2d, 4),
         )
+
+    def _extract_text_callouts(
+        self,
+        ctx: DrawingContextV3,
+        texts: List[TextAnnotation2D],
+        existing_dims: List[ParsedDimensionV3],
+    ) -> List[ParsedDimensionV3]:
+        """Universal extractor for view-area MTEXT/TEXT leader callouts (chamfers like C0.1 / C or R0.1,
+        fillets like R0.2 / 4-R0.5, and process callouts like Ra0.08S / NO BURR / 壓花 P0.5).
+        Strictly excludes Title Block, REVISIONS table, and numbered NOTES paragraphs.
+        """
+        tb = ctx.title_block_bbox
+        existing_chamfers = {round(d.nominal_value, 2) for d in existing_dims if d.dimension_category == "CHAMFER"}
+        existing_radii = {round(d.nominal_value, 2) for d in existing_dims if d.dimension_category == "RADIUS"}
+
+        re_chamfer_txt = re.compile(
+            r"^(?:(\d{1,2})\s*[-xX×*]\s*)?(?:C\s*(?:or\s*R\s*)?(\d*\.?\d+)|(\d*\.?\d+)\s*[xX×*]\s*45(?:\s*°|%%d)?)$",
+            re.IGNORECASE,
+        )
+        re_radius_txt = re.compile(
+            r"^(?:(\d{1,2})\s*[-xX×*]\s*)?R\s*(\d+\.\d+|[1-9]\d*(?:\.\d+)?)\s*(?:MAX\.?|MIN\.?|TYP\.?)?$",
+            re.IGNORECASE,
+        )
+        re_proc_rough = re.compile(r"\bR[azy]\s*\d+(?:\.\d+)?[A-Za-z]?\b", re.IGNORECASE)
+        re_proc_knurl = re.compile(r"(?:壓花|压花|KNURL|P\s*0\.\d+)", re.IGNORECASE)
+        re_proc_burr = re.compile(r"(?:NO\s*BURR|去毛邊|去毛刺|不可有毛邊)", re.IGNORECASE)
+
+        out: List[ParsedDimensionV3] = []
+        seen_local: set[Tuple[str, float]] = set()
+        seen_proc: List[str] = []
+
+        for idx, t in enumerate(texts):
+            # Exclude Title Block region
+            if tb is not None and tb[0] <= t.x <= tb[2] and tb[1] <= t.y <= tb[3]:
+                continue
+            txt = t.text_clean.strip()
+            if not txt or len(txt) > 48:
+                continue
+            # Exclude numbered NOTES paragraphs and table headers
+            if re.match(r"^\d{1,2}\s*[\.、\)]", txt) or any(
+                k in txt.upper() for k in ("NOTES", "REVISIONS", "FORCECON", "TOLERANCE", "RANGE", "SHEET", "SCALE")
+            ):
+                continue
+
+            # 1. Manufacturing / Process callouts (saved on DrawingContextV3 for reference/notes; skip revision logs)
+            if (re_proc_rough.search(txt) or re_proc_burr.search(txt) or re_proc_knurl.search(txt)) and not re.search(
+                r"(?:修正|更新|變更|發行|RELEASE|REV\.?)", txt, re.IGNORECASE
+            ):
+                clean_proc = re.sub(r"%%[dD]", "°", txt)
+                if clean_proc not in seen_proc and len(seen_proc) < 8:
+                    seen_proc.append(clean_proc)
+
+            # 2. Geometric Chamfer leader callouts (e.g. "C or R0.1", "C0.3", "2-C0.5", "0.5x45°")
+            m_ch = re_chamfer_txt.match(txt)
+            if m_ch:
+                pat_cnt = int(m_ch.group(1)) if m_ch.group(1) else 1
+                val = float(m_ch.group(2) or m_ch.group(3))
+                if 0.03 <= val <= 15.0 and round(val, 2) not in existing_chamfers and ("CHAMFER", round(val, 2)) not in seen_local:
+                    seen_local.add(("CHAMFER", round(val, 2)))
+                    out.append(
+                        ParsedDimensionV3(
+                            entity_handle=f"TXT_CH_{idx}",
+                            dim_type="CHAMFER",
+                            dimension_category="CHAMFER",
+                            nominal_value=round(val, 4),
+                            measured_value=round(val, 4),
+                            prefix="C",
+                            pattern_count=pat_cnt,
+                            raw_text=t.raw_text,
+                            clean_text=txt,
+                            layer=t.layer,
+                            is_reference=False,
+                            is_critical_cpk=False,
+                            cpk_marker="",
+                            tol_mode="NONE",
+                            fit_class=None,
+                            upper_dev=None,
+                            lower_dev=None,
+                            tol_span=None,
+                            tol_source="TEXT_CALLOUT",
+                            is_explicit_tol=False,
+                            points={"text_midpoint": [round(t.x, 4), round(t.y, 4)]},
+                            dim_angle_deg=None,
+                            dim_span_2d=round(val, 4),
+                        )
+                    )
+                continue
+
+            # 3. Geometric Radius/Fillet leader callouts (e.g. "R0.2", "4-R0.5", excluding revision tags R00/R01)
+            if re.match(r"^R0\d$", txt, re.IGNORECASE):
+                continue
+            m_rad = re_radius_txt.match(txt)
+            if m_rad:
+                pat_cnt = int(m_rad.group(1)) if m_rad.group(1) else 1
+                val = float(m_rad.group(2))
+                if 0.03 <= val <= 50.0 and round(val, 2) not in existing_radii and ("RADIUS", round(val, 2)) not in seen_local:
+                    seen_local.add(("RADIUS", round(val, 2)))
+                    out.append(
+                        ParsedDimensionV3(
+                            entity_handle=f"TXT_R_{idx}",
+                            dim_type="RADIUS",
+                            dimension_category="RADIUS",
+                            nominal_value=round(val, 4),
+                            measured_value=round(val, 4),
+                            prefix="R",
+                            pattern_count=pat_cnt,
+                            raw_text=t.raw_text,
+                            clean_text=txt,
+                            layer=t.layer,
+                            is_reference=False,
+                            is_critical_cpk=False,
+                            cpk_marker="",
+                            tol_mode="NONE",
+                            fit_class=None,
+                            upper_dev=None,
+                            lower_dev=None,
+                            tol_span=None,
+                            tol_source="TEXT_CALLOUT",
+                            is_explicit_tol=False,
+                            points={"text_midpoint": [round(t.x, 4), round(t.y, 4)]},
+                            dim_angle_deg=None,
+                            dim_span_2d=round(val * 2.0, 4),
+                        )
+                    )
+
+        ctx.process_callouts = seen_proc
+        return out
 
     @staticmethod
     def _lookup_iso_fit(nominal: float, fit_class: str) -> Optional[Tuple[float, float]]:

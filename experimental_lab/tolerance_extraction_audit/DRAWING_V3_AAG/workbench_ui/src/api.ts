@@ -3,6 +3,11 @@ export interface ModelItem {
   name: string;
   filename: string;
   source: string;
+  is_heldout?: boolean;
+  category?: string;
+  part_code?: string;
+  ground_truth_drawing_file?: string;
+  default_material_process?: string;
 }
 
 export interface FaceRange {
@@ -181,6 +186,10 @@ export interface ToleranceRecommendation {
     customer_name: string;
     evidence_tier?: string;
     feature_role?: string;
+    part_family?: string;
+    is_cross_family?: boolean;
+    is_similar_drawing_match?: boolean;
+    similar_drawing_score?: number;
     is_critical_cpk?: boolean;
     cpk_marker?: string;
     evidence?: string[];
@@ -208,6 +217,7 @@ export interface RenderResult {
   render_id: string;
   part_name: string;
   views: string[];
+  layout_strategy?: string;
   paper_scale: number;
   paper_scale_label: string;
   urls: { dxf: string; pdf: string; png: string };
@@ -247,6 +257,56 @@ export interface PersonalCaseItem {
   adopted_count: number;
   tolerance_config: ToleranceConfig;
   last_used_at: string;
+}
+
+export interface CompanyDrawingMatchedItem {
+  intent_id: string;
+  intent_name: string;
+  intent_role: string;
+  intent_nominal: number;
+  dim_type: string;
+  prefix: string;
+  pattern_count?: number;
+  view: string;
+  side: string;
+  source_case_id: string;
+  source_role: string;
+  source_nominal: number;
+  source_prefix: string;
+  match_tier: 'TIER_A_EXACT' | 'TIER_B_NOMINAL' | 'TIER_C_ROLE_TRANSFER';
+  match_label: string;
+  has_explicit_tol?: boolean;
+  is_reference?: boolean;
+  is_critical_cpk: boolean;
+  cpk_marker: string;
+  evidence_tier: string;
+  tolerance_config: ToleranceConfig;
+  tolerance_str: string;
+}
+
+export interface CompanyDrawingApplyPreview {
+  drawing_file: string;
+  part_name: string;
+  title_raw: string;
+  part_family: string;
+  material_process: string;
+  material_raw: string;
+  material_process_ui: string;
+  drawn_by: string;
+  process_callouts?: string[];
+  matched_count: number;
+  unmatched_count: number;
+  matched_items: CompanyDrawingMatchedItem[];
+  unmatched_cases: Array<{
+    source_case_id: string;
+    source_role: string;
+    dimension_category: string;
+    source_nominal: number;
+    source_prefix: string;
+    tolerance_str: string;
+    is_critical_cpk: boolean;
+    reason: string;
+  }>;
 }
 
 async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -298,12 +358,29 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+  applyCompanyDrawing: (
+    modelId: string,
+    payload: {
+      drawing_ref: string;
+      customer_id?: string | null;
+      profile_id?: string;
+    },
+  ) =>
+    reqJson<CompanyDrawingApplyPreview>(
+      `/api/v3/models/${encodeURIComponent(modelId)}/apply-company-drawing`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    ),
   renderDrawing: (
     modelId: string,
     payload: {
       part_name?: string;
       customer_id: string | null;
       material_process: string;
+      drawing_notes?: string[];
       include_section: boolean;
       simplified_views: boolean;
       archive_to_personal: boolean;

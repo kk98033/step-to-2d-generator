@@ -35,7 +35,8 @@
 ### 3. 五層個人化公差推薦與歷史原圖溯源
 | 前端功能 | HTTP API | 核心引擎模組 | 正式站接軌說明 |
 | :--- | :--- | :--- | :--- |
-| **智慧公差推薦（含個人／客戶優先 + V3 智能歷史庫 / 舊版庫 A/B 切換 + ISO 286 備援）** | `POST /api/v3/models/{model_id}/recommend-tolerances` (`{profile_id, customer_id, material_process, fit_functions, extra_intents, include_company_cases, company_source}`) | `engine/tolerance_engine.py` + `historical_v3/schema_store.py` | 正式站預設固定使用 `company_source="v3_historical"`，管理員可留 A/B 除錯開關 |
+| **智慧公差推薦（含個人／客戶優先 + 整顆雙胞胎原圖加權 + 跨家族防污染隔離 + V3 智能歷史庫 / 舊版庫 A/B 切換 + ISO 286 備援）** | `POST /api/v3/models/{model_id}/recommend-tolerances` (`{profile_id, customer_id, material_process, fit_functions, extra_intents, include_company_cases, company_source}`) | `engine/tolerance_engine.py` + `historical_v3/schema_store.py` | 正式站預設固定使用 `company_source="v3_historical"`，自動串入整顆相似原圖加權並隔離含油軸承／矽鋼片／套筒跨家族污染 |
+| **公司發行原圖一鍵套用規則（三層安全映射 + 預覽確認）** | `POST /api/v3/models/{model_id}/apply-company-drawing` (`{drawing_ref, profile_id, customer_id}`) | `engine/v3_main.py` (`map_company_drawing_rules`) + `historical_v3/schema_store.py` (`get_drawing_cases`) | 將公司 2D 歷史圖的已核實特徵與公差依 Tier A/B/C 安全對應至目前 3D 驗證特徵，前端以預覽確認窗套用 |
 | 查詢 V3 智能歷史資料庫統計（總圖數、分域數、可用筆數） | `GET /api/v3/historical-db/stats` | `historical_v3/schema_store.py` (`get_stats`) | 正式站可放進管理員系統健康度儀表板 |
 | **檢視參考舊圖／力致發行原圖／個人 V3 歸檔圖**（支援 `source=auto\|personal\|company` 與 `render_id`） | `GET /api/v3/reference-drawing/{drawing_ref}?render_id=&source=` | `server.py` (`_find_historical_drawing_file` + `_find_latest_personal_render_png`) | 正式站掛入靜態快取或物件儲存；支援在預覽視窗切換「個人 V3 歸檔圖」vs「力致發行原圖」 |
 

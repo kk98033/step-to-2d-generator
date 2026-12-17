@@ -182,9 +182,12 @@ def merge_logical_cylinders(aag: BRepAAG) -> list[LogicalCylinder]:
     return logical
 
 
-def extract_chamfers_and_fillets(aag: BRepAAG) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Extract chamfers (small CONE faces) and fillets/rounds (TORUS or smooth partial CYLINDER)."""
+def extract_chamfers_and_fillets(aag: BRepAAG) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract 45-deg chamfers (C callouts), non-45-deg conical tapers (TRUE_LINEAR axial spans),
+    and fillets/rounds (TORUS or smooth partial CYLINDER).
+    """
     chamfers: list[dict[str, Any]] = []
+    tapers: list[dict[str, Any]] = []
     fillets: list[dict[str, Any]] = []
     max_local_size = max(5.0, aag.diagonal * 0.25)
 
@@ -195,6 +198,33 @@ def extract_chamfers_and_fillets(aag: BRepAAG) -> tuple[list[dict[str, Any]], li
         angle = float(face.semi_angle_deg or 0.0)
         if angle < 5.0 or angle > 85.0:
             continue
+        # ISO/CNS engineering rule: "C" chamfer notation applies ONLY to ~45° bevels.
+        # Non-45° conical tapers (e.g. 21° / 37° pilot noses) must be dimensioned as linear axial length!
+        is_45_chamfer = abs(angle - 45.0) <= 6.5
+        if (not is_45_chamfer) and ax_len >= 0.35 and face.axis_origin and face.axis_dir and face.axial_min is not None and face.axial_max is not None:
+            org = face.axis_origin
+            ax = face.axis_dir
+            t0, t1 = float(face.axial_min), float(face.axial_max)
+            p_start = (org[0] + t0 * ax[0], org[1] + t0 * ax[1], org[2] + t0 * ax[2])
+            p_end = (org[0] + t1 * ax[0], org[1] + t1 * ax[1], org[2] + t1 * ax[2])
+            tapers.append({
+                "id": f"taper_{len(tapers) + 1:03d}",
+                "face_ids": [face.face_id],
+                "solid_index": face.solid_index,
+                "axial_length": ax_len,
+                "angle_deg": angle,
+                "min_diameter": (face.min_radius or 0.0) * 2.0,
+                "max_diameter": (face.max_radius or 0.0) * 2.0,
+                "axis_origin": org,
+                "axis_dir": ax,
+                "p_start": p_start,
+                "p_end": p_end,
+                "center": face.center,
+                "size": face.size,
+                "is_concave": face.is_concave,
+            })
+            continue
+
         chamfers.append({
             "id": f"chamfer_{idx:03d}",
             "face_ids": [face.face_id],
@@ -253,10 +283,13 @@ def extract_chamfers_and_fillets(aag: BRepAAG) -> tuple[list[dict[str, Any]], li
             "is_concave": face.is_concave,
         })
 
-    return chamfers, fillets
+    chamfers.sort(key=lambda item: (-item["width"], item["id"]))
+    tapers.sort(key=lambda item: (-item["axial_length"], item["id"]))
+    fillets.sort(key=lambda item: (-item["radius"], item["id"]))
+    return chamfers, tapers, fillets
 
 
-def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 12) -> list[dict[str, Any]]:
+def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 28) -> list[dict[str, Any]]:
     """Find opposing parallel planar faces representing plate/wall thickness or overall spans."""
     planes = [
         f for f in aag.faces_by_type("PLANE")
@@ -327,9 +360,139 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 12) -> list[dict
     return pairs[:max_pairs]
 
 
-def extract_hole_patterns(cylinders: Sequence[LogicalCylinder]) -> list[dict[str, Any]]:
+def extract_oblong_slots(
+    aag: BRepAAG,
+    cylinders: Sequence[LogicalCylinder],
+) -> list[dict[str, Any]]:
+    """Universal 3D oblong / stadium slot & keyway detector (2 semicircular concave cylinders + tangent parallel planes).
+
+    Captures fan dynamic-balancing slots (2.00 x 3.66), sheet-metal mounting slots, keyways, and slide slots:
+      - slot_width  = 2 * r
+      - slot_length = d_centers + 2 * r (exact outer-arc to outer-arc span)
+      - slot_depth  = axial_length
+    """
+    semis = [
+        c for c in cylinders
+        if c.is_concave and 135.0 <= c.total_angular_span_deg <= 225.0 and 0.25 <= c.radius <= 30.0
+    ]
+    if len(semis) < 2:
+        return []
+
+    planes = [f for f in aag.faces.values() if f.surface_type == "PLANE" and f.outward_normal is not None]
+    used: set[int] = set()
+    slots: list[dict[str, Any]] = []
+    for i in range(len(semis)):
+        if i in used:
+            continue
+        ca = semis[i]
+        best_j = -1
+        best_d = float("inf")
+        for j in range(i + 1, len(semis)):
+            if j in used:
+                continue
+            cb = semis[j]
+            if ca.solid_index != cb.solid_index:
+                continue
+            if abs(ca.radius - cb.radius) > max(0.04, ca.radius * 0.025):
+                continue
+            if not _axes_parallel(ca.axis_dir, cb.axis_dir):
+                continue
+            # Require overlapping axial ranges on the same face/depth
+            ax = ca.axis_dir
+            za_lo, za_hi = ca.axial_min, ca.axial_max
+            zb_lo, zb_hi = cb.axial_min, cb.axial_max
+            ov = min(za_hi, zb_hi) - max(za_lo, zb_lo)
+            min_l = max(0.1, min(ca.axial_length, cb.axial_length))
+            if ov < min_l * 0.65:
+                continue
+            dc_vec = _sub(cb.center, ca.center)
+            # Remove tiny axial component
+            ax_comp = _dot(dc_vec, ax)
+            lat_vec = (dc_vec[0] - ax_comp * ax[0], dc_vec[1] - ax_comp * ax[1], dc_vec[2] - ax_comp * ax[2])
+            dc = _norm(lat_vec)
+            if dc < 0.15 or dc > max(ca.radius * 28.0, 50.0):
+                continue
+            if dc < best_d:
+                best_d = dc
+                best_j = j
+
+        if best_j < 0:
+            continue
+        cb = semis[best_j]
+        ax = _canonical_axis(ca.axis_dir)
+        r = 0.5 * (ca.radius + cb.radius)
+        dc_vec = _sub(cb.center, ca.center)
+        ax_comp = _dot(dc_vec, ax)
+        lat_vec = (dc_vec[0] - ax_comp * ax[0], dc_vec[1] - ax_comp * ax[1], dc_vec[2] - ax_comp * ax[2])
+        dc = _norm(lat_vec)
+        u_len = (lat_vec[0] / dc, lat_vec[1] / dc, lat_vec[2] / dc)
+        u_wid = _unit((
+            ax[1] * u_len[2] - ax[2] * u_len[1],
+            ax[2] * u_len[0] - ax[0] * u_len[2],
+            ax[0] * u_len[1] - ax[1] * u_len[0],
+        ))
+        mid = (
+            0.5 * (ca.center[0] + cb.center[0]),
+            0.5 * (ca.center[1] + cb.center[1]),
+            0.5 * (ca.center[2] + cb.center[2]),
+        )
+
+        # Verify at least 1 tangent planar side wall aligned with u_wid at distance ~= r from slot midline
+        side_fids: list[str] = []
+        for pf in planes:
+            if pf.solid_index != ca.solid_index or pf.outward_normal is None:
+                continue
+            if abs(_dot(pf.outward_normal, u_wid)) < 0.96:
+                continue
+            rel = _sub(pf.center, mid)
+            perp_d = abs(_dot(rel, u_wid))
+            along_d = abs(_dot(rel, u_len))
+            ax_d = abs(_dot(rel, ax))
+            if abs(perp_d - r) <= max(0.12, r * 0.08) and along_d <= dc * 0.65 + 0.25 and ax_d <= max(ca.axial_length, cb.axial_length) * 0.75 + 0.3:
+                side_fids.append(pf.face_id)
+        if not side_fids:
+            continue
+
+        used.add(i)
+        used.add(best_j)
+        all_fids = list(dict.fromkeys(list(ca.face_ids) + list(cb.face_ids) + side_fids))
+        slot_len = dc + 2.0 * r
+        slot_wid = 2.0 * r
+        p_len_1 = (ca.center[0] - r * u_len[0], ca.center[1] - r * u_len[1], ca.center[2] - r * u_len[2])
+        p_len_2 = (cb.center[0] + r * u_len[0], cb.center[1] + r * u_len[1], cb.center[2] + r * u_len[2])
+        p_wid_1 = (mid[0] - r * u_wid[0], mid[1] - r * u_wid[1], mid[2] - r * u_wid[2])
+        p_wid_2 = (mid[0] + r * u_wid[0], mid[1] + r * u_wid[1], mid[2] + r * u_wid[2])
+        slots.append({
+            "id": f"oblong_slot_{len(slots) + 1:02d}",
+            "solid_index": ca.solid_index,
+            "length": slot_len,
+            "width": slot_wid,
+            "depth": 0.5 * (ca.axial_length + cb.axial_length),
+            "radius": r,
+            "center": mid,
+            "axis_dir": ax,
+            "u_len": u_len,
+            "u_wid": u_wid,
+            "p_len_1": p_len_1,
+            "p_len_2": p_len_2,
+            "p_wid_1": p_wid_1,
+            "p_wid_2": p_wid_2,
+            "cylinder_ids": [ca.cylinder_id, cb.cylinder_id],
+            "face_ids": all_fids,
+        })
+    return slots
+
+
+def extract_hole_patterns(
+    cylinders: Sequence[LogicalCylinder],
+    skip_cylinder_ids: Sequence[str] = (),
+) -> list[dict[str, Any]]:
     """Cluster same-radius parallel holes into PCD (bolt circle), rectangular grid, or linear pitch."""
-    holes = [c for c in cylinders if c.is_concave and c.total_angular_span_deg >= 180.0]
+    skip_set = set(skip_cylinder_ids)
+    holes = [
+        c for c in cylinders
+        if c.is_concave and c.total_angular_span_deg >= 180.0 and c.cylinder_id not in skip_set
+    ]
     clusters: list[list[LogicalCylinder]] = []
     for h in holes:
         placed = False
@@ -446,12 +609,438 @@ def extract_hole_patterns(cylinders: Sequence[LogicalCylinder]) -> list[dict[str
     return patterns
 
 
-def extract_all_primitives(aag: BRepAAG) -> dict[str, Any]:
+def extract_conical_end_circles(
+    aag: BRepAAG,
+    cylinders: Sequence[LogicalCylinder],
+) -> list[dict[str, Any]]:
+    """Universal B-Rep AAG detector for full circular boundaries where a CONE meets a PLANE.
+
+    Captures turned/tapered shaft tip diameters (e.g. Ø1.80 on chamfered shafts),
+    countersunk hole rims, and conical boss end diameters that have no cylindrical face.
+    """
+    groups: list[dict[str, Any]] = []
+    for edge in aag.edges:
+        if edge.curve_type != "CIRCLE" or not edge.circle_radius or not edge.circle_center:
+            continue
+        r = float(edge.circle_radius)
+        if r < 0.35:
+            continue
+        fa = aag.faces.get(edge.face_a)
+        fb = aag.faces.get(edge.face_b)
+        if fa is None or fb is None:
+            continue
+        if {fa.surface_type, fb.surface_type} != {"CONE", "PLANE"}:
+            continue
+        cone = fa if fa.surface_type == "CONE" else fb
+        plane = fb if fa.surface_type == "CONE" else fa
+        if not cone.axis_dir or not plane.outward_normal:
+            continue
+        ax = _canonical_axis(cone.axis_dir)
+        if abs(_dot(ax, _unit(plane.outward_normal))) < 0.94:
+            continue
+
+        c = edge.circle_center
+        placed = False
+        for g in groups:
+            if g["solid_index"] != cone.solid_index:
+                continue
+            if abs(g["radius"] - r) <= max(0.04, r * 0.015) and _norm(_sub(g["center"], c)) <= max(0.08, r * 0.05):
+                g["total_arc_len"] += float(edge.length)
+                for fid in (plane.face_id, cone.face_id):
+                    if fid not in g["face_ids"]:
+                        g["face_ids"].append(fid)
+                placed = True
+                break
+        if not placed:
+            groups.append({
+                "solid_index": cone.solid_index,
+                "radius": r,
+                "diameter": 2.0 * r,
+                "center": c,
+                "axis_dir": ax,
+                "is_concave": bool(cone.is_concave),
+                "total_arc_len": float(edge.length),
+                "face_ids": [plane.face_id, cone.face_id],
+            })
+
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        circum = 2.0 * math.pi * g["radius"]
+        if g["total_arc_len"] < circum * 0.82:
+            continue
+        # Skip if already covered by an existing coaxial cylinder of the same radius
+        covered = any(
+            cyl.solid_index == g["solid_index"]
+            and abs(cyl.radius - g["radius"]) <= max(0.05, g["radius"] * 0.02)
+            and _axes_coaxial(cyl.axis_origin, cyl.axis_dir, g["center"], g["axis_dir"], dist_tol=max(0.08, g["radius"] * 0.04))
+            for cyl in cylinders
+        )
+        if covered:
+            continue
+        g["id"] = f"conical_end_circle_{len(out) + 1:03d}"
+        out.append(g)
+
+    out.sort(key=lambda item: (-item["diameter"], item["id"]))
+    return out
+
+
+def extract_revolved_envelope_od(
+    shape: Any,
+    aag: BRepAAG,
+    cylinders: Sequence[LogicalCylinder],
+    primary_axis: Vec3 | None = None,
+) -> list[dict[str, Any]]:
+    """Universal swept/sculpted rotational outer diameter (e.g. impeller blade tips, gear ODs, lobed flanges).
+
+    Computes exact radial envelope 2 * max(r_radial) around the dominant coaxial cylinder axis
+    without requiring an analytical outer cylinder face.
+    """
+    if shape is None or not cylinders:
+        return []
+    # Find dominant coaxial cylinder axis (prefer cylinders parallel to primary_axis if given)
+    best_group: list[LogicalCylinder] = []
+    for cyl in cylinders:
+        if primary_axis is not None and not _axes_parallel(cyl.axis_dir, primary_axis, cos_tol=0.96):
+            continue
+        grp = [
+            other for other in cylinders
+            if _axes_coaxial(cyl.axis_origin, cyl.axis_dir, other.axis_origin, other.axis_dir, dist_tol=0.15)
+        ]
+        if len(grp) > len(best_group) or (
+            len(grp) == len(best_group) and grp and sum(c.diameter for c in grp) > sum(c.diameter for c in best_group)
+        ):
+            best_group = grp
+    if len(best_group) < 2:
+        return []
+
+    ax_dir = _canonical_axis(best_group[0].axis_dir)
+    # Weighted axis origin from the largest coaxial cylinders (true rotation center, NOT skewed Bnd_Box center!)
+    top_cyls = sorted(best_group, key=lambda c: (-c.diameter, -c.axial_length))[:4]
+    ax_orig = (
+        sum(c.axis_origin[0] for c in top_cyls) / len(top_cyls),
+        sum(c.axis_origin[1] for c in top_cyls) / len(top_cyls),
+        sum(c.axis_origin[2] for c in top_cyls) / len(top_cyls),
+    )
+
+    try:
+        from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
+        from OCC.Core.TopAbs import TopAbs_EDGE
+        from OCC.Core.TopExp import TopExp_Explorer
+        from OCC.Core.TopoDS import topods
+    except Exception:
+        return []
+
+    samples: list[tuple[float, float, Vec3]] = []  # (z_proj, r_radial, pt3d)
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        edge = topods.Edge(exp.Current())
+        exp.Next()
+        try:
+            curve = BRepAdaptor_Curve(edge)
+            t0, t1 = curve.FirstParameter(), curve.LastParameter()
+            if not (math.isfinite(t0) and math.isfinite(t1)):
+                continue
+            n_pts = 7 if abs(t1 - t0) > 1e-4 else 1
+            for k in range(n_pts):
+                t = t0 + (t1 - t0) * (k / max(1, n_pts - 1)) if n_pts > 1 else t0
+                p = curve.Value(t)
+                pt = (float(p.X()), float(p.Y()), float(p.Z()))
+                rel = _sub(pt, ax_orig)
+                z = _dot(rel, ax_dir)
+                rx = rel[0] - z * ax_dir[0]
+                ry = rel[1] - z * ax_dir[1]
+                rz = rel[2] - z * ax_dir[2]
+                r = math.sqrt(rx * rx + ry * ry + rz * rz)
+                if math.isfinite(r):
+                    samples.append((z, r, pt))
+        except Exception:
+            continue
+
+    if not samples:
+        return []
+
+    max_sample = max(samples, key=lambda s: s[1])
+    r_max = max_sample[1]
+    d_max = 2.0 * r_max
+    if d_max < 2.0:
+        return []
+
+    # Universal rotational circularity invariant:
+    # A genuine revolved outer envelope (impeller, rotor, gear) has near-equal lateral spans and
+    # 2*r_max <= 1.03 * max(lateral_span). Rectangular housings / off-center stamped dishes have
+    # corner diagonal 2*r_corner ~= 1.3..1.5 * W and are cleanly rejected!
+    lat_spans = [aag.size[i] for i in range(3) if abs(ax_dir[i]) < 0.5]
+    if len(lat_spans) == 2:
+        lat_lo, lat_hi = min(lat_spans), max(lat_spans)
+        if lat_hi / max(lat_lo, 1e-4) > 1.12 or d_max > lat_hi * 1.03:
+            return []
+
+    # Check if analytical outer cylinder already matches d_max within 0.25mm
+    existing_max_cyl_d = max((c.diameter for c in best_group), default=0.0)
+    if d_max <= existing_max_cyl_d + 0.25:
+        return []
+
+    # Build orthonormal radial basis (u, v) perpendicular to ax_dir
+    seed = (1.0, 0.0, 0.0) if abs(ax_dir[0]) < 0.8 else (0.0, 1.0, 0.0)
+    u = _unit((
+        seed[1] * ax_dir[2] - seed[2] * ax_dir[1],
+        seed[2] * ax_dir[0] - seed[0] * ax_dir[2],
+        seed[0] * ax_dir[1] - seed[1] * ax_dir[0],
+    ))
+
+    # Split outer-band points (r >= 0.82 * r_max) into axial low vs high bands to capture tapered blade tips (e.g. Ø75.19 & Ø74.83)
+    outer_pts = [s for s in samples if s[1] >= r_max * 0.82]
+    z_vals = [s[0] for s in outer_pts]
+    z_lo, z_hi = min(z_vals), max(z_vals)
+    z_span = max(z_hi - z_lo, 1e-4)
+
+    band_records: list[tuple[str, float, float]] = []  # (tag, z_band, r_band)
+    hi_band = [s for s in outer_pts if s[0] >= z_hi - z_span * 0.16]
+    lo_band = [s for s in outer_pts if s[0] <= z_lo + z_span * 0.16]
+    if hi_band and lo_band and z_span >= 2.0:
+        r_hi = max(s[1] for s in hi_band)
+        r_lo = max(s[1] for s in lo_band)
+        if abs(2.0 * r_hi - 2.0 * r_lo) >= 0.18:
+            band_records.append(("top_tip", z_hi, r_hi))
+            band_records.append(("bot_tip", z_lo, r_lo))
+        else:
+            band_records.append(("max_envelope", max_sample[0], r_max))
+    else:
+        band_records.append(("max_envelope", max_sample[0], r_max))
+
+    out: list[dict[str, Any]] = []
+    for idx, (tag, z_b, r_b) in enumerate(band_records, start=1):
+        c3d = (
+            ax_orig[0] + z_b * ax_dir[0],
+            ax_orig[1] + z_b * ax_dir[1],
+            ax_orig[2] + z_b * ax_dir[2],
+        )
+        p1 = (c3d[0] - r_b * u[0], c3d[1] - r_b * u[1], c3d[2] - r_b * u[2])
+        p2 = (c3d[0] + r_b * u[0], c3d[1] + r_b * u[1], c3d[2] + r_b * u[2])
+        out.append({
+            "id": f"revolved_od_{idx:02d}_{tag}",
+            "diameter": 2.0 * r_b,
+            "radius": r_b,
+            "center": c3d,
+            "axis_dir": ax_dir,
+            "axis_origin": ax_orig,
+            "z_band": z_b,
+            "p1": p1,
+            "p2": p2,
+            "tag": tag,
+        })
+    return out
+
+
+def extract_planar_dihedral_angles(aag: BRepAAG, max_angles: int = 8) -> list[dict[str, Any]]:
+    """Universal non-orthogonal planar dihedral angle extractor (e.g. 4-45° corner bevels, angled ribs/brackets).
+
+    Finds adjacent major planar faces whose dihedral angle is strictly between 10° and 85°
+    and groups repeated identical angles into a counted pattern.
+    """
+    planes = {
+        f.face_id: f
+        for f in aag.faces.values()
+        if f.surface_type == "PLANE" and f.outward_normal is not None and f.area >= 1.5
+    }
+    if len(planes) < 2:
+        return []
+
+    buckets: dict[int, list[dict[str, Any]]] = {}
+    for edge in aag.edges:
+        if edge.length < 0.8:
+            continue
+        fa = planes.get(edge.face_a)
+        fb = planes.get(edge.face_b)
+        if fa is None or fb is None or fa.solid_index != fb.solid_index:
+            continue
+        na = fa.outward_normal
+        nb = fb.outward_normal
+        assert na is not None and nb is not None
+        # Intersection line direction of the two planes = cross(na, nb)
+        cx_e = na[1] * nb[2] - na[2] * nb[1]
+        cy_e = na[2] * nb[0] - na[0] * nb[2]
+        cz_e = na[0] * nb[1] - na[1] * nb[0]
+        ed_norm = math.sqrt(cx_e * cx_e + cy_e * cy_e + cz_e * cz_e)
+        if ed_norm < 1e-4:
+            continue
+        ed = (cx_e / ed_norm, cy_e / ed_norm, cz_e / ed_norm)
+        if max(abs(ed[0]), abs(ed[1]), abs(ed[2])) < 0.92:
+            continue
+        cos_val = max(-1.0, min(1.0, abs(_dot(na, nb))))
+        acute_deg = math.degrees(math.acos(cos_val))
+        # Keep genuine non-orthogonal engineering angles (e.g. 15°..82°, skip 0° parallel & 90° orthogonal)
+        if acute_deg < 10.0 or acute_deg > 84.0:
+            continue
+        # Snap clean nominal angles within 0.25° (e.g. 44.99° -> 45.0°)
+        key = round(acute_deg * 2.0)  # 0.5° bucket
+        buckets.setdefault(key, []).append({
+            "angle_deg": acute_deg,
+            "edge_dir": _canonical_axis(ed),
+            "vertex": edge.midpoint,
+            "na": na,
+            "nb": nb,
+            "face_ids": [fa.face_id, fb.face_id],
+            "weight": min(fa.area, fb.area) * edge.length,
+        })
+
+    out: list[dict[str, Any]] = []
+    for key, items in sorted(buckets.items(), key=lambda kv: (-len(kv[1]), -max(i["weight"] for i in kv[1]))):
+        rep = max(items, key=lambda i: i["weight"])
+        # Deduplicate distinct spatial vertices to estimate true pattern_count (e.g. 4 corners = 4x 45°)
+        uniq_verts: list[Vec3] = []
+        for it in items:
+            v = it["vertex"]
+            if all(_norm(_sub(v, uv)) > 1.0 for uv in uniq_verts):
+                uniq_verts.append(v)
+        pat_cnt = len(uniq_verts)
+        all_fids: list[str] = []
+        for it in items:
+            for fid in it["face_ids"]:
+                if fid not in all_fids:
+                    all_fids.append(fid)
+        out.append({
+            "id": f"planar_angle_{len(out) + 1:02d}",
+            "angle_deg": round(rep["angle_deg"], 2),
+            "pattern_count": pat_cnt,
+            "edge_dir": rep["edge_dir"],
+            "vertex": rep["vertex"],
+            "na": rep["na"],
+            "nb": rep["nb"],
+            "face_ids": all_fids[:12],
+        })
+        if len(out) >= max_angles:
+            break
+    return out
+
+
+def extract_datum_feature_spans(
+    aag: BRepAAG,
+    cylinders: Sequence[LogicalCylinder],
+    hole_patterns: Sequence[dict[str, Any]],
+    max_spans: int = 20,
+) -> list[dict[str, Any]]:
+    """Universal datum-to-feature linear coordinate spans (for stamped dishes, covers, housings, ribs).
+
+    Measures axis-aligned distances from:
+      1. The primary central bore datum center -> standalone / pattern mounting hole centers & major planar faces
+      2. Primary outer bounding datum planes -> internal stepped planar ledges / bosses / slots
+    """
+    bmin, bmax = aag.bbox_min, aag.bbox_max
+    size = aag.size
+    max_dim = max(size)
+    if max_dim < 1.0:
+        return []
+
+    # 1. Determine primary central bore datum (largest bore/cylinder with diameter >= 12% of max_dim)
+    central_datum: Vec3 | None = None
+    central_axis: Vec3 | None = None
+    big_bores = [c for c in cylinders if c.is_concave and c.diameter >= max_dim * 0.12]
+    if big_bores:
+        top_bore = max(big_bores, key=lambda c: (c.diameter, c.axial_length))
+        central_datum = top_bore.center
+        central_axis = top_bore.axis_dir
+
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[int, int]] = set()
+
+    def _add_span(axis_i: int, p1: Vec3, p2: Vec3, dist: float, score: float, role: str, fids: list[str]) -> None:
+        if dist < 0.8 or abs(dist - size[axis_i]) < 0.25:
+            return
+        k = (axis_i, round(dist * 20))
+        if k in seen:
+            return
+        seen.add(k)
+        ax = tuple(1.0 if j == axis_i else 0.0 for j in range(3))
+        candidates.append({
+            "axis_i": axis_i,
+            "axis_dir": ax,
+            "p1": p1,
+            "p2": p2,
+            "distance": dist,
+            "score": score,
+            "role": role,
+            "face_ids": fids,
+        })
+
+    # A. Major planar ledges measured from outer datum planes (captures internal housing/hub step heights!)
+    planes = [f for f in aag.faces.values() if f.surface_type == "PLANE" and f.outward_normal is not None and f.area >= 4.0]
+    planes.sort(key=lambda f: -f.area)
+    for pf in planes[:45]:
+        n = pf.outward_normal
+        assert n is not None
+        for axis_i in range(3):
+            if abs(n[axis_i]) < 0.985:
+                continue
+            coord = pf.center[axis_i]
+            # Distance to nearest outer datum face (min or max) along this axis
+            d_min = coord - bmin[axis_i]
+            d_max = bmax[axis_i] - coord
+            for d_val, bound_val in ((d_min, bmin[axis_i]), (d_max, bmax[axis_i])):
+                if 0.8 <= d_val <= size[axis_i] - 0.35:
+                    p1 = list(pf.center)
+                    p2 = list(pf.center)
+                    p1[axis_i] = bound_val
+                    p2[axis_i] = coord
+                    _add_span(axis_i, tuple(p1), tuple(p2), d_val, pf.area * 1.2, "DATUM_STEP_SPAN", [pf.face_id])
+
+            # Distance from central bore datum along lateral axes (sheet-metal datum A -> ear/edge coordinates!)
+            if central_datum is not None and central_axis is not None and abs(central_axis[axis_i]) < 0.2:
+                d_c = abs(coord - central_datum[axis_i])
+                if d_c >= 2.0:
+                    p1 = list(central_datum)
+                    p2 = list(central_datum)
+                    p2[axis_i] = coord
+                    _add_span(axis_i, tuple(p1), tuple(p2), d_c, pf.area * 1.5, "DATUM_FEATURE_COORD", [pf.face_id])
+
+    # B. Central bore datum -> mounting hole centers along lateral principal axes
+    if central_datum is not None and central_axis is not None:
+        hole_pts: list[tuple[Vec3, float, list[str]]] = []
+        for pat in hole_patterns:
+            for c3 in pat.get("centers_3d", [])[:4]:
+                hole_pts.append((tuple(c3), 120.0 + float(pat.get("count", 1)) * 25.0, list(pat.get("face_ids", []))[:4]))
+        for cyl in cylinders:
+            if cyl.is_concave and 0.8 <= cyl.diameter < max_dim * 0.25 and _axes_parallel(cyl.axis_dir, central_axis):
+                hole_pts.append((cyl.center, 80.0 + cyl.diameter * 8.0, list(cyl.face_ids)[:2]))
+        for hpt, sc, fids in hole_pts[:32]:
+            for axis_i in range(3):
+                if abs(central_axis[axis_i]) > 0.5:
+                    continue
+                d_h = abs(hpt[axis_i] - central_datum[axis_i])
+                if d_h >= 2.0:
+                    p1 = list(central_datum)
+                    p2 = list(hpt)
+                    # Keep measurement strictly axis-aligned
+                    for j in range(3):
+                        if j != axis_i:
+                            p1[j] = hpt[j]
+                    p1[axis_i] = central_datum[axis_i]
+                    _add_span(axis_i, tuple(p1), tuple(p2), d_h, sc, "DATUM_HOLE_COORD", fids)
+
+    candidates.sort(key=lambda c: (-c["score"], c["distance"]))
+    out: list[dict[str, Any]] = []
+    for idx, c in enumerate(candidates[:max_spans], start=1):
+        c["id"] = f"datum_span_{idx:03d}"
+        out.append(c)
+    return out
+
+
+def extract_all_primitives(
+    aag: BRepAAG,
+    shape: Any = None,
+    primary_axis: Vec3 | None = None,
+) -> dict[str, Any]:
     """Run full Layer 2A primitive extraction on a BRepAAG."""
     cylinders = merge_logical_cylinders(aag)
-    chamfers, fillets = extract_chamfers_and_fillets(aag)
+    chamfers, tapers, fillets = extract_chamfers_and_fillets(aag)
     planar_pairs = extract_parallel_plane_pairs(aag)
-    hole_patterns = extract_hole_patterns(cylinders)
+    oblong_slots = extract_oblong_slots(aag, cylinders)
+    slot_cyl_ids = [cid for sl in oblong_slots for cid in sl.get("cylinder_ids", ())]
+    hole_patterns = extract_hole_patterns(cylinders, skip_cylinder_ids=slot_cyl_ids)
+    conical_end_circles = extract_conical_end_circles(aag, cylinders)
+    revolved_ods = extract_revolved_envelope_od(shape, aag, cylinders, primary_axis=primary_axis)
+    planar_angles = extract_planar_dihedral_angles(aag)
+    datum_spans = extract_datum_feature_spans(aag, cylinders, hole_patterns)
     return {
         "overall": {
             "bbox_min": aag.bbox_min,
@@ -461,7 +1050,13 @@ def extract_all_primitives(aag: BRepAAG) -> dict[str, Any]:
         },
         "cylinders": cylinders,
         "chamfers": chamfers,
+        "tapers": tapers,
         "fillets": fillets,
         "planar_pairs": planar_pairs,
+        "oblong_slots": oblong_slots,
         "hole_patterns": hole_patterns,
+        "conical_end_circles": conical_end_circles,
+        "revolved_ods": revolved_ods,
+        "planar_angles": planar_angles,
+        "datum_spans": datum_spans,
     }

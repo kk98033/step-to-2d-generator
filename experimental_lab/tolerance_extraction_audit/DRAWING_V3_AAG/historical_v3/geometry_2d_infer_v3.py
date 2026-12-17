@@ -41,6 +41,7 @@ class Geom2D:
     center: Optional[Point2D] = None
     radius: float = 0.0
     length: float = 0.0
+    span_deg: float = 0.0
 
 
 @dataclass
@@ -194,6 +195,7 @@ class Geometry2DInferV3:
                             center=(cx, cy),
                             radius=r,
                             length=r * max(0.05, span),
+                            span_deg=math.degrees(span),
                         )
                     )
                 except Exception:
@@ -461,7 +463,11 @@ class Geometry2DInferV3:
     # 3. Inspect Anchor Geometry & Infer V3 Feature Role
     # ------------------------------------------------------------------
 
-    def infer_dimension(self, dim: ParsedDimensionV3) -> Dict[str, Any]:
+    def infer_dimension(
+        self,
+        dim: ParsedDimensionV3,
+        all_dims: Optional[List[ParsedDimensionV3]] = None,
+    ) -> Dict[str, Any]:
         """Classify a single ParsedDimensionV3 using 2D geometry + drawing context."""
         view = self._find_view_for_dim(dim)
         fam = self.ctx.part_family
@@ -532,16 +538,10 @@ class Geometry2DInferV3:
                 conf = 0.82
                 evidence.append(f"R{nom:g} 輪廓大圓弧半徑")
 
-        # ---- Category 4: ANGULAR ----
+        # ---- Category 4: ANGULAR (4-way 2D ray-topology semantic classifier!) ----
         elif cat == "ANGULAR":
-            if any(k in dim.clean_text.lower() for k in ("倒角", "chamfer")) or (abs(nom - 45.0) < 0.1 and dim.is_critical_cpk):
-                role = "pilot_chamfer"
-                conf = 0.84
-                evidence.append("45° 倒角角度")
-            else:
-                role = "angular_feature"
-                conf = 0.82
-                evidence.append(f"角度幾何特徵 {nom:g}°")
+            role, subtype, conf, ev = self._classify_angular_topology(dim, view, obs, all_dims or [])
+            evidence.extend(ev)
 
         # ---- Category 5: DIAMETER (native DIAMETER or LINEAR with %%C / Ø) ----
         elif cat == "DIAMETER":
@@ -843,6 +843,11 @@ class Geometry2DInferV3:
         if any(k in txt for k in ("孔深", "深度", "deep", "depth")):
             return ("hole_depth", "text_depth", 0.91, ["標註文字明示深度"])
 
+        # 1.5 Universal 2D Oblong / Stadium Slot Topology Detection (2 semicircular ~180° ARCs + tangent parallel LINEs!)
+        slot_hit = self._detect_oblong_slot_role(dim, obs)
+        if slot_hit is not None:
+            return slot_hit
+
         # 2. Hole Pitch / Center-to-Center Distance! (Guard nom >= 1.5mm so 0.1mm arc gaps never trigger hole_pitch)
         if obs["touches_circle_centers"] and nom >= 1.5:
             ev.append("延伸線兩端落在圓心位置 -> 孔距/中心距")
@@ -918,3 +923,215 @@ class Geometry2DInferV3:
         # 9. Partial / weak 2D geometry
         ev.append(f"線性尺寸 ({nom:g}mm)，延伸線僅部分貼合視圖邊界")
         return ("planar_span", "partial_planar_span", 0.66 if fam != "GENERAL" else 0.58, ev)
+
+    def _detect_oblong_slot_role(
+        self,
+        dim: ParsedDimensionV3,
+        obs: Dict[str, Any],
+    ) -> Optional[Tuple[str, str, float, List[str]]]:
+        """Universal 2D oblong/stadium slot topology detector (2 semicircular ~180° ARCs + tangent parallel LINEs).
+
+        Distinguishes oblong_slot_length (d_center + 2R, e.g. 3.66mm) & oblong_slot_width (2R, e.g. 2.00mm)
+        purely from attached 2D geometry near defpoint2/defpoint3 — zero part-name assumptions!
+        """
+        if "defpoint2" not in dim.points or "defpoint3" not in dim.points:
+            return None
+        p1 = dim.points["defpoint2"]
+        p2 = dim.points["defpoint3"]
+        mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+        nom = float(dim.nominal_value or 0.0)
+        if nom < 0.4 or nom > 120.0:
+            return None
+        sr = max(3.0, min(18.0, nom * 0.85))
+        idxs = self._query_near(mx, my, sr)
+        semicircles: List[Geom2D] = []
+        lines: List[Geom2D] = []
+        for idx in idxs:
+            g = self.geoms[idx]
+            if g.is_center:
+                continue
+            if g.kind == "ARC" and g.center is not None and 145.0 <= g.span_deg <= 215.0 and 0.2 <= g.radius <= nom * 0.65:
+                if math.hypot(g.center[0] - mx, g.center[1] - my) <= sr:
+                    semicircles.append(g)
+            elif g.kind == "LINE" and g.p1 is not None and g.p2 is not None and 0.1 <= g.length <= nom * 1.1:
+                lines.append(g)
+        if len(semicircles) < 2:
+            return None
+
+        for i in range(len(semicircles)):
+            a1 = semicircles[i]
+            assert a1.center is not None
+            for j in range(i + 1, len(semicircles)):
+                a2 = semicircles[j]
+                assert a2.center is not None
+                if abs(a1.radius - a2.radius) > max(0.05, a1.radius * 0.03):
+                    continue
+                r = 0.5 * (a1.radius + a2.radius)
+                dc = math.hypot(a2.center[0] - a1.center[0], a2.center[1] - a1.center[1])
+                if dc < 0.15 or dc > r * 30.0:
+                    continue
+                # Verify at least 1 tangent straight side line of length ~= dc connecting the two semicircles
+                ux = (a2.center[0] - a1.center[0]) / dc
+                uy = (a2.center[1] - a1.center[1]) / dc
+                nx, ny = -uy, ux
+                tangent_hits = 0
+                for ln in lines:
+                    assert ln.p1 is not None and ln.p2 is not None
+                    if abs(ln.length - dc) > max(0.12, dc * 0.06):
+                        continue
+                    lmx = 0.5 * (ln.p1[0] + ln.p2[0])
+                    lmy = 0.5 * (ln.p1[1] + ln.p2[1])
+                    scx = 0.5 * (a1.center[0] + a2.center[0])
+                    scy = 0.5 * (a1.center[1] + a2.center[1])
+                    perp_d = abs((lmx - scx) * nx + (lmy - scy) * ny)
+                    along_d = abs((lmx - scx) * ux + (lmy - scy) * uy)
+                    if abs(perp_d - r) <= max(0.12, r * 0.08) and along_d <= max(0.25, dc * 0.15):
+                        tangent_hits += 1
+                if tangent_hits < 1:
+                    continue
+
+                # Check slot total length (dc + 2R) vs slot width (2R) AND verify p1/p2 touch this slot!
+                slot_len = dc + 2.0 * r
+                slot_wid = 2.0 * r
+                scx = 0.5 * (a1.center[0] + a2.center[0])
+                scy = 0.5 * (a1.center[1] + a2.center[1])
+                max_p_dist = max(math.hypot(p1[0] - scx, p1[1] - scy), math.hypot(p2[0] - scx, p2[1] - scy))
+                if max_p_dist > slot_len * 0.72 + 0.6:
+                    continue
+                if abs(nom - slot_len) <= max(0.12, slot_len * 0.025):
+                    obs["oblong_slot_geometry"] = {"length": round(slot_len, 3), "width": round(slot_wid, 3), "radius": round(r, 3)}
+                    return ("oblong_slot_length", "2d_oblong_slot_len", 0.93, [f"2D拓樸: 兩端180°半圓弧(R{r:g})+切線 -> 腰形槽總長 {slot_len:.2f}mm"])
+                if abs(nom - slot_wid) <= max(0.10, slot_wid * 0.025):
+                    obs["oblong_slot_geometry"] = {"length": round(slot_len, 3), "width": round(slot_wid, 3), "radius": round(r, 3)}
+                    return ("oblong_slot_width", "2d_oblong_slot_wid", 0.93, [f"2D拓樸: 腰形槽兩側平行切線 -> 腰形槽寬 {slot_wid:.2f}mm"])
+        return None
+
+    @staticmethod
+    def _extract_angular_rays(dim: ParsedDimensionV3) -> Tuple[Optional[Tuple[Point2D, Point2D]], Optional[Tuple[Point2D, Point2D]]]:
+        pts = dim.points
+        if "defpoint" in pts and "defpoint4" in pts and "defpoint2" in pts and "defpoint3" in pts:
+            r1 = (tuple(pts["defpoint"]), tuple(pts["defpoint4"]))
+            r2 = (tuple(pts["defpoint2"]), tuple(pts["defpoint3"]))
+            if math.hypot(r1[1][0] - r1[0][0], r1[1][1] - r1[0][1]) > 1e-4 and math.hypot(r2[1][0] - r2[0][0], r2[1][1] - r2[0][1]) > 1e-4:
+                return (r1, r2)  # type: ignore[return-value]
+        if "defpoint" in pts and "defpoint2" in pts and "defpoint3" in pts:
+            r1 = (tuple(pts["defpoint"]), tuple(pts["defpoint2"]))
+            r2 = (tuple(pts["defpoint"]), tuple(pts["defpoint3"]))
+            if math.hypot(r1[1][0] - r1[0][0], r1[1][1] - r1[0][1]) > 1e-4 and math.hypot(r2[1][0] - r2[0][0], r2[1][1] - r2[0][1]) > 1e-4:
+                return (r1, r2)  # type: ignore[return-value]
+        return (None, None)
+
+    @staticmethod
+    def _ray_intersect(
+        r1: Tuple[Point2D, Point2D],
+        r2: Tuple[Point2D, Point2D],
+    ) -> Optional[Point2D]:
+        (x1, y1), (x2, y2) = r1
+        (x3, y3), (x4, y4) = r2
+        den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+        if abs(den) < 1e-8:
+            return None
+        px = ((x1 * y2 - y1 * x2) * (x3 - x4) - (x1 - x2) * (x3 * y4 - y3 * x4)) / den
+        py = ((x1 * y2 - y1 * x2) * (y3 - y4) - (y1 - y2) * (x3 * y4 - y3 * x4)) / den
+        return (px, py)
+
+    @staticmethod
+    def _ray_dir(r: Tuple[Point2D, Point2D]) -> Tuple[float, float]:
+        dx, dy = r[1][0] - r[0][0], r[1][1] - r[0][1]
+        ln = math.hypot(dx, dy)
+        return (dx / ln, dy / ln) if ln > 1e-8 else (1.0, 0.0)
+
+    def _classify_angular_topology(
+        self,
+        dim: ParsedDimensionV3,
+        view: Optional[View2D],
+        obs: Dict[str, Any],
+        all_dims: List[ParsedDimensionV3],
+    ) -> Tuple[str, str, float, List[str]]:
+        """4-way universal 2D angular topology classifier:
+        1. circular_hole_pitch_angle (rays from circular view center through hole centers, e.g. 9-40°, 6-60°)
+        2. radial_slot_width_angle   (rays from circular view center straddling radial slot walls with N-θ°, e.g. 13-20°)
+        3. radial_slot_half_angle    (shares 1 wall ray with #2, other ray is H/V centerline, value ~= θ/2, e.g. 10°)
+        4. planar_bevel_angle        (vertex away from circular center, e.g. 4-45° housing corner bevel)
+        """
+        nom = float(dim.nominal_value or 0.0)
+        if any(k in dim.clean_text.lower() for k in ("倒角", "chamfer")):
+            return ("pilot_chamfer", "text_chamfer_ang", 0.88, [f"倒角角度標註 {nom:g}°"])
+
+        r1, r2 = self._extract_angular_rays(dim)
+        vertex = self._ray_intersect(r1, r2) if (r1 and r2) else None
+        at_circle_center = False
+        if vertex is not None and view is not None and view.dominant_circle_center is not None and view.dominant_circle_r > 1.0:
+            vc = view.dominant_circle_center
+            if math.hypot(vertex[0] - vc[0], vertex[1] - vc[1]) <= max(1.5, view.dominant_circle_r * 0.08):
+                at_circle_center = True
+
+        if at_circle_center and r1 is not None and r2 is not None and vertex is not None:
+            obs["angular_vertex_at_view_center"] = True
+            d1 = self._ray_dir(r1)
+            d2 = self._ray_dir(r2)
+            # Check if rays pass directly through small mounting-hole circle centers (circular bolt-circle pitch angle!)
+            hole_ray_hits = 0
+            if view is not None:
+                small_holes = [
+                    self.geoms[ci] for ci in view.circle_indices
+                    if self.geoms[ci].kind == "CIRCLE"
+                    and self.geoms[ci].center is not None
+                    and 0.3 <= self.geoms[ci].radius <= view.dominant_circle_r * 0.28
+                    and math.hypot(self.geoms[ci].center[0] - vertex[0], self.geoms[ci].center[1] - vertex[1]) >= view.dominant_circle_r * 0.18
+                ]
+                for ray_d in (d1, d2):
+                    for hc in small_holes:
+                        assert hc.center is not None
+                        vx, vy = hc.center[0] - vertex[0], hc.center[1] - vertex[1]
+                        perp = abs(vx * (-ray_d[1]) + vy * ray_d[0])
+                        if perp <= max(0.35, hc.radius * 0.45):
+                            hole_ray_hits += 1
+                            break
+            if hole_ray_hits >= 2 and (dim.pattern_count >= 2 or abs(360.0 % max(nom, 1.0)) < 1.0 or abs(360.0 / max(nom, 1.0) - round(360.0 / max(nom, 1.0))) < 0.03):
+                return ("circular_hole_pitch_angle", "2d_pcd_pitch_ang", 0.91, [f"2D拓樸: 兩射線自圓心穿過圓周孔心 -> 孔群等分角 {dim.pattern_count}x {nom:g}°"])
+
+            # Check if this angle is a paired symmetry HALF-angle of a radial_slot_width_angle (e.g. 10° paired with 13-20°!)
+            is_hv_r1 = abs(d1[0]) <= 0.06 or abs(d1[1]) <= 0.06
+            is_hv_r2 = abs(d2[0]) <= 0.06 or abs(d2[1]) <= 0.06
+            if is_hv_r1 or is_hv_r2:
+                non_hv_ray = r2 if is_hv_r1 else r1
+                non_hv_dir = d2 if is_hv_r1 else d1
+                for other in all_dims:
+                    if other is dim or other.dimension_category != "ANGULAR":
+                        continue
+                    if abs(other.nominal_value - nom * 2.0) > 0.8:
+                        continue
+                    or1, or2 = self._extract_angular_rays(other)
+                    if not (or1 and or2):
+                        continue
+                    for oray in (or1, or2):
+                        od = self._ray_dir(oray)
+                        collinear = abs(non_hv_dir[0] * od[0] + non_hv_dir[1] * od[1]) >= 0.992
+                        shared_pt = min(
+                            math.hypot(non_hv_ray[0][0] - oray[0][0], non_hv_ray[0][1] - oray[0][1]),
+                            math.hypot(non_hv_ray[1][0] - oray[1][0], non_hv_ray[1][1] - oray[1][1]),
+                            math.hypot(non_hv_ray[0][0] - oray[1][0], non_hv_ray[0][1] - oray[1][1]),
+                        ) <= 0.25
+                        if collinear or shared_pt:
+                            obs["paired_slot_width_deg"] = other.nominal_value
+                            obs["paired_slot_count"] = other.pattern_count
+                            return (
+                                "radial_slot_half_angle",
+                                "2d_radial_slot_half",
+                                0.94,
+                                [f"2D拓樸: 與 {other.pattern_count}-{other.nominal_value:g}° 共用槽壁射線+對齊中心軸 -> 徑向槽對稱半角 {nom:g}°"],
+                            )
+
+            if dim.pattern_count >= 2:
+                return (
+                    "radial_slot_width_angle",
+                    "2d_radial_slot_width",
+                    0.93,
+                    [f"2D拓樸: 兩射線交於圓心夾住徑向均布槽 -> 徑向槽角寬 {dim.pattern_count}-{nom:g}°"],
+                )
+            return ("angular_feature", "2d_centered_angle", 0.85, [f"2D拓樸: 圓心徑向角度特徵 {nom:g}°"])
+
+        if vertex is not None:
+            return ("planar_bevel_angle", "2d_bevel_angle", 0.88, [f"2D拓樸: 外框/斜邊頂點夾角 {dim.pattern_count}x {nom:g}°"])
+        return ("angular_feature", "generic_angle", 0.82, [f"角度幾何特徵 {nom:g}°"])

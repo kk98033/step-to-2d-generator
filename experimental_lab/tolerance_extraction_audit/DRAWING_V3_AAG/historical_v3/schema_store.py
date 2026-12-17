@@ -55,6 +55,7 @@ class HistoricalToleranceStoreV3:
                     view_count INTEGER DEFAULT 0,
                     dim_count INTEGER DEFAULT 0,
                     notes_excerpt TEXT,
+                    process_callouts_json TEXT DEFAULT '[]',
                     extracted_at TEXT
                 );
 
@@ -113,6 +114,8 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE drawings ADD COLUMN drawing_domain TEXT DEFAULT 'UNKNOWN'")
             if "drawing_domain_reason" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN drawing_domain_reason TEXT DEFAULT ''")
+            if "process_callouts_json" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN process_callouts_json TEXT DEFAULT '[]'")
             tc_cols = {r[1] for r in conn.execute("PRAGMA table_info(tolerance_cases)").fetchall()}
             if "drawing_domain" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN drawing_domain TEXT DEFAULT 'UNKNOWN'")
@@ -143,8 +146,8 @@ class HistoricalToleranceStoreV3:
                     title_raw, drawing_domain, drawing_domain_reason,
                     part_family, part_family_confidence, material_raw,
                     material_process, drawn_by, has_cpk_notes, view_count,
-                    dim_count, notes_excerpt, extracted_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    dim_count, notes_excerpt, process_callouts_json, extracted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     drawing["drawing_file"],
@@ -164,6 +167,7 @@ class HistoricalToleranceStoreV3:
                     int(drawing.get("view_count", 0)),
                     int(drawing.get("dim_count", 0)),
                     drawing.get("notes_excerpt", "")[:500],
+                    json.dumps(drawing.get("process_callouts") or [], ensure_ascii=False),
                     now,
                 ),
             )
@@ -253,6 +257,9 @@ class HistoricalToleranceStoreV3:
         nominal: Optional[float] = None,
         nominal_ratio: float = 0.65,
         part_family: Optional[str] = None,
+        part_families: Optional[List[str]] = None,
+        exclude_families: Optional[List[str]] = None,
+        prefer_drawings: Optional[List[str]] = None,
         include_medium: bool = True,
         limit: int = 80,
     ) -> List[Dict[str, Any]]:
@@ -265,29 +272,52 @@ class HistoricalToleranceStoreV3:
             ph = ",".join("?" for _ in roles)
             clauses.append(f"tc.feature_role IN ({ph})")
             params.extend(roles)
+        if exclude_families:
+            ph = ",".join("?" for _ in exclude_families)
+            clauses.append(f"tc.part_family NOT IN ({ph})")
+            params.extend(exclude_families)
         if nominal is not None and nominal > 0:
             lo = max(0.05, nominal * (1.0 - nominal_ratio))
             hi = nominal * (1.0 + nominal_ratio) + 1.5
             clauses.append("tc.nominal_value BETWEEN ? AND ?")
             params.extend([lo, hi])
+
+        order_terms: List[str] = []
+        order_params: List[Any] = []
+        if prefer_drawings:
+            ph = ",".join("?" for _ in prefer_drawings)
+            order_terms.append(f"CASE WHEN tc.drawing_file IN ({ph}) THEN 0 ELSE 1 END")
+            order_params.extend(prefer_drawings)
+
+        fam_list = [f.upper() for f in (part_families or []) if f]
+        if not fam_list and part_family:
+            fam_list = [part_family.upper()]
+        if fam_list:
+            ph = ",".join("?" for _ in fam_list)
+            order_terms.append(f"CASE WHEN tc.part_family IN ({ph}) THEN 0 ELSE 1 END")
+            order_params.extend(fam_list)
+
+        order_terms.extend(
+            [
+                """CASE tc.evidence_tier
+                    WHEN 'VERIFIED_3D_AAG' THEN 0
+                    WHEN 'AUTO_2D_HIGH' THEN 1
+                    WHEN 'AUTO_2D_MEDIUM' THEN 2
+                    ELSE 3
+                END""",
+                "tc.is_critical_cpk DESC",
+                "tc.confidence DESC",
+            ]
+        )
         sql = f"""
             SELECT tc.*, d.dxf_path, d.step_path, d.svg_path, d.title_raw, d.material_raw, d.drawn_by
             FROM tolerance_cases tc
             LEFT JOIN drawings d ON d.drawing_file = tc.drawing_file
             WHERE {' AND '.join(clauses)}
-            ORDER BY
-                CASE WHEN tc.part_family = ? THEN 0 ELSE 1 END,
-                CASE tc.evidence_tier
-                    WHEN 'VERIFIED_3D_AAG' THEN 0
-                    WHEN 'AUTO_2D_HIGH' THEN 1
-                    WHEN 'AUTO_2D_MEDIUM' THEN 2
-                    ELSE 3
-                END,
-                tc.is_critical_cpk DESC,
-                tc.confidence DESC
+            ORDER BY {', '.join(order_terms)}
             LIMIT ?
         """
-        params.append(part_family or "")
+        params.extend(order_params)
         params.append(int(limit))
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
@@ -299,6 +329,79 @@ class HistoricalToleranceStoreV3:
             item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
             out.append(item)
         return out
+
+    def get_drawing_cases(
+        self,
+        drawing_ref: str,
+        *,
+        only_eligible: bool = True,
+        include_general_tol: bool = False,
+        include_reference: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Fetch drawing metadata and extracted cases for a single historical company drawing.
+
+        When include_general_tol=True, returns BOTH explicit-tolerance and general-tolerance
+        (tol_mode='NONE') verified/high/medium annotations for complete 1-click apply.
+        When include_reference=True, also includes parenthesized reference dimensions (is_reference=1).
+        """
+        ref = str(drawing_ref or "").strip()
+        if not ref:
+            return None, []
+        stem = Path(ref).stem
+        candidates = [ref, f"{stem}.dxf", f"{stem}.DXF"]
+        with self._connect() as conn:
+            d_row = None
+            for cand in candidates:
+                d_row = conn.execute(
+                    "SELECT * FROM drawings WHERE drawing_file = ? COLLATE NOCASE LIMIT 1",
+                    (cand,),
+                ).fetchone()
+                if d_row is not None:
+                    break
+            if d_row is None:
+                d_row = conn.execute(
+                    "SELECT * FROM drawings WHERE drawing_file LIKE ? COLLATE NOCASE LIMIT 1",
+                    (f"{stem}%",),
+                ).fetchone()
+            if d_row is None:
+                return None, []
+            d_meta = dict(d_row)
+            d_meta["process_callouts"] = json.loads(d_meta.get("process_callouts_json") or "[]")
+            df = str(d_meta["drawing_file"])
+            where = "drawing_file = ? AND drawing_domain = 'CORE_MECHANICAL'"
+            if not include_reference:
+                where += " AND is_reference = 0"
+            if include_general_tol:
+                where += " AND evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH', 'AUTO_2D_MEDIUM')"
+            elif only_eligible:
+                where += " AND retrieval_eligible = 1"
+            c_rows = conn.execute(
+                f"""
+                SELECT * FROM tolerance_cases
+                WHERE {where}
+                ORDER BY
+                    is_reference ASC,
+                    is_explicit_tol DESC,
+                    CASE evidence_tier
+                        WHEN 'VERIFIED_3D_AAG' THEN 0
+                        WHEN 'AUTO_2D_HIGH' THEN 1
+                        WHEN 'AUTO_2D_MEDIUM' THEN 2
+                        ELSE 3
+                    END,
+                    is_critical_cpk DESC,
+                    confidence DESC,
+                    nominal_value DESC
+                """,
+                (df,),
+            ).fetchall()
+        cases: List[Dict[str, Any]] = []
+        for r in c_rows:
+            item = dict(r)
+            item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
+            item["aag_match"] = json.loads(item.pop("aag_match_json") or "{}")
+            item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
+            cases.append(item)
+        return d_meta, cases
 
     def get_stats(self) -> Dict[str, Any]:
         with self._connect() as conn:
@@ -454,10 +557,11 @@ class HistoricalToleranceStoreV3:
             c_rows = conn.execute(
                 """
                 SELECT drawing_file, dimension_category, feature_role, nominal_value, prefix, upper_dev, lower_dev,
-                       fit_class, tol_mode, is_critical_cpk, cpk_marker, evidence_tier, confidence
+                       fit_class, tol_mode, is_explicit_tol, is_reference, is_critical_cpk, cpk_marker, evidence_tier, confidence
                 FROM tolerance_cases
-                WHERE drawing_domain = 'CORE_MECHANICAL' AND retrieval_eligible = 1
-                ORDER BY is_critical_cpk DESC, confidence DESC
+                WHERE drawing_domain = 'CORE_MECHANICAL'
+                  AND evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH', 'AUTO_2D_MEDIUM')
+                ORDER BY is_reference ASC, is_explicit_tol DESC, is_critical_cpk DESC, confidence DESC
                 """
             ).fetchall()
 
@@ -466,78 +570,126 @@ class HistoricalToleranceStoreV3:
             cases_by_dwg.setdefault(str(cr["drawing_file"]), []).append(dict(cr))
 
         scored: List[Dict[str, Any]] = []
+        fam_3d = str(anchors.get("part_family_3d") or "").upper()
+        is_rot_3d = bool(anchors.get("is_rotationally_symmetric"))
+        model_overall_env = max(target_len, target_od, max(model_diams) if model_diams else 0.0)
+
         for dr in d_rows:
             df = str(dr["drawing_file"])
             dcases = cases_by_dwg.get(df) or []
             if not dcases:
                 continue
             fam = str(dr["part_family"] or "GENERAL").upper()
+            title_raw_s = str(dr["title_raw"] or "")
             fam_exact = fam in fam_set if fam_set else True
             if fam_set and not fam_exact:
                 continue
+            # Strictly separate cylindrical motor cups (馬達外殼/鐵殼) from non-rotational flat/box housings (底座/上蓋)
+            is_motor_cup_dwg = ("馬達外殼" in title_raw_s or "鐵殼" in title_raw_s) and ("底座" not in title_raw_s and "外框" not in title_raw_s)
+            if fam_3d == "PLATE_HOUSING_BRACKET" and not is_rot_3d and is_motor_cup_dwg:
+                continue
 
-            # 1. Family base score (0.35)
-            score = 0.35 if fam_exact else 0.18
+            # 1. Family base score (0.18 — prevents unrelated parts in the same family from inflating to 80%+)
+            score = 0.18 if fam_exact else 0.08
 
-            # 2. Multi-diameter fingerprint matching (0.38):
-            #    Check what fraction of this historical drawing's Ø dims exist on the 3D model!
+            # Deduplicated Ø and Linear fingerprints across ALL non-reference dims (including general-tol dims!)
             dwg_diams = sorted({
                 round(float(c["nominal_value"]), 2)
                 for c in dcases
                 if c.get("dimension_category") == "DIAMETER" and float(c["nominal_value"]) >= 1.0
             })
-            matched_diams: List[float] = []
-            diam_sim_val = 0.0
-            if dwg_diams and model_diams:
-                per_d_scores: List[float] = []
-                for dd in dwg_diams:
-                    best_err = min(abs(dd - md) for md in model_diams)
-                    tol_d = max(0.45, dd * 0.025)
-                    if best_err <= tol_d:
-                        matched_diams.append(dd)
-                        per_d_scores.append(1.0)
-                    else:
-                        rel = best_err / max(1.0, dd)
-                        per_d_scores.append(max(0.0, 1.0 - rel / 0.30))
-                diam_sim_val = sum(per_d_scores) / len(per_d_scores)
-                # Damp single-diameter coincidence slightly so an 8/9 match clearly outranks a 1/1 match
-                d_cov = min(1.0, (len(matched_diams) + 1.0) / 3.0) if matched_diams else 0.55
-                score += 0.38 * diam_sim_val * (0.65 + 0.35 * d_cov)
-            elif target_od > 0.1 or target_id > 0.1:
-                score += 0.12
-
-            # 3. Envelope & linear dimension overlap (0.20)
             dwg_linears = sorted({
                 round(float(c["nominal_value"]), 2)
                 for c in dcases
-                if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.5
+                if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.4
             })
-            lin_scores: List[float] = []
-            if dwg_linears and model_linears:
-                for dl in dwg_linears[:8]:
-                    best_err = min(abs(dl - ml) for ml in model_linears)
-                    rel = best_err / max(1.0, dl)
-                    lin_scores.append(1.0 if best_err <= max(0.4, dl * 0.03) else max(0.0, 1.0 - rel / 0.35))
-                # Focus on top-matching linear spans (since assembly drawings also have sub-assembly spans)
-                lin_scores.sort(reverse=True)
-                top_k = lin_scores[: max(1, min(4, len(lin_scores)))]
-                score += 0.20 * (sum(top_k) / len(top_k))
+
+            # 2. Primary Envelope Match (0.24): overall length/width & max OD envelope
+            env_parts: List[float] = []
+            overall_cands = [
+                float(c["nominal_value"])
+                for c in dcases
+                if c.get("feature_role") in ("overall_length", "overall_width", "overall_height")
+                and float(c["nominal_value"]) >= 1.0
+            ]
+            dwg_max_lin = max(overall_cands) if overall_cands else (max(dwg_linears) if dwg_linears else 0.0)
+            if dwg_max_lin > 0.5 and target_len > 0.5:
+                best_env_rel = abs(dwg_max_lin - target_len) / max(1.0, target_len)
+                if fam == "BLADE_IMPELLER" and target_h > 0.5:
+                    best_env_rel = min(best_env_rel, abs(dwg_max_lin - target_h) / max(1.0, target_h))
+                env_parts.append(1.0 if best_env_rel <= 0.015 else max(0.0, 1.0 - best_env_rel / 0.28))
+            dwg_max_d = max(dwg_diams) if dwg_diams else 0.0
+            model_max_d = max(model_diams) if model_diams else max(target_od, target_len)
+            if dwg_max_d > 0.5 and model_max_d > 0.5:
+                rel_d = abs(dwg_max_d - model_max_d) / max(1.0, model_max_d)
+                env_parts.append(1.0 if rel_d <= 0.025 else max(0.0, 1.0 - rel_d / 0.28))
+            if env_parts:
+                score += 0.24 * (sum(env_parts) / len(env_parts))
             else:
+                score += 0.06
+
+            # 3. Strict Size-Weighted Multi-Diameter Fingerprint (0.30)
+            matched_diams: List[float] = []
+            if dwg_diams and model_diams:
+                per_d_scores: List[float] = []
+                per_d_weights: List[float] = []
+                max_dd = max(dwg_diams) or 1.0
+                for dd in dwg_diams:
+                    best_err = min(abs(dd - md) for md in model_diams)
+                    tol_d = max(0.35, dd * 0.025)
+                    w_d = 0.45 + 0.55 * (dd / max_dd)
+                    per_d_weights.append(w_d)
+                    if best_err <= tol_d:
+                        matched_diams.append(dd)
+                        per_d_scores.append(1.0 * w_d)
+                    else:
+                        rel = best_err / max(1.0, dd)
+                        per_d_scores.append(max(0.0, 1.0 - rel / 0.14) * w_d)
+                diam_sim_val = sum(per_d_scores) / max(1e-6, sum(per_d_weights))
+                d_cov = min(1.0, (len(matched_diams) + 0.6) / 2.6) if matched_diams else 0.35
+                score += 0.30 * diam_sim_val * (0.60 + 0.40 * d_cov)
+                if len(matched_diams) >= 5 and (len(matched_diams) / len(dwg_diams)) >= 0.70:
+                    score += 0.18 * (len(matched_diams) / len(dwg_diams))
+            elif not dwg_diams:
                 score += 0.08
 
-            # 4. Richness / Verification bonus (up to 0.06)
+            # 4. Size-Weighted Full-Drawing Linear Coverage (0.28)
+            if dwg_linears and model_linears:
+                lin_hits = 0
+                lin_sims: List[float] = []
+                lin_weights: List[float] = []
+                max_dl = max(dwg_linears) or 1.0
+                for dl in dwg_linears:
+                    best_err = min(abs(dl - ml) for ml in model_linears)
+                    rel = best_err / max(1.0, dl)
+                    w_l = 0.45 + 0.55 * (dl / max_dl)
+                    lin_weights.append(w_l)
+                    if best_err <= max(0.35, dl * 0.03):
+                        lin_hits += 1
+                        lin_sims.append(1.0 * w_l)
+                    else:
+                        lin_sims.append(max(0.0, 1.0 - rel / 0.18) * w_l)
+                lin_hit_rate = lin_hits / len(dwg_linears)
+                lin_mean = sum(lin_sims) / max(1e-6, sum(lin_weights))
+                score += 0.28 * (0.45 * lin_hit_rate + 0.55 * lin_mean)
+            elif not dwg_linears:
+                score += 0.08
+
+            # 5. Universal Envelope Scale Gate: a Ø20mm small cup can NEVER score high against a 107mm cover!
+            dwg_overall_env = max(dwg_max_lin, dwg_max_d)
+            if dwg_overall_env >= 2.0 and model_overall_env >= 2.0:
+                env_ratio = max(dwg_overall_env, model_overall_env) / min(dwg_overall_env, model_overall_env)
+                if env_ratio > 1.65:
+                    scale_gate = max(0.22, (1.65 / env_ratio) ** 1.35)
+                    score *= scale_gate
+
+            # Keep CPK / 3D verification counts strictly for tie-breaking & UI display (never distort geometric similarity!)
             cpk_cnt = sum(1 for c in dcases if c.get("is_critical_cpk"))
             v3d_cnt = sum(1 for c in dcases if c.get("evidence_tier") == "VERIFIED_3D_AAG")
-            if v3d_cnt > 0:
-                score += 0.03
-            if cpk_cnt > 0:
-                score += 0.02
-            if dr["material_process"] and dr["material_process"] != "UNKNOWN":
-                score += 0.01
 
             stem = Path(df).stem
             key_dims: List[Dict[str, Any]] = []
-            for c in dcases[:10]:
+            for c in dcases[:16]:
                 u, l = c.get("upper_dev"), c.get("lower_dev")
                 if c.get("fit_class"):
                     tstr = str(c["fit_class"])
@@ -547,7 +699,7 @@ class HistoricalToleranceStoreV3:
                     else:
                         tstr = f"({float(u):+.3f}/{float(l):+.3f})"
                 else:
-                    tstr = ""
+                    tstr = "一般公差"
                 pref = str(c.get("prefix") or "")
                 key_dims.append(
                     {
@@ -566,7 +718,7 @@ class HistoricalToleranceStoreV3:
                     "snapshot_id": f"comp_{stem}",
                     "source_type": "COMPANY_HISTORICAL",
                     "source_label": "力致發行原圖",
-                    "can_apply_clone": False,
+                    "can_apply_clone": True,
                     "part_name": stem,
                     "drawing_file": df,
                     "title_raw": str(dr["title_raw"] or ""),
