@@ -270,6 +270,45 @@ def classify_part_family_aag(
             "reason": f"Freeform BSpline blades ({bspline_ratio:.0%}) around coaxial hub",
         }
 
+    # Universal circular-arc radial blade impeller detection (blower rotors modeled with CYLINDER/TORUS blades instead of BSPLINE!)
+    # Strictly requires a true circular disk (d_mid/d_max >= 0.97) with hundreds of 1:1 paired concave/convex blade walls
+    # (never triggers on square housings or stamped dishes with embossed text fillets!).
+    cyl_bd = s.get("cylinder_breakdown") or {}
+    concave_cyls = int(cyl_bd.get("concave_holes", 0))
+    convex_cyls = int(cyl_bd.get("convex_shafts", 0))
+    cyl_ratio = cyl_count / total_faces
+    cc_balance = concave_cyls / max(1, convex_cyls)
+    sz_raw = [float(x) for x in (s.get("size") or (0.0, 0.0, 0.0))]
+    if len(sz_raw) == 3:
+        sz_sorted = sorted(sz_raw)
+        d_min, d_mid, d_max = sz_sorted[0], sz_sorted[1], sz_sorted[2]
+        is_disk_env = (
+            d_max >= 15.0
+            and abs(d_mid - d_max) / max(d_max, 1e-6) <= 0.03
+            and (d_min / max(d_max, 1e-6)) <= 0.45
+        )
+        if (
+            is_disk_env
+            and cyl_count >= 300
+            and cyl_ratio >= 0.42
+            and plane_ratio <= 0.36
+            and concave_cyls >= 120
+            and convex_cyls >= 120
+            and 0.75 <= cc_balance <= 1.35
+            and (len(annulars) >= 1 or cyl_count >= 400)
+        ):
+            if annulars:
+                primary_axis = annulars[0]["axis_dir"]
+            else:
+                thin_i = min(range(3), key=lambda k: sz_raw[k])
+                primary_axis = (1.0, 0.0, 0.0) if thin_i == 0 else ((0.0, 1.0, 0.0) if thin_i == 1 else (0.0, 0.0, 1.0))
+            return {
+                "part_family": "IMPELLER_BLADE",
+                "is_rotationally_symmetric": False,
+                "primary_axis": primary_axis,
+                "reason": f"Circular-arc radial blade impeller ({cyl_count} cyls: {concave_cyls} concave/{convex_cyls} convex) on Ø{d_max:.1f} disk",
+            }
+
     if annulars and plane_ratio < 0.5 and len(hole_patterns) == 0:
         primary_ann = max(annulars, key=lambda a: a["outer_diameter"])
         return {

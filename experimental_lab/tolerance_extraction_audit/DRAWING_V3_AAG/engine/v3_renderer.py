@@ -1120,152 +1120,170 @@ def _draw_linear_dimension_outside(
     # - Near right end (x1): shifts outward past x1, clearing inner nested spans (e.g. 3.10)!
     prefer_shift = 1.0
 
-    # Try progressive exterior rails + lateral offsets until ZERO text collision, ZERO self-cut, and ZERO cross-cut!
+    # Try progressive exterior rails + lateral offsets on preferred side first; if blocked by cross-cut
+    # (e.g. an outer span's extension line would slice through an inner dim text), automatically flip to the
+    # opposite side (TOP<->BOTTOM, RIGHT<->LEFT) instead of exploding 12+ rails into outer space!
+    opp_side_map = {"TOP": "BOTTOM", "BOTTOM": "TOP", "LEFT": "RIGHT", "RIGHT": "LEFT"}
+    side_candidates = [side_u] if parallel else [side_u, opp_side_map.get(side_u, "BOTTOM")]
     dim_entity = None
-    for bump in range(24):
-        rail_bump = bump // 2
-        lateral_step = 0.0 if bump < 2 else (prefer_shift if bump % 2 == 0 else -prefer_shift) * ((bump // 2) * (est_half_w * 0.72))
-        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + rail_bump) * rail_step
-        raw_nx, raw_ny = -dy / span, dx / span
-        sign = 1.0 if (raw_nx * nx + raw_ny * ny) >= 0 else -1.0
-        ov_use = dict(base_override)
-        if is_vertical_dim:
-            # ISO/Forcecon standard vertical dimension text aligned with vertical dim line
-            # and lifted above y1 (or below y0) so horizontal extension lines of outer rails NEVER cut it!
-            ov_use["dimtih"] = 0
-            ov_use["dimtoh"] = 0
-        dim = msp.add_aligned_dim(
-            p1=p1,
-            p2=p2,
-            distance=sign * dist,
-            text=cad_text,
-            dimstyle="EZDXF",
-            override=ov_use,
-            dxfattribs={"layer": "DIM"},
-        )
-        dim_line_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
-        above_shift = txt_h * (1.65 if upper_dev is not None else 1.35)
-        deep_inside_tall_view = False
-        if parallel:
-            # Place text cleanly beyond far side with full half-width clearance so zero lines touch it!
-            if side_u == "RIGHT":
-                tx = x1 + est_half_w + 3.8 * inv_s + rail_bump * 3.0 * inv_s
-                ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
-            elif side_u == "LEFT":
-                tx = x0 - est_half_w - 3.8 * inv_s - rail_bump * 3.0 * inv_s
-                ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
-            elif side_u == "TOP":
-                tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
-                ty = y1 + txt_h * 2.4 + 3.8 * inv_s + rail_bump * 3.0 * inv_s
-            else:
-                tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
-                ty = y0 - txt_h * 2.4 - 3.8 * inv_s - rail_bump * 3.0 * inv_s
-            dim.set_location((tx, ty), leader=False, relative=False)
-        elif is_vertical_dim:
-            # For wide vertical spans (e.g. 17.75mm, 23.10mm, 120mm), try centering cleanly on the rail first (bump == 0).
-            # For narrow vertical spans:
-            # - If deep inside a tall view (e.g. 3.66mm oblong slot inside a 75mm fan blade where y1 - p2[1] is large)
-            #   and on rail 0, place text RIGHT BESIDE p2/p1 so it stays visibly anchored to its own arrows!
-            # - Otherwise (stacked multi-rail sides like SECTION A-A or shaft steps where p2 is near y1), lift strictly
-            #   above max(p2[1], y1) / below min(p1[1], y0) so inner text NEVER blocks outer rails' horizontal extension lines!
-            has_stacked_tol = (upper_dev is not None and lower_dev is not None and abs(upper_dev + lower_dev) > 1e-6)
-            tx = dim_line_mid[0] + nx * (txt_h * (1.75 if has_stacked_tol else 1.15))
-            deep_inside_tall_view = (
-                is_narrow
-                and rail_index == 0
-                and (y1 - p2[1]) > max(est_half_w * 2.2, 12.0 * inv_s)
-                and (p1[1] - y0) > max(est_half_w * 2.2, 12.0 * inv_s)
-            )
-            if (not is_narrow) and bump == 0:
-                ty = dim_line_mid[1]
-            elif deep_inside_tall_view and bump == 0:
-                ty = p2[1] + est_half_w + 1.4 * inv_s
-            elif deep_inside_tall_view and bump == 1:
-                ty = p1[1] - est_half_w - 1.4 * inv_s
-            else:
-                up_dir = 1.0 if (bump % 2 == 0) else -1.0
-                tol_pad = txt_h * 1.5 if upper_dev is not None else 0.0
-                if up_dir > 0:
-                    ty = max(p2[1], y1) + est_half_w + tol_pad + 2.2 * inv_s + (bump // 4) * (2.2 * inv_s)
-                else:
-                    ty = min(p1[1], y0) - est_half_w - tol_pad - 2.2 * inv_s - (bump // 4) * (2.2 * inv_s)
-            dim.set_location((tx, ty), leader=False, relative=False)
-        elif is_narrow:
-            # Narrow horizontal span:
-            # - On thin edge-on views ((x1 - x0) <= 32 * inv_s, e.g. housing TOP VIEW), shift strictly outside [x0, x1]
-            #   so subsequent outer rails' vertical extension lines inside [x0, x1] NEVER slice through inner text!
-            # - On wide views (e.g. 56mm blower wheel or 75mm fan blade), keep narrow horizontal text RIGHT BESIDE
-            #   p2 / p1 so it never floats 35mm detached from its own arrows!
-            shift_sign = prefer_shift if (bump % 2 == 0) else -prefer_shift
-            extra_out = (est_half_w + 2.6 * inv_s) + (bump // 4) * (2.2 * inv_s)
-            is_thin_edge_view = (abs(uy) < 0.25) and ((x1 - x0) <= 32.0 * inv_s)
-            if (not is_thin_edge_view) or abs(uy) >= 0.25:
-                base_pt = p2 if shift_sign > 0 else p1
-                tx = base_pt[0] + nx * (dist + above_shift) + ux * (shift_sign * extra_out)
-                ty = base_pt[1] + ny * (dist + above_shift) + uy * (shift_sign * extra_out)
-            else:
-                edge_x = max(p2[0], x1) if shift_sign > 0 else min(p1[0], x0)
-                tx = edge_x + shift_sign * extra_out
-                ty = dim_line_mid[1] + ny * above_shift
-            dim.set_location((tx, ty), leader=False, relative=False)
-        else:
-            # Always lift text cleanly above the dimension line (prevents 1:2 scale MTEXT self-cut!)
-            tx = dim_line_mid[0] + nx * above_shift + ux * lateral_step
-            ty = dim_line_mid[1] + ny * above_shift + uy * lateral_step
-            dim.set_location((tx, ty), leader=False, relative=False)
+    best_fallback: tuple[float, str, float, float, float, float, dict[str, Any]] | None = None
 
-        dim.render()
-        virt = list(dim.dimension.virtual_entities())
-        t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
-        ext = bbox.extents(t_ents)
-        if not ext.has_data:
-            dim_entity = dim.dimension
+    for s_idx, cur_side in enumerate(side_candidates):
+        cur_nx, cur_ny = -dy / span, dx / span
+        c_vec = {"TOP": (0.0, 1.0), "BOTTOM": (0.0, -1.0), "LEFT": (-1.0, 0.0), "RIGHT": (1.0, 0.0)}.get(cur_side, (0.0, 1.0))
+        c_dot = cur_nx * c_vec[0] + cur_ny * c_vec[1]
+        if parallel:
+            cur_nx, cur_ny = nx, ny
+        elif c_dot < 0:
+            cur_nx, cur_ny = -cur_nx, -cur_ny
+        cur_max_proj = max((c[0] - p1[0]) * cur_nx + (c[1] - p1[1]) * cur_ny for c in corners)
+        cur_rail_base = rail_index if s_idx == 0 else 0
+
+        for bump in range(14):
+            rail_bump = bump // 2
+            lateral_step = 0.0 if bump < 2 else (prefer_shift if bump % 2 == 0 else -prefer_shift) * ((bump // 2) * (est_half_w * 0.72))
+            dist = max(cur_max_proj, 0.0) + base_margin + (cur_rail_base + rail_bump) * rail_step
+            raw_nx, raw_ny = -dy / span, dx / span
+            sign = 1.0 if (raw_nx * cur_nx + raw_ny * cur_ny) >= 0 else -1.0
+            ov_use = dict(base_override)
+            if is_vertical_dim:
+                ov_use["dimtih"] = 0
+                ov_use["dimtoh"] = 0
+            dim = msp.add_aligned_dim(
+                p1=p1,
+                p2=p2,
+                distance=sign * dist,
+                text=cad_text,
+                dimstyle="EZDXF",
+                override=ov_use,
+                dxfattribs={"layer": "DIM"},
+            )
+            dim_line_mid = (0.5 * (p1[0] + p2[0]) + cur_nx * dist, 0.5 * (p1[1] + p2[1]) + cur_ny * dist)
+            above_shift = txt_h * (1.65 if upper_dev is not None else 1.35)
+            deep_inside_tall_view = False
+            if parallel:
+                if cur_side == "RIGHT":
+                    tx = x1 + est_half_w + 3.8 * inv_s + rail_bump * 3.0 * inv_s
+                    ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
+                elif cur_side == "LEFT":
+                    tx = x0 - est_half_w - 3.8 * inv_s - rail_bump * 3.0 * inv_s
+                    ty = dim_line_mid[1] + above_shift + lateral_step * 0.35
+                elif cur_side == "TOP":
+                    tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
+                    ty = y1 + txt_h * 2.4 + 3.8 * inv_s + rail_bump * 3.0 * inv_s
+                else:
+                    tx = dim_line_mid[0] + above_shift + lateral_step * 0.35
+                    ty = y0 - txt_h * 2.4 - 3.8 * inv_s - rail_bump * 3.0 * inv_s
+                dim.set_location((tx, ty), leader=False, relative=False)
+            elif is_vertical_dim:
+                has_stacked_tol = (upper_dev is not None and lower_dev is not None and abs(upper_dev + lower_dev) > 1e-6)
+                tx = dim_line_mid[0] + cur_nx * (txt_h * (1.75 if has_stacked_tol else 1.15))
+                deep_inside_tall_view = (
+                    is_narrow
+                    and cur_rail_base == 0
+                    and (y1 - p2[1]) > max(est_half_w * 2.2, 12.0 * inv_s)
+                    and (p1[1] - y0) > max(est_half_w * 2.2, 12.0 * inv_s)
+                )
+                if (not is_narrow) and bump == 0:
+                    ty = dim_line_mid[1]
+                elif deep_inside_tall_view and bump == 0:
+                    ty = p2[1] + est_half_w + 1.4 * inv_s
+                elif deep_inside_tall_view and bump == 1:
+                    ty = p1[1] - est_half_w - 1.4 * inv_s
+                else:
+                    up_dir = 1.0 if (bump % 2 == 0) else -1.0
+                    tol_pad = txt_h * 1.5 if upper_dev is not None else 0.0
+                    if up_dir > 0:
+                        ty = max(p2[1], y1) + est_half_w + tol_pad + 2.2 * inv_s + (bump // 4) * (2.2 * inv_s)
+                    else:
+                        ty = min(p1[1], y0) - est_half_w - tol_pad - 2.2 * inv_s - (bump // 4) * (2.2 * inv_s)
+                dim.set_location((tx, ty), leader=False, relative=False)
+            elif is_narrow:
+                shift_sign = prefer_shift if (bump % 2 == 0) else -prefer_shift
+                extra_out = (est_half_w + 2.6 * inv_s) + (bump // 4) * (2.2 * inv_s)
+                is_thin_edge_view = (abs(uy) < 0.25) and ((x1 - x0) <= 32.0 * inv_s)
+                if (not is_thin_edge_view) or abs(uy) >= 0.25:
+                    base_pt = p2 if shift_sign > 0 else p1
+                    tx = base_pt[0] + cur_nx * (dist + above_shift) + ux * (shift_sign * extra_out)
+                    ty = base_pt[1] + cur_ny * (dist + above_shift) + uy * (shift_sign * extra_out)
+                else:
+                    edge_x = max(p2[0], x1) if shift_sign > 0 else min(p1[0], x0)
+                    tx = edge_x + shift_sign * extra_out
+                    ty = dim_line_mid[1] + cur_ny * above_shift
+                dim.set_location((tx, ty), leader=False, relative=False)
+            else:
+                tx = dim_line_mid[0] + cur_nx * above_shift + ux * lateral_step
+                ty = dim_line_mid[1] + cur_ny * above_shift + uy * lateral_step
+                dim.set_location((tx, ty), leader=False, relative=False)
+
+            dim.render()
+            virt = list(dim.dimension.virtual_entities())
+            t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
+            ext = bbox.extents(t_ents)
+            if not ext.has_data:
+                dim_entity = dim.dimension
+                break
+            tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
+            pad = 0.9 * inv_s
+            col_cnt = sum(1 for ob in occupied_text_boxes if _boxes_overlap(tbox, ob, pad=pad))
+            cx, cy = 0.5 * (tbox[0] + tbox[2]), 0.5 * (tbox[1] + tbox[3])
+            inside_part = (x0 - 0.1 * inv_s < cx < x1 + 0.1 * inv_s) and (y0 - 0.1 * inv_s < cy < y1 + 0.1 * inv_s)
+            virt_lines = [
+                ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
+                for e in virt
+                if e.dxftype() == "LINE"
+            ]
+            self_cut_cnt = sum(1 for s, en in virt_lines if _segments_intersect_box(s, en, tbox))
+            cross_cut_cnt = sum(
+                1 for s, en in virt_lines for ob in occupied_text_boxes if _segments_intersect_box(s, en, ob)
+            )
+            old_cut_cnt = sum(
+                1 for s, en in (occupied_dim_segments or ()) if _segments_intersect_box(s, en, tbox)
+            )
+            if col_cnt == 0 and not inside_part and self_cut_cnt == 0 and cross_cut_cnt == 0 and old_cut_cnt == 0:
+                occupied_text_boxes.append(tbox)
+                if is_vertical_dim and deep_inside_tall_view and bump in (0, 1):
+                    if bump == 0 and tbox[3] > p2[1] + 0.5 * inv_s:
+                        msp.add_line((dim_line_mid[0], p2[1]), (dim_line_mid[0], tbox[3]), dxfattribs={"layer": "DIM"})
+                    elif bump == 1 and tbox[1] < p1[1] - 0.5 * inv_s:
+                        msp.add_line((dim_line_mid[0], p1[1]), (dim_line_mid[0], tbox[1]), dxfattribs={"layer": "DIM"})
+                dim_entity = dim.dimension
+                break
+            # Track cleanest compact fallback (NEVER explode +12 rails!)
+            if rail_bump <= 3:
+                pen = (
+                    (1000.0 if inside_part else 0.0)
+                    + col_cnt * 120.0
+                    + self_cut_cnt * 80.0
+                    + (cross_cut_cnt + old_cut_cnt) * 40.0
+                    + s_idx * 4.0
+                    + rail_bump * 2.0
+                )
+                if best_fallback is None or pen < best_fallback[0]:
+                    best_fallback = (pen, cur_side, sign * dist, tx, ty, 0.0, ov_use)
+            msp.delete_entity(dim.dimension)
+        if dim_entity is not None:
             break
-        tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
-        pad = 0.9 * inv_s
-        collides = any(_boxes_overlap(tbox, ob, pad=pad) for ob in occupied_text_boxes)
-        cx, cy = 0.5 * (tbox[0] + tbox[2]), 0.5 * (tbox[1] + tbox[3])
-        inside_part = (x0 - 0.1 * inv_s < cx < x1 + 0.1 * inv_s) and (y0 - 0.1 * inv_s < cy < y1 + 0.1 * inv_s)
-        virt_lines = [
-            ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
-            for e in virt
-            if e.dxftype() == "LINE"
-        ]
-        # Check self-cut, cross-cut (new lines vs old texts), AND old-line-cut (old dim lines vs new text)!
-        self_cut = any(_segments_intersect_box(s, en, tbox) for s, en in virt_lines)
-        cross_cut = any(
-            _segments_intersect_box(s, en, ob)
-            for s, en in virt_lines
-            for ob in occupied_text_boxes
-        )
-        old_line_cut = any(
-            _segments_intersect_box(s, en, tbox)
-            for s, en in (occupied_dim_segments or ())
-        )
-        if not collides and not inside_part and not self_cut and not cross_cut and not old_line_cut:
-            occupied_text_boxes.append(tbox)
-            # Connect deep-inside narrow vertical dim (e.g. 3.66 oblong slot) neatly to its adjacent text
-            if is_vertical_dim and deep_inside_tall_view and bump in (0, 1):
-                if bump == 0 and tbox[3] > p2[1] + 0.5 * inv_s:
-                    msp.add_line((dim_line_mid[0], p2[1]), (dim_line_mid[0], tbox[3]), dxfattribs={"layer": "DIM"})
-                elif bump == 1 and tbox[1] < p1[1] - 0.5 * inv_s:
-                    msp.add_line((dim_line_mid[0], p1[1]), (dim_line_mid[0], tbox[1]), dxfattribs={"layer": "DIM"})
-            dim_entity = dim.dimension
-            break
-        msp.delete_entity(dim.dimension)
 
     if dim_entity is None:
-        # Final safe fallback on guaranteed clear outer rail with lifted text
-        dist = max(max_part_proj, 0.0) + base_margin + (rail_index + 12) * rail_step
-        raw_nx, raw_ny = -dy / span, dx / span
-        sign = 1.0 if (raw_nx * nx + raw_ny * ny) >= 0 else -1.0
-        dim = msp.add_aligned_dim(
-            p1=p1, p2=p2, distance=sign * dist, text=cad_text,
-            dimstyle="EZDXF", override=dict(base_override), dxfattribs={"layer": "DIM"},
-        )
-        above_shift = txt_h * (1.70 if upper_dev is not None else 1.45)
-        dim_line_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
-        dim.set_location((dim_line_mid[0] + nx * above_shift, dim_line_mid[1] + ny * above_shift), leader=False, relative=False)
+        if best_fallback is not None:
+            _, _fs, f_signed_dist, f_tx, f_ty, _, f_ov = best_fallback
+            dim = msp.add_aligned_dim(
+                p1=p1, p2=p2, distance=f_signed_dist, text=cad_text,
+                dimstyle="EZDXF", override=dict(f_ov), dxfattribs={"layer": "DIM"},
+            )
+            dim.set_location((f_tx, f_ty), leader=False, relative=False)
+        else:
+            dist = max(max_part_proj, 0.0) + base_margin + min(rail_index + 3, 6) * rail_step
+            raw_nx, raw_ny = -dy / span, dx / span
+            sign = 1.0 if (raw_nx * nx + raw_ny * ny) >= 0 else -1.0
+            dim = msp.add_aligned_dim(
+                p1=p1, p2=p2, distance=sign * dist, text=cad_text,
+                dimstyle="EZDXF", override=dict(base_override), dxfattribs={"layer": "DIM"},
+            )
+            above_shift = txt_h * (1.70 if upper_dev is not None else 1.45)
+            dim_line_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
+            dim.set_location((dim_line_mid[0] + nx * above_shift, dim_line_mid[1] + ny * above_shift), leader=False, relative=False)
         dim.render()
         t_ents = [e for e in dim.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
         ext = bbox.extents(t_ents)
@@ -1363,7 +1381,12 @@ def _draw_circular_diameter(
         t_ents = [e for e in dim.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
         ext = bbox.extents(t_ents)
         if ext.has_data:
-            tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
+            raw_x0, raw_y0, raw_x1, raw_y1 = float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y)
+            # Guard against ezdxf glyph metric underestimating wide prefixes/dual-limits (e.g. 'Ø4.00 (+0.040/+0.030)' kissing '5x Ø2.20')
+            vis_plain = re.sub(r"\\[A-Za-z0-9;]+|\{\\H[^;]*;|[{}]|%%[cC]", "", cad_text.replace("<>", f"{2.0 * radius:.2f}"))
+            est_w = max(raw_x1 - raw_x0, len(vis_plain) * 0.72 * txt_h)
+            mid_x = 0.5 * (raw_x0 + raw_x1)
+            tbox = (min(raw_x0, mid_x - 0.52 * est_w), raw_y0, max(raw_x1, mid_x + 0.52 * est_w), raw_y1)
             from .quality_audit import _segments_intersect_box
             elbow_pt = (elbow_x, elbow_y)
             land_pt = (elbow_x + land_dir * land_len, elbow_y)
@@ -1379,7 +1402,7 @@ def _draw_circular_diameter(
                 for s0, s1 in dim_segs
             )
             if (
-                not any(_boxes_overlap(tbox, ob, pad=1.0 * inv_s) for ob in occupied_text_boxes)
+                not any(_boxes_overlap(tbox, ob, pad=1.6 * inv_s) for ob in occupied_text_boxes)
                 and not leader_cuts
                 and not tbox_hit_by_existing_line
             ):
@@ -1831,20 +1854,50 @@ def render_v3_drawing(
                 if len(effective_views) > 1 or section_view_data is not None:
                     effective_views.remove(drop_cand)
     elif len(effective_views) >= 3:
-        # For thin stamping plates / covers where one thin edge view already carries thickness dims,
-        # drop any duplicate 0-dimension thin edge view (aspect < 0.25) just like Forcecon 2-view plate drawings!
+        # 1. Universal 0-dim secondary view pruning: never let an empty side view (e.g. 0-dim RIGHT VIEW on 120x120 frame)
+        #    steal horizontal sheet width and crush the whole drawing scale!
+        broadest_v = max(
+            effective_views,
+            key=lambda vn: (projected[vn]["bbox"][2] - projected[vn]["bbox"][0]) * (projected[vn]["bbox"][3] - projected[vn]["bbox"][1]),
+        )
+        for drop_cand in ("right", "back", "top", "front"):
+            if (
+                len(effective_views) > 2
+                and drop_cand != broadest_v
+                and drop_cand in effective_views
+                and dims_per_orth.get(drop_cand, 0) == 0
+            ):
+                effective_views.remove(drop_cand)
+
+        # 2. For thin stamping plates / covers / housings with >=2 thin edge views (aspect < 0.25),
+        #    if a secondary thin edge view carries <= 2 trivial dims while another thin edge view carries more,
+        #    reroute those 1-2 dims onto the primary thin/broadest view (if anchored) and drop the redundant sliver!
         thin_views: list[str] = []
         for v_nm in effective_views:
             bx0, by0, bx1, by1 = projected[v_nm]["bbox"]
             vw_p, vh_p = max(bx1 - bx0, 1e-6), max(by1 - by0, 1e-6)
             if (min(vw_p, vh_p) / max(vw_p, vh_p)) < 0.25:
                 thin_views.append(v_nm)
-        if len(thin_views) >= 2:
+        if len(thin_views) >= 2 and len(effective_views) > 2:
+            primary_thin = max(thin_views, key=lambda vn: (dims_per_orth.get(vn, 0), vn == "front"))
             for v_nm in list(thin_views):
-                if len(effective_views) > 2 and dims_per_orth.get(v_nm, 0) == 0 and any(
-                    o != v_nm and o in effective_views for o in thin_views
-                ):
+                if v_nm == primary_thin or len(effective_views) <= 2:
+                    continue
+                cnt_v = dims_per_orth.get(v_nm, 0)
+                if cnt_v == 0 or (cnt_v <= 2 and dims_per_orth.get(primary_thin, 0) >= max(2, cnt_v)):
                     effective_views.remove(v_nm)
+                    # Reroute any 1-2 displaced selections onto primary_thin or broadest_v if supported
+                    for sel in selections:
+                        intent = intents_by_id.get(sel.get("intent_id")) or sel.get("intent")
+                        if not intent or str(intent["intent_id"]) in section_routed_ids:
+                            continue
+                        cur_v = str(sel.get("view") or intent.get("preferred_view") or "front").lower()
+                        if cur_v == v_nm:
+                            ancs_i = intent.get("anchors_by_view") or {}
+                            if primary_thin in ancs_i:
+                                sel["view"] = primary_thin
+                            elif broadest_v in ancs_i:
+                                sel["view"] = broadest_v
 
     # First-pass raw view dimensions (model mm) + reserve margin for exterior dimensions
     view_order = list(effective_views) + (["section"] if section_view_data is not None else [])
@@ -1967,17 +2020,18 @@ def render_v3_drawing(
             circ_angle_idx = 0
             anchor_lookup_v = (sec_proj_view or "right") if v == "section" else v
 
-            # Place LINEAR dimensions first (short-to-long on inner-to-outer rails), then CIRCULAR/ANGULAR/CALLOUT
+            # Place FIXED-geometry ANGULAR_RAYS first so their ray segments enter occupied_dim_segs before
+            # flexible LINEAR / CIRCULAR texts pick their slots (prevents linear text landing on angular rays!).
             def _render_order_key(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[int, float]:
                 anc = (pair[1].get("anchors_by_view") or {}).get(anchor_lookup_v) or {}
                 m_str = str(anc.get("mode") or "TRUE_LINEAR")
                 nom = float(pair[1].get("nominal_value") or 0.0)
-                if m_str in ("TRUE_LINEAR", "SIDE_LINEAR_DIAMETER"):
-                    return (0, nom)
                 if m_str == "ANGULAR_RAYS":
                     # Wider angular sectors first (e.g. 13-20° before nested 10°) so inner text avoids outer rays!
-                    return (2, -nom)
-                return (1, nom)
+                    return (0, -nom)
+                if m_str in ("TRUE_LINEAR", "SIDE_LINEAR_DIAMETER"):
+                    return (1, nom)
+                return (2, nom)
 
             items.sort(key=_render_order_key)
             sec_vert_idx = 0
@@ -1988,6 +2042,10 @@ def render_v3_drawing(
                     if str(_anc.get("mode") or "") == "TRUE_LINEAR" and _anc.get("p1") and _anc.get("p2"):
                         if abs(float(_anc["p2"][1]) - float(_anc["p1"][1])) > abs(float(_anc["p2"][0]) - float(_anc["p1"][0])) * 1.25:
                             sec_vert_total += 1
+
+            drawn_diam_sigs: list[tuple[float, str]] = []  # (nom_r, tol_sig)
+            drawn_linear_sigs: list[tuple[str, float, float, float, str, str, str]] = []  # (orient, nom_r, mx, my, tol_sig, iid, side)
+            v_span_max = max(pbox[2] - pbox[0], pbox[3] - pbox[1], 1.0)
 
             for sel, intent in items:
                 anchors_map = intent.get("anchors_by_view") or {}
@@ -2014,6 +2072,37 @@ def render_v3_drawing(
                 if not anchor:
                     continue
                 mode = str(anchor.get("mode") or "TRUE_LINEAR")
+                nom_val_r = round(float(intent.get("nominal_value") or 0.0), 2)
+                _lbl_chk = str(sel.get("label") or intent.get("label") or "")
+                _tc_chk = sel.get("tolerance_config") or {}
+                _, _u_chk, _l_chk = _parse_tolerance_label(_lbl_chk, _tc_chk)
+                _tol_sig = f"{round(_u_chk, 4) if _u_chk is not None else ''}/{round(_l_chk, 4) if _l_chk is not None else ''}"
+                # Universal per-view duplicate nominal guard:
+                # - Dedupes identical nominal + identical tolerance (e.g. Ø51.40×2, Ø57.80×3, 5.00×2)
+                # - Preserves genuinely distinct-tolerance shaft journals (e.g. Ø3.00 (-0.006/-0.009) vs (-0.006/-0.015))!
+                if mode in ("CIRCULAR_DIAMETER", "SIDE_LINEAR_DIAMETER"):
+                    if any(abs(nom_val_r - dn) <= 0.05 and dt_s == _tol_sig for dn, dt_s in drawn_diam_sigs):
+                        continue
+                    drawn_diam_sigs.append((nom_val_r, _tol_sig))
+                elif mode == "TRUE_LINEAR" and anchor.get("p1") and anchor.get("p2"):
+                    _dx = abs(float(anchor["p2"][0]) - float(anchor["p1"][0]))
+                    _dy = abs(float(anchor["p2"][1]) - float(anchor["p1"][1]))
+                    _orient = "H" if _dx >= _dy * 1.35 else ("V" if _dy >= _dx * 1.35 else "O")
+                    _mx = 0.5 * (float(anchor["p1"][0]) + float(anchor["p2"][0]))
+                    _my = 0.5 * (float(anchor["p1"][1]) + float(anchor["p2"][1]))
+                    _cur_iid = str(intent.get("intent_id") or "")
+                    _cur_side = str(sel.get("side") or intent.get("default_side") or "TOP").upper()
+                    # Dedupe duplicate nominals across different intents (or same intent+same side);
+                    # preserve explicit multi-side placements of the same intent when requested!
+                    _is_dup_lin = any(
+                        so == _orient and st_s == _tol_sig and abs(sn - nom_val_r) <= max(0.05, nom_val_r * 0.008)
+                        and (siid != _cur_iid or sside == _cur_side)
+                        and (math.hypot(_mx - smx, _my - smy) <= 0.35 * v_span_max or nom_val_r >= 0.85 * v_span_max)
+                        for so, sn, smx, smy, st_s, siid, sside in drawn_linear_sigs
+                    )
+                    if _is_dup_lin:
+                        continue
+                    drawn_linear_sigs.append((_orient, nom_val_r, _mx, _my, _tol_sig, _cur_iid, _cur_side))
                 side = str(sel.get("side") or intent.get("default_side") or "TOP").upper()
                 if v == "section" and str(intent.get("measurement_role") or "").upper() == "REVOLVED_ENVELOPE_OD":
                     side = "BOTTOM" if intent.get("revolved_tag") == "bot_tip" else "TOP"
@@ -2106,27 +2195,47 @@ def render_v3_drawing(
                     txt_w = max(8.0, len(txt_str) * 1.9) * inv_s
                     land_dx = (10.0 * inv_s) if qx == "R" else (-10.0 * inv_s)
                     from .quality_audit import _segments_intersect_box
-                    chosen_ex, chosen_ey, chosen_tx = 0.0, 0.0, 0.0
-                    for cb in range(16):
-                        ex = (pbox[2] + (9.0 + (r_idx + cb % 4) * 4.0) * inv_s) if qx == "R" else (pbox[0] - (9.0 + (r_idx + cb % 4) * 4.0) * inv_s)
-                        ey = (pbox[3] + (7.5 + (r_idx + cb) * 5.2) * inv_s) if qy == "T" else (pbox[1] - (7.5 + (r_idx + cb) * 5.2) * inv_s)
-                        tx = (ex + 1.0 * inv_s) if qx == "R" else (ex + land_dx + 0.5 * inv_s)
-                        cbox = (tx, ey + 0.6 * inv_s, tx + txt_w, ey + 0.9 * inv_s + txt_h)
-                        ep = (ex, ey)
-                        lp = (ex + land_dx, ey)
-                        chosen_ex, chosen_ey, chosen_tx = ex, ey, tx
-                        box_ov = any(_boxes_overlap(cbox, ob, pad=0.9 * inv_s) for ob in occupied_boxes)
-                        ldr_cut = any(
-                            _segments_intersect_box(p_hit, ep, ob) or _segments_intersect_box(ep, lp, ob)
-                            for ob in occupied_boxes
-                        )
-                        txt_hit = any(_segments_intersect_box(s0, s1, cbox) for s0, s1 in occupied_dim_segs)
-                        if not box_ov and not ldr_cut and not txt_hit:
-                            occupied_boxes.append(cbox)
+                    # Compact bounded 4-quadrant search: NEVER shoot a radius/chamfer leader 85mm into outer space!
+                    quad_order = [
+                        (qx, qy),
+                        ("L" if qx == "R" else "R", qy),
+                        (qx, "B" if qy == "T" else "T"),
+                        ("L" if qx == "R" else "R", "B" if qy == "T" else "T"),
+                    ]
+                    chosen_ex, chosen_ey, chosen_tx, chosen_land_dx = 0.0, 0.0, 0.0, land_dx
+                    chosen_cbox: tuple[float, float, float, float] | None = None
+                    best_penalty = 1e9
+                    for q_i, (cqx, cqy) in enumerate(quad_order):
+                        c_land = (10.0 * inv_s) if cqx == "R" else (-10.0 * inv_s)
+                        for ring in range(4):
+                            ox_off = (7.5 + ring * 3.8) * inv_s
+                            oy_off = (6.5 + ring * 4.2) * inv_s
+                            ex = (pbox[2] + ox_off) if cqx == "R" else (pbox[0] - ox_off)
+                            ey = (pbox[3] + oy_off) if cqy == "T" else (pbox[1] - oy_off)
+                            tx = (ex + 1.0 * inv_s) if cqx == "R" else (ex + c_land + 0.5 * inv_s)
+                            cbox = (tx, ey + 0.6 * inv_s, tx + txt_w, ey + 0.9 * inv_s + txt_h)
+                            ep = (ex, ey)
+                            lp = (ex + c_land, ey)
+                            box_ov = sum(1 for ob in occupied_boxes if _boxes_overlap(cbox, ob, pad=0.9 * inv_s))
+                            ldr_cut = sum(
+                                1 for ob in occupied_boxes
+                                if _segments_intersect_box(p_hit, ep, ob) or _segments_intersect_box(ep, lp, ob)
+                            )
+                            txt_hit = sum(1 for s0, s1 in occupied_dim_segs if _segments_intersect_box(s0, s1, cbox))
+                            pen = box_ov * 100.0 + txt_hit * 40.0 + ldr_cut * 20.0 + q_i * 3.0 + ring * 1.5
+                            if pen < best_penalty:
+                                best_penalty = pen
+                                chosen_ex, chosen_ey, chosen_tx, chosen_land_dx = ex, ey, tx, c_land
+                                chosen_cbox = cbox
+                            if box_ov == 0 and ldr_cut == 0 and txt_hit == 0:
+                                break
+                        if best_penalty < 15.0:
                             break
+                    if chosen_cbox is not None:
+                        occupied_boxes.append(chosen_cbox)
                     msp.add_circle(p_hit, radius=0.45 * inv_s, dxfattribs={"layer": "DIM"})
                     msp.add_line(p_hit, (chosen_ex, chosen_ey), dxfattribs={"layer": "DIM"})
-                    msp.add_line((chosen_ex, chosen_ey), (chosen_ex + land_dx, chosen_ey), dxfattribs={"layer": "DIM"})
+                    msp.add_line((chosen_ex, chosen_ey), (chosen_ex + chosen_land_dx, chosen_ey), dxfattribs={"layer": "DIM"})
                     msp.add_text(
                         txt_str,
                         dxfattribs={"insert": (chosen_tx, chosen_ey + 0.9 * inv_s), "height": txt_h, "layer": "DIM"},

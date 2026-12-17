@@ -521,9 +521,13 @@ class HistoricalToleranceStoreV3:
         """
         anchors = nominal_anchors or {}
         target_len = float(anchors.get("overall_length") or 0.0)
+        target_wid = float(anchors.get("overall_width") or 0.0)
         target_od = float(anchors.get("outer_diameter") or 0.0)
         target_id = float(anchors.get("inner_diameter") or 0.0)
         target_h = float(anchors.get("overall_height") or 0.0)
+        is_thin_sheet_3d = bool(anchors.get("is_thin_sheet_3d"))
+        is_axial_frame_3d = bool(anchors.get("is_axial_frame_3d"))
+        is_open_inlet_cover_3d = bool(anchors.get("is_open_inlet_cover_3d"))
         model_diams = sorted({
             round(float(v), 2)
             for v in (anchors.get("diameters_mm") or [])
@@ -604,7 +608,7 @@ class HistoricalToleranceStoreV3:
                 if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.4
             })
 
-            # 2. Primary Envelope Match (0.24): overall length/width & max OD envelope
+            # 2. Primary Envelope Match (0.24): overall length/width/height & max OD envelope
             env_parts: List[float] = []
             overall_cands = [
                 float(c["nominal_value"])
@@ -618,6 +622,9 @@ class HistoricalToleranceStoreV3:
                 if fam == "BLADE_IMPELLER" and target_h > 0.5:
                     best_env_rel = min(best_env_rel, abs(dwg_max_lin - target_h) / max(1.0, target_h))
                 env_parts.append(1.0 if best_env_rel <= 0.015 else max(0.0, 1.0 - best_env_rel / 0.28))
+            if target_wid > 5.0 and dwg_linears:
+                wid_err = min(abs(dl - target_wid) for dl in dwg_linears) / max(1.0, target_wid)
+                env_parts.append(1.0 if wid_err <= 0.025 else max(0.0, 1.0 - wid_err / 0.28))
             dwg_max_d = max(dwg_diams) if dwg_diams else 0.0
             model_max_d = max(model_diams) if model_diams else max(target_od, target_len)
             if dwg_max_d > 0.5 and model_max_d > 0.5:
@@ -682,6 +689,46 @@ class HistoricalToleranceStoreV3:
                 if env_ratio > 1.65:
                     scale_gate = max(0.22, (1.65 / env_ratio) ** 1.35)
                     score *= scale_gate
+
+            # 6. Universal Process / Structural Subtype Compatibility Gate (pure geometry + DB process, ZERO filenames!):
+            #    Prevents thin sheet-metal stamping dishes/baseplates from matching 70-dim molded plastic housings,
+            #    and ensures thick square axial frames (e.g. 120x120x38) prioritize matching axial fan frames!
+            dwg_proc = str(dr["material_process"] or "UNKNOWN").upper()
+            if fam_3d == "PLATE_HOUSING_BRACKET":
+                if is_thin_sheet_3d:
+                    if dwg_proc == "SHEET_METAL":
+                        score += 0.14
+                    elif dwg_proc == "PLASTIC_INJECTION":
+                        score *= 0.62 if len(dcases) >= 38 else 0.74
+                elif is_axial_frame_3d:
+                    # Thick square axial frame (h >= 14mm, w/L >= 0.88): strongly reward matching large-bore + thick-height frames
+                    has_big_duct = (dwg_max_d >= 0.72 * target_len)
+                    has_thick_h = any(12.0 <= dl <= target_h * 1.35 for dl in dwg_linears)
+                    if fam == "CASING" and has_big_duct and has_thick_h:
+                        score += 0.22
+                    elif fam == "CASING" and (has_big_duct or has_thick_h):
+                        score += 0.10
+                    else:
+                        score *= 0.65
+                else:
+                    # Thick molded housing / cover assy (h > 4.8mm)
+                    if dwg_proc == "PLASTIC_INJECTION":
+                        score += 0.07
+                    elif dwg_proc == "SHEET_METAL" and target_h >= 7.0:
+                        score *= 0.80
+                if is_open_inlet_cover_3d:
+                    if fam == "COVER":
+                        score += 0.08
+                    else:
+                        score *= 0.72
+                elif not is_axial_frame_3d:
+                    if fam == "CASING":
+                        score += 0.06
+                    elif fam == "COVER":
+                        score *= 0.70
+                # Mild sparsity tie-breaker so a 10-dim sparse drawing doesn't beat an equally-matched 20+ dim drawing
+                if len(dcases) < 12:
+                    score -= 0.04
 
             # Keep CPK / 3D verification counts strictly for tie-breaking & UI display (never distort geometric similarity!)
             cpk_cnt = sum(1 for c in dcases if c.get("is_critical_cpk"))

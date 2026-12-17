@@ -267,9 +267,62 @@ class V3EngineService:
                     "linears_mm": [],
                 }
                 if len(bbox_sorted) == 3:
-                    nom_anchors["overall_height"] = bbox_sorted[0]
-                    nom_anchors["overall_length"] = bbox_sorted[2]
-                    nom_anchors["aspect_min_max"] = round(bbox_sorted[0] / max(bbox_sorted[2], 1e-6), 4)
+                    d_min, d_mid, d_max = bbox_sorted[0], bbox_sorted[1], bbox_sorted[2]
+                    nom_anchors["overall_height"] = d_min
+                    nom_anchors["overall_width"] = d_mid
+                    nom_anchors["overall_length"] = d_max
+                    nom_anchors["aspect_min_max"] = round(d_min / max(d_max, 1e-6), 4)
+                    nom_anchors["aspect_mid_max"] = round(d_mid / max(d_max, 1e-6), 4)
+                    # Pure 3D geometric structural subtype detection (ZERO filenames!)
+                    is_thin_sheet_3d = (
+                        fam == "PLATE_HOUSING_BRACKET"
+                        and d_min <= 4.8
+                        and (d_min / max(d_max, 1e-6)) <= 0.068
+                    )
+                    is_axial_frame_3d = (
+                        fam == "PLATE_HOUSING_BRACKET"
+                        and (d_mid / max(d_max, 1e-6)) >= 0.88
+                        and d_min >= 14.0
+                        and (d_min / max(d_max, 1e-6)) >= 0.16
+                    )
+                    is_open_inlet_cover_3d = False
+                    if fam == "PLATE_HOUSING_BRACKET" and not is_axial_frame_3d:
+                        try:
+                            from .primitive_extractors import merge_logical_cylinders
+                            cyls_cur = merge_logical_cylinders(aag)
+                            sz_cur = aag.size
+                            thin_ax = min(range(3), key=lambda k: sz_cur[k])
+                            u_axes = [k for k in range(3) if k != thin_ax]
+                            big_holes = [
+                                c for c in cyls_cur
+                                if c.is_concave
+                                and abs(c.axis_dir[thin_ax]) >= 0.90
+                                and 0.35 * d_max <= c.diameter <= 0.92 * d_max
+                            ]
+                            if big_holes:
+                                bh = max(big_holes, key=lambda c: c.diameter)
+                                small_conc = [
+                                    c for c in cyls_cur
+                                    if abs(c.axis_dir[thin_ax]) >= 0.85
+                                    and c.diameter <= 0.35 * bh.diameter
+                                    and math.hypot(
+                                        c.axis_origin[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                                        c.axis_origin[u_axes[1]] - bh.axis_origin[u_axes[1]],
+                                    ) <= 0.30 * bh.radius
+                                ]
+                                inner_faces = [
+                                    f for f in aag.faces.values()
+                                    if math.hypot(
+                                        f.center[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                                        f.center[u_axes[1]] - bh.axis_origin[u_axes[1]],
+                                    ) <= 0.35 * bh.radius
+                                ]
+                                is_open_inlet_cover_3d = (len(small_conc) == 0 and len(inner_faces) <= 4)
+                        except Exception:
+                            is_open_inlet_cover_3d = False
+                    nom_anchors["is_thin_sheet_3d"] = is_thin_sheet_3d
+                    nom_anchors["is_axial_frame_3d"] = is_axial_frame_3d
+                    nom_anchors["is_open_inlet_cover_3d"] = is_open_inlet_cover_3d
                 nom_anchors["part_family_3d"] = fam
                 nom_anchors["is_rotationally_symmetric"] = bool(
                     (analysis.get("classification") or {}).get("is_rotationally_symmetric")
@@ -284,15 +337,18 @@ class V3EngineService:
                         nom_anchors["diameters_mm"].append(nv)
                     elif dt == "LINEAR":
                         nom_anchors["linears_mm"].append(nv)
-                    if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr:
+                    if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr or mr == "REVOLVED_ENVELOPE_OD":
                         nom_anchors["outer_diameter"] = max(nom_anchors.get("outer_diameter", 0.0), nv)
                     elif "INNER_DIAMETER" in mr or "BORE" in mr:
                         nom_anchors["inner_diameter"] = max(nom_anchors.get("inner_diameter", 0.0), nv)
                 hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
-                if fam == "PLATE_HOUSING_BRACKET" and float(nom_anchors.get("aspect_min_max") or 1.0) <= 0.14:
-                    # Thin sheet-metal covers / stamping dishes match COVER/CASING(底座)/PLATE/BRACKET
-                    # (cylindrical motor cups 馬達外殼/鐵殼 are already strictly filtered out in schema_store!)
-                    hist_fams = ["COVER", "CASING", "PLATE", "BRACKET"]
+                if fam == "PLATE_HOUSING_BRACKET":
+                    if nom_anchors.get("is_axial_frame_3d"):
+                        hist_fams = ["CASING", "PLATE", "BRACKET"]
+                    elif nom_anchors.get("is_open_inlet_cover_3d"):
+                        hist_fams = ["COVER", "PLATE", "BRACKET"]
+                    else:
+                        hist_fams = ["CASING", "PLATE", "BRACKET"]
                 company_similar = hstore.find_similar_company_drawings(
                     part_families=hist_fams,
                     nominal_anchors=nom_anchors,
@@ -541,6 +597,7 @@ class V3EngineService:
         used_cases: set[int] = set()
         used_intents: set[int] = set()
         used_diam_nominals: set[float] = set()
+        used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []
         matched_items: list[dict[str, Any]] = []
         for _t_ord, _err, _rr, _np, ci, ii, tier_code, tier_label in candidates:
             if ci in used_cases or ii in used_intents:
@@ -548,13 +605,29 @@ class V3EngineService:
             it = verified_intents[ii]
             i_dt_u = str(it.get("dim_type") or "").upper()
             i_nom_r = round(float(it.get("nominal_value") or 0.0), 2)
-            # Never duplicate identical coaxial diameter nominals (e.g. two Ø21.60 rings) across two different source rules!
-            if i_dt_u == "DIAMETER" and i_nom_r in used_diam_nominals:
+            # Never duplicate identical coaxial diameter nominals (e.g. two Ø21.60 / Ø51.40 / Ø57.80 rings)
+            if i_dt_u == "DIAMETER" and any(abs(i_nom_r - ud) <= 0.05 for ud in used_diam_nominals):
                 continue
+            # Never duplicate identical same-axis linear spans (e.g. 5.00×2, 1.20×2, 2.00×2 or triple 79.2/79.3/79.8)
+            raw_it_chk = raw_intents_by_id.get(str(it["intent_id"]), it)
+            ax_chk = raw_it_chk.get("axis_dir") or it.get("axis_dir")
+            ax_tup = (float(ax_chk[0]), float(ax_chk[1]), float(ax_chk[2])) if (ax_chk and len(ax_chk) == 3) else None
+            if i_dt_u == "LINEAR" and ax_tup is not None:
+                is_same_ax_dup = False
+                for prev_ax, prev_nom in used_linear_axis_noms:
+                    if prev_ax is not None:
+                        dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
+                        if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= max(0.06, i_nom_r * 0.01):
+                            is_same_ax_dup = True
+                            break
+                if is_same_ax_dup:
+                    continue
             used_cases.add(ci)
             used_intents.add(ii)
             if i_dt_u == "DIAMETER":
                 used_diam_nominals.add(i_nom_r)
+            elif i_dt_u == "LINEAR":
+                used_linear_axis_noms.append((ax_tup, i_nom_r))
             c = dedup_cases[ci]
             is_ref = bool(c.get("is_reference"))
             has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
@@ -597,20 +670,99 @@ class V3EngineService:
                 "tolerance_str": tol_str,
             })
 
-        # Cross-Model Semantic Core Supplement (S2):
-        # When applying a sibling company drawing (similarity < 0.80, e.g. dish_fs0d or cover_fs1d),
-        # ensure the new 3D part's OWN essential structural features (overall W/H/D, primary plate thickness,
-        # primary bore, and hole patterns / PCDs) are NEVER dropped just because the sibling lacked that exact number!
-        if drawing_sim < 0.80:
-            # Build lookup of company drawing's role-level tolerance standard
-            role_tol_bank: dict[str, dict[str, Any]] = {}
-            for c in dedup_cases:
-                if bool(c.get("is_reference")) or not bool(c.get("is_explicit_tol")):
-                    continue
-                cr = str(c.get("feature_role") or "")
-                if cr and cr not in role_tol_bank:
-                    role_tol_bank[cr] = c
+        # Build lookup of company drawing's role-level tolerance standard (used by Mandatory Envelope + Core Supplement)
+        role_tol_bank: dict[str, dict[str, Any]] = {}
+        for c in dedup_cases:
+            if bool(c.get("is_reference")) or not bool(c.get("is_explicit_tol")):
+                continue
+            cr = str(c.get("feature_role") or "")
+            if cr and cr not in role_tol_bank:
+                role_tol_bank[cr] = c
 
+        def _append_core_supplement(ii_idx: int, it_obj: dict[str, Any], tier_lbl: str = "核心包絡保底") -> bool:
+            mr_s = str(it_obj.get("measurement_role") or "").upper()
+            i_dt_s = str(it_obj.get("dim_type") or "LINEAR").upper()
+            i_nom_s = round(float(it_obj.get("nominal_value") or 0.0), 2)
+            if i_dt_s == "DIAMETER" and any(abs(i_nom_s - ud) <= max(0.08, i_nom_s * 0.015) for ud in used_diam_nominals):
+                return False
+            raw_it_s = raw_intents_by_id.get(str(it_obj["intent_id"]), it_obj)
+            ax_s = raw_it_s.get("axis_dir") or it_obj.get("axis_dir")
+            ax_t = (float(ax_s[0]), float(ax_s[1]), float(ax_s[2])) if (ax_s and len(ax_s) == 3) else None
+            if i_dt_s == "LINEAR" and ax_t is not None:
+                for prev_ax, prev_nom in used_linear_axis_noms:
+                    if prev_ax is not None:
+                        dot_p = abs(ax_t[0] * prev_ax[0] + ax_t[1] * prev_ax[1] + ax_t[2] * prev_ax[2])
+                        if dot_p >= 0.92 and abs(i_nom_s - prev_nom) <= max(0.25, i_nom_s * 0.025):
+                            return False
+            target_roles_s = _target_hist_roles(i_dt_s, mr_s)
+            donor_case = None
+            for tr in target_roles_s:
+                if tr in role_tol_bank:
+                    donor_case = role_tol_bank[tr]
+                    break
+            if donor_case is not None:
+                tol_cfg_s = _hist_row_to_tol_config(donor_case)
+                tol_str_s = format_tolerance_value(tol_cfg_s, display_format=display_format)
+                has_tol_s = True
+            else:
+                tol_cfg_s = {"mode": "NONE"}
+                tol_str_s = "一般公差"
+                has_tol_s = False
+            it_pat_s = int(raw_it_s.get("pattern_count") or it_obj.get("pattern_count") or 1)
+            matched_items.append({
+                "intent_id": str(it_obj["intent_id"]),
+                "intent_name": str(it_obj["name"]),
+                "intent_role": mr_s,
+                "intent_nominal": float(it_obj["nominal_value"]),
+                "dim_type": i_dt_s,
+                "prefix": str(it_obj.get("default_prefix") or ""),
+                "pattern_count": it_pat_s,
+                "view": str(raw_it_s.get("preferred_view") or it_obj.get("preferred_view") or "front"),
+                "side": str(raw_it_s.get("default_side") or it_obj.get("default_side") or "TOP"),
+                "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
+                "source_role": str(donor_case.get("feature_role") or mr_s) if donor_case else mr_s,
+                "source_nominal": float(donor_case.get("nominal_value") or it_obj["nominal_value"]) if donor_case else float(it_obj["nominal_value"]),
+                "source_prefix": str(it_obj.get("default_prefix") or ""),
+                "source_pattern_count": it_pat_s,
+                "match_tier": "TIER_S_SEMANTIC_CORE",
+                "match_label": tier_lbl,
+                "has_explicit_tol": has_tol_s,
+                "is_reference": False,
+                "is_critical_cpk": False,
+                "cpk_marker": "",
+                "evidence_tier": str(donor_case.get("evidence_tier") or "SEMANTIC_CORE") if donor_case else "SEMANTIC_CORE",
+                "tolerance_config": tol_cfg_s,
+                "tolerance_str": tol_str_s,
+            })
+            used_intents.add(ii_idx)
+            if i_dt_s == "DIAMETER":
+                used_diam_nominals.add(i_nom_s)
+            elif i_dt_s == "LINEAR":
+                used_linear_axis_noms.append((ax_t, i_nom_s))
+            return True
+
+        # Universal Mandatory Envelope Guarantee (runs for EVERY blind/variant model regardless of drawing_sim!):
+        # Ensures primary W x H x D (for plates/housings) or true blade-tip OD + axial height (for impellers)
+        # are NEVER silently dropped just because the matched sibling had a slightly different outer size!
+        part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
+        if part_fam_cur == "IMPELLER_BLADE":
+            mandatory_roles = {"REVOLVED_ENVELOPE_OD", "OVERALL_DEPTH_Z", "ANNULAR_OVERALL_HEIGHT"}
+        elif part_fam_cur == "SHAFT":
+            mandatory_roles = {"SHAFT_OVERALL_LENGTH"}
+        else:
+            mandatory_roles = {"OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"}
+
+        for ii, it in enumerate(verified_intents):
+            if ii in used_intents:
+                continue
+            mr = str(it.get("measurement_role") or "").upper()
+            if mr in mandatory_roles:
+                _append_core_supplement(ii, it, tier_lbl="主包絡保底")
+
+        # Cross-Model Semantic Core Supplement (S2):
+        # When applying a sibling (sim < 0.80) OR a sparse source drawing (< 12 matched items, e.g. 10-dim cover),
+        # supplement the new 3D part's OWN primary structural features (mounting holes, main bore, plate thickness)!
+        if drawing_sim < 0.80 or len(matched_items) < 12:
             core_roles = {
                 "OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z",
                 "PLANAR_WALL_THICKNESS", "ANNULAR_OUTER_DIAMETER", "ANNULAR_INNER_DIAMETER",
@@ -619,9 +771,10 @@ class V3EngineService:
             }
             supp_added = 0
             supp_wall_added = 0
+            supp_cap = 8 if drawing_sim < 0.80 else 6
             for ii, it in enumerate(verified_intents):
-                if ii in used_intents or supp_added >= 8:
-                    break
+                if ii in used_intents or supp_added >= supp_cap:
+                    continue
                 mr = str(it.get("measurement_role") or "").upper()
                 if mr not in core_roles:
                     continue
@@ -629,50 +782,8 @@ class V3EngineService:
                     if supp_wall_added >= 1:
                         continue
                     supp_wall_added += 1
-                i_dt = str(it.get("dim_type") or "LINEAR").upper()
-                target_roles = _target_hist_roles(i_dt, mr)
-                donor_case = None
-                for tr in target_roles:
-                    if tr in role_tol_bank:
-                        donor_case = role_tol_bank[tr]
-                        break
-                if donor_case is not None:
-                    tol_cfg = _hist_row_to_tol_config(donor_case)
-                    tol_str = format_tolerance_value(tol_cfg, display_format=display_format)
-                    has_tol = True
-                else:
-                    tol_cfg = {"mode": "NONE"}
-                    tol_str = "一般公差"
-                    has_tol = False
-                raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
-                it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
-                matched_items.append({
-                    "intent_id": str(it["intent_id"]),
-                    "intent_name": str(it["name"]),
-                    "intent_role": mr,
-                    "intent_nominal": float(it["nominal_value"]),
-                    "dim_type": i_dt,
-                    "prefix": str(it.get("default_prefix") or ""),
-                    "pattern_count": it_pat,
-                    "view": str(raw_it.get("preferred_view") or it.get("preferred_view") or "front"),
-                    "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
-                    "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
-                    "source_role": str(donor_case.get("feature_role") or mr) if donor_case else mr,
-                    "source_nominal": float(donor_case.get("nominal_value") or it["nominal_value"]) if donor_case else float(it["nominal_value"]),
-                    "source_prefix": str(it.get("default_prefix") or ""),
-                    "source_pattern_count": it_pat,
-                    "match_tier": "TIER_S_SEMANTIC_CORE",
-                    "match_label": "跨型號核心特徵補齊",
-                    "has_explicit_tol": has_tol,
-                    "is_reference": False,
-                    "is_critical_cpk": False,
-                    "cpk_marker": "",
-                    "evidence_tier": str(donor_case.get("evidence_tier") or "SEMANTIC_CORE") if donor_case else "SEMANTIC_CORE",
-                    "tolerance_config": tol_cfg,
-                    "tolerance_str": tol_str,
-                })
-                used_intents.add(ii)
-                supp_added += 1
+                if _append_core_supplement(ii, it, tier_lbl="跨型號核心特徵補齊"):
+                    supp_added += 1
 
         # Sort matched items cleanly: explicit-tolerance critical items first, then general-tol, then reference dims
         matched_items.sort(
