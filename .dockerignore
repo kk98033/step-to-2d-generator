@@ -16,6 +16,10 @@
 !auto_2d_drawing/**/
 !auto_2d_drawing/**/*.py
 !auto_2d_drawing/templates/*_standard_preset.json
+!drawing_v3_aag/
+!drawing_v3_aag/**/
+!drawing_v3_aag/**/*.py
+drawing_v3_aag/tests/**
 !tools/
 !tools/*.py
 !experimental_lab/

@@ -32,6 +32,8 @@ services:
       - ./auto_2d_drawing/templates:/data/templates
       - ./auto_2d_drawing/tolerance/data:/data/tolerance
       - ${CAD_COMPANY_DATA_DIR:-./company_data}:/data/company-reference:ro
+      - ${CAD_V3_HISTORICAL_DIR:-./v3_historical}:/data/v3-historical:ro
+      - forcecon_v3_memory:/data/v3-memory
     environment:
       PYTHONUNBUFFERED: "1"
       CAD_MODELS_DIR: /data/models
@@ -40,6 +42,8 @@ services:
       CAD_TOLERANCE_CASE_DB: /data/tolerance/feature_case_base.json
       CAD_NEW_EXAMPLE_DIR: /data/company-reference
       CAD_TOLERANCE_DXF_DIR: /data/company-reference/temp_dxf_cache_ref
+      CAD_V3_HISTORICAL_DB: /data/v3-historical/v3_historical_tolerances.db
+      CAD_V3_PERSONAL_DB: /data/v3-memory/v3_personal_memory.db
       CAD_EXTERNAL_PREDICTION_API_KEY: ${CAD_EXTERNAL_PREDICTION_API_KEY:-}
       CAD_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-forcecon}:${POSTGRES_PASSWORD}@database:5432/${POSTGRES_DB:-forcecon_cad}
       CAD_ADMIN_EMAIL: ${CAD_ADMIN_EMAIL:-admin@forcecon.com.tw}
@@ -60,3 +64,4 @@ services:
 
 volumes:
   forcecon_postgres_data:
+  forcecon_v3_memory:

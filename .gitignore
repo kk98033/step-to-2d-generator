@@ -111,14 +111,28 @@ docs/**
 !docs/generated/
 !docs/generated/api_graph.json
 experimental_lab/**/*.md
-!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/V3_API_AND_DEPLOYMENT_MAP.md
 experimental_lab/**/ARCHIVE/
 experimental_lab/**/DRAWING_V2_EXPERIMENT/runs/
-experimental_lab/**/DRAWING_V3_AAG/runs/
+experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/
 experimental_lab/tolerance_extraction_audit/CURRENT_FINAL/
 experimental_lab/tolerance_extraction_audit/common/config/
 experimental_lab/tolerance_extraction_audit/common/configs/
 experimental_lab/tolerance_extraction_audit/common/templates/
+
+# Presentation, archive packages & external deliverables (never commit)
+presentation_assets/
+**/presentation_assets/
+*.pptx
+*.ppt
+*.docx
+*.doc
+*.rar
+*.7z
+*.tar
+*.tar.gz
+*.tgz
+*.gz
+v3_historical/
 
 # JSON is data unless explicitly approved as runtime/build configuration.
 *.json
@@ -131,9 +145,6 @@ experimental_lab/tolerance_extraction_audit/common/templates/
 !auto_2d_drawing/templates/impeller_standard_preset.json
 !auto_2d_drawing/templates/shaft_standard_preset.json
 !experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/ENGINE_MANIFEST.json
-!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/package.json
-!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/package-lock.json
-!experimental_lab/tolerance_extraction_audit/DRAWING_V3_AAG/workbench_ui/tsconfig.json
 !docs/generated/api_graph.json
 
 
