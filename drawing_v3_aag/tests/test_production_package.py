@@ -44,7 +44,7 @@ class TestProductionDrawingV3Package(unittest.TestCase):
         if not shaft_stp.is_file():
             self.skipTest("shaft_al STEP not present")
 
-        with tempfile.TemporaryDirectory(prefix="v3_prod_iso_") as td:
+        with tempfile.TemporaryDirectory(prefix="v3_prod_iso_", ignore_cleanup_errors=True) as td:
             tdir = Path(td)
             svc = V3EngineService(
                 tdir / "runs",
