@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import platform
 import shutil
 import threading
 import time
@@ -62,10 +63,14 @@ class _SystemResourceSampler:
         disk = shutil.disk_usage(disk_path)
         result: dict[str, Any] = {
             "sampled_at": _utc_iso(),
+            "os_platform": platform.system(),
+            "containerized": False,
+            "cpu_count": int(os.cpu_count() or 1),
             "cpu_percent": None,
             "memory_percent": None,
             "memory_total_bytes": None,
             "memory_available_bytes": None,
+            "memory_scope": "host",
             "process_working_set_bytes": None,
             "process_private_bytes": None,
             "disk_total_bytes": int(disk.total),

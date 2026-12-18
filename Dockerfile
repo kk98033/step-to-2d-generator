@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-cjk \
     libgl1 \
     libglib2.0-0 \
+    libgomp1 \
     libsm6 \
     libxext6 \
     libxrender1 \
@@ -28,6 +29,9 @@ RUN conda env create -f /tmp/environment.yml \
 
 ENV PATH="/opt/conda/envs/pyoccenv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
+    PYTHONNOUSERSITE=1 \
+    MPLBACKEND=Agg \
+    CAD_RUNTIME_ENVIRONMENT=docker \
     PORT=8000 \
     CAD_MODELS_DIR=/data/models \
     CAD_OUTPUT_DIR=/data/output \

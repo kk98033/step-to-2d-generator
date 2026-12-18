@@ -21,12 +21,29 @@ type RuntimePayload = {
 };
 
 type ResourceSample = {
-  sampled_at: string; cpu_percent?: number | null; memory_percent?: number | null;
-  memory_total_bytes?: number | null; memory_available_bytes?: number | null;
+  sampled_at: string;
+  os_platform?: string;
+  containerized?: boolean;
+  cpu_count?: number;
+  cpu_scope?: 'host' | 'cgroup';
+  cpu_percent?: number | null;
+  load_average?: number[];
+  memory_percent?: number | null;
+  memory_total_bytes?: number | null;
+  memory_available_bytes?: number | null;
+  memory_scope?: 'host' | 'cgroup';
   process_working_set_bytes?: number | null; process_private_bytes?: number | null;
   disk_total_bytes: number; disk_free_bytes: number; disk_percent?: number | null;
   gpu_status?: string;
-  gpus?: { name: string; utilization_percent: number | null; memory_used_bytes: number | null; memory_total_bytes: number | null }[];
+  gpu_hint?: string;
+  gpus?: {
+    vendor?: string;
+    name: string;
+    utilization_percent: number | null;
+    memory_used_bytes: number | null;
+    memory_total_bytes: number | null;
+    temperature_c?: number | null;
+  }[];
 };
 
 function formatDuration(seconds: number) {
@@ -154,22 +171,56 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
       </section>
 
       <section style={panel}>
-        <h3 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Activity size={17} />電腦資源即時監測</h3>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+          <h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Activity size={17} />伺服器資源即時監測</h3>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 11, color: '#cbd5e1' }}>
+            {data?.runtime.resources?.os_platform && (
+              <span style={{ padding: '2px 8px', borderRadius: 4, background: '#262626', border: '1px solid #404040' }}>
+                環境：{data.runtime.resources.os_platform}
+              </span>
+            )}
+            {data?.runtime.resources?.cpu_count != null && (
+              <span style={{ padding: '2px 8px', borderRadius: 4, background: '#262626', border: '1px solid #404040' }}>
+                可用核心：{data.runtime.resources.cpu_count} vCPU{data.runtime.resources.cpu_scope === 'cgroup' ? '（容器限額）' : ''}
+              </span>
+            )}
+            {Array.isArray(data?.runtime.resources?.load_average) && data.runtime.resources.load_average.length === 3 && (
+              <span style={{ padding: '2px 8px', borderRadius: 4, background: '#262626', border: '1px solid #404040' }}>
+                Load Avg：{data.runtime.resources.load_average.map(v => v.toFixed(2)).join(' / ')}
+              </span>
+            )}
+          </div>
+        </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
           <Metric label="CPU 使用率" value={data?.runtime.resources?.cpu_percent == null ? '取樣中…' : `${Number(data.runtime.resources.cpu_percent).toFixed(1)}%`} color="#60a5fa" />
-          {data?.runtime.resources?.gpus?.map((gpu, index) => <div key={index}>
-            <Metric label={`GPU ${index + 1} 使用率`} value={gpu.utilization_percent == null ? '無法取得' : `${gpu.utilization_percent.toFixed(1)}%`} color="#60a5fa" />
-            <div style={{ ...muted, marginTop: 5 }}>{gpu.name}</div>
-            <div style={muted}>顯示記憶體：{gpu.memory_used_bytes == null || gpu.memory_total_bytes == null ? '無法取得' : `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(gpu.memory_total_bytes)}`}</div>
+          {data?.runtime.resources?.gpus?.map((gpu, index) => <div key={index} style={panel}>
+            <div style={muted}>{gpu.vendor ? `${gpu.vendor} ` : ''}GPU {index + 1} 使用率</div>
+            <div style={{ color: '#60a5fa', fontSize: 22, fontWeight: 700, marginTop: 8 }}>
+              {gpu.utilization_percent == null ? '無法取得' : `${gpu.utilization_percent.toFixed(1)}%`}
+            </div>
+            <div style={{ ...muted, marginTop: 5 }}>{gpu.name}{gpu.temperature_c != null ? ` · ${gpu.temperature_c}°C` : ''}</div>
+            <div style={muted}>VRAM：{gpu.memory_used_bytes == null || gpu.memory_total_bytes == null ? '無法取得' : `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(gpu.memory_total_bytes)}`}</div>
           </div>)}
-          {data?.runtime.resources?.gpu_status === 'unavailable' && <Metric label="GPU" value="未提供可用的 NVIDIA 監測" />}
-          <Metric label="記憶體使用率" value={data?.runtime.resources?.memory_percent == null ? '—' : `${Number(data.runtime.resources.memory_percent).toFixed(1)}%`} color="#34d399" />
+          {data?.runtime.resources?.gpu_status === 'unavailable' && (
+            <div style={panel}>
+              <div style={muted}>GPU 狀態</div>
+              <div style={{ color: '#d4d4d4', fontSize: 15, fontWeight: 600, marginTop: 8 }}>純 CPU 模式（未掛載 GPU）</div>
+              <div style={{ ...muted, marginTop: 6, lineHeight: 1.45 }}>
+                {data.runtime.resources.gpu_hint || 'CAD 2D/3D 運算不依賴 GPU；Linux 主機若有 NVIDIA GPU 請改用 docker-compose.gpu.yml。'}
+              </div>
+            </div>
+          )}
+          <Metric label={`記憶體使用率${data?.runtime.resources?.memory_scope === 'cgroup' ? '（容器）' : ''}`} value={data?.runtime.resources?.memory_percent == null ? '—' : `${Number(data.runtime.resources.memory_percent).toFixed(1)}%`} color="#34d399" />
           <Metric label="記憶體可用 / 總量" value={data?.runtime.resources ? `${formatBytes(Number(data.runtime.resources.memory_available_bytes || 0))} / ${formatBytes(Number(data.runtime.resources.memory_total_bytes || 0))}` : '—'} />
-          <Metric label="後端程序 Working Set" value={data?.runtime.resources ? formatBytes(Number(data.runtime.resources.process_working_set_bytes || 0)) : '—'} />
+          <Metric label="後端程序記憶體 (RSS)" value={data?.runtime.resources ? formatBytes(Number(data.runtime.resources.process_working_set_bytes || 0)) : '—'} />
           <Metric label="磁碟使用率" value={data?.runtime.resources?.disk_percent == null ? '—' : `${Number(data.runtime.resources.disk_percent).toFixed(1)}%`} color={Number(data?.runtime.resources?.disk_percent || 0) >= 90 ? '#fbbf24' : '#f5f5f5'} />
         </div>
         <ResourceChart samples={resourceSamples} />
-        <div style={{ ...muted, marginTop: 9, display: 'flex', gap: 14, flexWrap: 'wrap' }}><span><Cpu size={13} style={{ verticalAlign: -2 }} /> CPU 來自作業系統計數器</span><span><MemoryStick size={13} style={{ verticalAlign: -2 }} /> 記憶體為全機數值；虛擬機顯示配置的資源</span><span><HardDrive size={13} style={{ verticalAlign: -2 }} /> 磁碟為輸出目錄所在磁碟</span></div>
+        <div style={{ ...muted, marginTop: 9, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+          <span><Cpu size={13} style={{ verticalAlign: -2 }} /> Linux 支援 `/proc` 與 Docker cgroup v2/v1 限額監測</span>
+          <span><MemoryStick size={13} style={{ verticalAlign: -2 }} /> 記憶體自動優先顯示容器 cgroup 上限，避免超用 OOM</span>
+          <span><HardDrive size={13} style={{ verticalAlign: -2 }} /> 支援 NVIDIA (`nvidia-smi`) 與 Linux DRM (AMD/Intel) GPU</span>
+        </div>
       </section>
 
       {mode === 'control' && <section style={{ ...panel, borderColor: '#92400e', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 18 }}>

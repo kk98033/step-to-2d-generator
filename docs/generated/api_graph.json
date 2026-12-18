@@ -2944,7 +2944,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 67,
+        "line": 84,
         "symbol": "load"
       }
     },
@@ -2955,7 +2955,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 80,
+        "line": 97,
         "symbol": "load"
       }
     },
@@ -2966,7 +2966,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/maintenance",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 94,
+        "line": 111,
         "symbol": "setMaintenance"
       }
     },
@@ -2977,7 +2977,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/restart",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 104,
+        "line": 121,
         "symbol": "restartBackend"
       }
     },
@@ -2988,7 +2988,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/restart",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 116,
+        "line": 133,
         "symbol": "restartBackend"
       }
     },

@@ -19,7 +19,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -537,6 +537,61 @@ def render_drawing_v3(
     }
 
 
+_ref_dxf_index_lock = threading.RLock()
+_ref_dxf_index: Optional[Dict[str, Path]] = None
+
+
+def _resolve_reference_dxf_path(dxf_path_str: str, drawing_ref: str) -> Optional[Path]:
+    """Resolve a historical reference DXF across both Windows dev paths and Linux Docker mounts."""
+    global _ref_dxf_index
+    if dxf_path_str:
+        direct = Path(dxf_path_str)
+        if direct.is_file():
+            return direct
+
+    # Extract pure basename regardless of whether DB stored Windows backslashes (`D:\...\2AC085010H.dxf`)
+    candidate_names: list[str] = []
+    if dxf_path_str:
+        win_name = PureWindowsPath(dxf_path_str).name
+        if win_name:
+            candidate_names.append(win_name.lower())
+    clean_ref = Path(str(drawing_ref or "").strip()).name
+    if clean_ref:
+        ref_l = clean_ref.lower()
+        candidate_names.append(ref_l if ref_l.endswith(".dxf") else f"{ref_l}.dxf")
+
+    search_roots: list[Path] = []
+    for env_key in ("CAD_TOLERANCE_DXF_DIR", "CAD_NEW_EXAMPLE_DIR", "CAD_REFERENCE_DIR"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw:
+            p = Path(raw)
+            if p.is_dir() and p not in search_roots:
+                search_roots.append(p)
+    default_docker_ref = Path("/data/company-reference")
+    if default_docker_ref.is_dir() and default_docker_ref not in search_roots:
+        search_roots.append(default_docker_ref)
+    if not search_roots:
+        return None
+
+    with _ref_dxf_index_lock:
+        if _ref_dxf_index is None:
+            idx: Dict[str, Path] = {}
+            for root in search_roots:
+                try:
+                    for fp in root.rglob("*.dxf"):
+                        if fp.is_file():
+                            idx.setdefault(fp.name.lower(), fp)
+                            idx.setdefault(fp.stem.lower() + ".dxf", fp)
+                except OSError:
+                    continue
+            _ref_dxf_index = idx
+        for cname in candidate_names:
+            hit = _ref_dxf_index.get(cname)
+            if hit is not None and hit.is_file():
+                return hit
+    return None
+
+
 @router.get("/reference-drawing/{drawing_ref}")
 def preview_reference_drawing_v3(
     drawing_ref: str,
@@ -566,9 +621,12 @@ def preview_reference_drawing_v3(
         raise HTTPException(status_code=404, detail=f"Reference drawing not found: {drawing_ref}")
 
     dxf_path_str = str(d_meta.get("dxf_path") or "")
-    dxf_path = Path(dxf_path_str) if dxf_path_str else None
+    dxf_path = _resolve_reference_dxf_path(dxf_path_str, drawing_ref)
     if not dxf_path or not dxf_path.is_file():
-        raise HTTPException(status_code=404, detail=f"Reference DXF file missing on disk: {drawing_ref}")
+        raise HTTPException(
+            status_code=404,
+            detail=f"Reference DXF file missing on disk: {drawing_ref} (請確認 company_data DXF 目錄已掛載)",
+        )
 
     cache_dir = bridge.output_root / "_v3_aag_runs" / "_ref_svg_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
