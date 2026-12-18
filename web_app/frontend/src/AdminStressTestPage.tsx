@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import axios from 'axios';
 import {
-  Activity, AlertTriangle, CheckCircle2, Cpu, Database,
+  Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Cpu, Database,
   Download, Gauge, History, MemoryStick, Play, RefreshCw, RotateCcw,
-  Square, Trash2, Users,
+  ShieldCheck, Sliders, Square, Trash2, Users, Zap,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
 
@@ -167,21 +167,54 @@ function CapacityCharts({ assessments }: { assessments: any[] }) {
   </div>;
 }
 
+type HostProfile = {
+  cpu_count: number;
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  memory_percent: number;
+  recommended_probe_ceiling: number;
+  default_fixture_id: string | null;
+  default_fixture_name: string | null;
+  default_engine: string;
+};
+
+function engineDisplayName(engine?: string): string {
+  if (engine === 'v3_aag') return 'V3 AAG 引擎（最新版）';
+  if (engine === 'experimental_v026') return 'V2 實驗引擎 [Archive]';
+  if (engine === 'legacy_smart') return 'V1 舊版引擎 [Archive]';
+  return engine || '—';
+}
+
+function phasePlainText(phase?: string): string {
+  switch (phase) {
+    case 'launching': return '正在啟動隔離壓測 Worker';
+    case 'preparing': return '正在載入 STEP 模型與提取特徵';
+    case 'analysis_capacity_sweep': return '步驟 1/3：自動探測「同時分析」安全上限';
+    case 'annotation_capacity_sweep': return '步驟 2/3：自動探測「同時出圖」安全上限';
+    case 'mixed_capacity_sweep': return '步驟 3/3：混合雙工作池同時壓測驗證';
+    case 'complete': return '本機安全容量檢測已完成';
+    case 'failed': return '檢測過程中斷';
+    default: return phase || '待命';
+  }
+}
+
 export default function AdminStressTestPage() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [fixtures, setFixtures] = useState<Fixture[]>([]);
+  const [hostProfile, setHostProfile] = useState<HostProfile | null>(null);
   const [history, setHistory] = useState<StressRun[]>([]);
   const [current, setCurrent] = useState<StressRun | null>(null);
   const [concurrency, setConcurrency] = useState({ analysis_max_concurrency: 1, annotation_max_concurrency: 1, hard_limit: 8 });
   const [probeMaxConcurrency, setProbeMaxConcurrency] = useState(32);
   const [fixtureId, setFixtureId] = useState('');
-  const [engine, setEngine] = useState<'legacy_smart' | 'experimental_v026'>('legacy_smart');
+  const [engine, setEngine] = useState<'v3_aag' | 'experimental_v026' | 'legacy_smart'>('v3_aag');
   const [testMode, setTestMode] = useState<'annotation_capacity' | 'auto_dual_capacity'>('auto_dual_capacity');
-  const [maxConcurrency, setMaxConcurrency] = useState(16);
+  const [maxConcurrency, setMaxConcurrency] = useState(8);
   const [rounds, setRounds] = useState(2);
-  const [timeoutSeconds, setTimeoutSeconds] = useState(900);
+  const [timeoutSeconds, setTimeoutSeconds] = useState(600);
   const [exclusive, setExclusive] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [samples, setSamples] = useState<LiveSample[]>([]);
@@ -192,12 +225,18 @@ export default function AdminStressTestPage() {
       axios.get(`${API_BASE}/api/admin/stress-tests`),
     ]);
     const available = configResponse.data.fixtures || [];
+    const profile: HostProfile | null = configResponse.data.host_profile || null;
     setFixtures(available);
+    setHostProfile(profile);
     setConcurrency(configResponse.data.concurrency);
     const probeLimit = configResponse.data.probe_max_concurrency || 32;
     setProbeMaxConcurrency(probeLimit);
-    setMaxConcurrency(previous => Math.min(previous, probeLimit));
-    setFixtureId(previous => previous || available[0]?.id || '');
+    if (profile?.recommended_probe_ceiling) {
+      setMaxConcurrency(previous => Math.min(previous || profile.recommended_probe_ceiling, probeLimit));
+    } else {
+      setMaxConcurrency(previous => Math.min(previous, probeLimit));
+    }
+    setFixtureId(previous => previous || profile?.default_fixture_id || available[0]?.id || '');
     const runs: StressRun[] = [...(runsResponse.data.runs || [])]
       .sort((left, right) => runTimestamp(right) - runTimestamp(left));
     setHistory(runs);
@@ -242,6 +281,36 @@ export default function AdminStressTestPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [current?.run_id, current?.status]);
+
+  const startAutoSafe = async () => {
+    const targetFixture = hostProfile?.default_fixture_name || selectedFixture?.name || '預設 STEP 模型';
+    const ceiling = hostProfile?.recommended_probe_ceiling || 6;
+    if (!window.confirm(
+      `即將使用最新「V3 AAG 引擎」自動檢測本機安全容量：\n\n`
+      + `• 測試模型：${targetFixture}\n`
+      + `• 自動階梯探測上限：依本機硬體自動設定為 ${ceiling} 併發\n`
+      + `• 流程：自動測出「同時分析」與「同時出圖」上限，再進行混合驗證並給出建議設定\n`
+      + `• 測試期間將開啟獨占模式（暫停其他工程師送出重型出圖，避免影響量測準確度）\n\n`
+      + `確定立即開始一鍵檢測嗎？`,
+    )) return;
+    setBusy(true);
+    setError('');
+    setSamples([]);
+    try {
+      const response = await axios.post(`${API_BASE}/api/admin/stress-tests/auto-safe`, {
+        fixture_id: fixtureId || hostProfile?.default_fixture_id || null,
+        engine: 'v3_aag',
+        exclusive: true,
+        rounds: 2,
+      });
+      setCurrent(response.data.run);
+      await load();
+    } catch (reason) {
+      setError(apiErrorMessage(reason, '一鍵安全檢測啟動失敗'));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const start = async () => {
     if (!fixtureId) return;
@@ -417,49 +486,150 @@ export default function AdminStressTestPage() {
       </div>
     </header>
 
-    <main style={{ padding: 18, display: 'grid', gridTemplateColumns: 'minmax(300px, 370px) minmax(0, 1fr)', gap: 16 }}>
+    <main style={{ padding: 18, display: 'grid', gridTemplateColumns: 'minmax(320px, 390px) minmax(0, 1fr)', gap: 16 }}>
       <aside style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <section style={panel}>
-          <h3 style={{ margin: '0 0 14px', fontSize: 15 }}>測試設定</h3>
-          <label style={labelStyle}>STEP 測試模型
-            <select value={fixtureId} onChange={event => setFixtureId(event.target.value)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-              {!fixtures.length && <option value="">找不到可用的 STEP 模型</option>}
-              {fixtures.map(fixture => <option key={fixture.id} value={fixture.id}>{fixture.name} · {fixture.source === 'system_model' ? '系統原始模型' : fixture.source === 'uploaded' ? '使用者上傳' : '拆件模型'} · {formatBytes(fixture.bytes)} · {fixture.size_class}</option>)}
-            </select>
-          </label>
-          {!fixtures.length && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: -4, marginBottom: 12 }}>模型目錄目前沒有可供壓測的 .stp／.step 檔案，請先上傳模型或重新整理。</div>}
-          {selectedFixture && <div style={{ ...muted, marginTop: -4, marginBottom: 12, wordBreak: 'break-all' }}>{selectedFixture.relative_path}</div>}
-          <label style={labelStyle}>繪圖引擎
-            <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-              <option value="legacy_smart">現行繪圖引擎</option>
-              <option value="experimental_v026">新版實驗繪圖引擎</option>
-            </select>
-          </label>
-          <label style={labelStyle}>測試模式
-            <select value={testMode} onChange={event => setTestMode(event.target.value as typeof testMode)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-              <option value="auto_dual_capacity">自動決定分析 / 標註容量</option>
-              <option value="annotation_capacity">只測標註繪圖容量</option>
-            </select>
-          </label>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-            <label style={labelStyle}>{testMode === 'auto_dual_capacity' ? '每個工作池探測上限' : '最高同時人數'}
-              <input type="number" min={1} max={probeMaxConcurrency} value={maxConcurrency} onChange={event => setMaxConcurrency(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
-            </label>
-            <label style={labelStyle}>每階層輪數
-              <input type="number" min={1} max={5} value={rounds} onChange={event => setRounds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
-            </label>
+        {/* One-Click Auto Safe Capacity Hero Card */}
+        <section style={{ ...panel, borderColor: '#2563eb', background: '#141923' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <ShieldCheck size={18} color="#60a5fa" />
+            <h3 style={{ margin: 0, fontSize: 15, color: '#f5f5f5' }}>一鍵自動檢測本機安全上限</h3>
           </div>
-          <div style={{ ...muted, marginTop: -3, marginBottom: 10 }}>{testMode === 'auto_dual_capacity' ? '使用倍增與二分搜尋分別找出分析／標註容量，再做混合負載驗證。' : '將從 1 人逐級增加到第一個失敗階層。'} 探測上限 {probeMaxConcurrency}；正式服務硬上限 {concurrency.hard_limit} 與探測範圍分開。</div>
-          <label style={labelStyle}>單輪逾時秒數
-            <input type="number" min={30} max={3600} value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
-          </label>
-          <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', color: '#d4d4d4', fontSize: 12, margin: '12px 0' }}>
-            <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} disabled={running} />
-            <span>獨占重型工作模式<br /><span style={muted}>暫停其他人新增分析與標註，登入與查看結果不受影響。</span></span>
-          </label>
-          {!running
-            ? <button onClick={start} disabled={busy || !fixtureId} style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#2563eb', borderColor: '#2563eb' }}><Play size={16} />開始容量階梯測試</button>
-            : <button onClick={stop} style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#7f1d1d', borderColor: '#991b1b' }}><Square size={15} />停止後續測試</button>}
+          <p style={{ ...muted, margin: '0 0 12px', lineHeight: 1.55, color: '#cbd5e1' }}>
+            自動使用最新 <strong style={{ color: '#93c5fd' }}>V3 AAG 引擎</strong>，從 1 人起逐步升壓探測本台主機的 CPU、記憶體與 API 反應時間，遇到安全紅線即自動煞車，直接告訴您最穩定的同時分析與出圖設定。
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
+            <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '8px 10px' }}>
+              <div style={{ fontSize: 10, color: '#a3a3a3' }}>本機硬體規格</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5', marginTop: 3 }}>
+                {hostProfile ? `${hostProfile.cpu_count} 核心 · ${formatBytes(hostProfile.memory_total_bytes)}` : '讀取中…'}
+              </div>
+            </div>
+            <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '8px 10px' }}>
+              <div style={{ fontSize: 10, color: '#a3a3a3' }}>目前正式併發上限</div>
+              <div style={{ fontSize: 12, fontWeight: 600, color: '#86efac', marginTop: 3 }}>
+                分析 {concurrency.analysis_max_concurrency} 人 · 出圖 {concurrency.annotation_max_concurrency} 人
+              </div>
+            </div>
+          </div>
+
+          {hostProfile?.default_fixture_name && (
+            <div style={{ fontSize: 11, color: '#a3a3a3', marginBottom: 12 }}>
+              自動選用代表模型：<strong style={{ color: '#e5e5e5' }}>{hostProfile.default_fixture_name}</strong>
+              {' · '}探測上限 {hostProfile.recommended_probe_ceiling} 併發
+            </div>
+          )}
+
+          {!running ? (
+            <button
+              onClick={startAutoSafe}
+              disabled={busy || (!fixtureId && !hostProfile?.default_fixture_id)}
+              style={{
+                ...buttonStyle,
+                width: '100%',
+                justifyContent: 'center',
+                padding: '11px 14px',
+                fontSize: 13,
+                fontWeight: 700,
+                background: '#2563eb',
+                borderColor: '#2563eb',
+              }}
+            >
+              <Zap size={16} />
+              <span>一鍵自動檢測本機安全容量（V3 AAG）</span>
+            </button>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ background: '#171717', border: '1px solid #2563eb', borderRadius: 4, padding: '8px 10px', fontSize: 12, color: '#bfdbfe' }}>
+                <div style={{ fontWeight: 600 }}>{phasePlainText(current?.phase)}</div>
+                <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 3 }}>
+                  目前測試 {current?.level || 0} 併發（第 {current?.round || 0} 輪）· Active Worker {current?.active_workers || 0}
+                </div>
+              </div>
+              <button
+                onClick={stop}
+                style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#7f1d1d', borderColor: '#991b1b' }}
+              >
+                <Square size={15} />
+                <span>安全停止後續測試</span>
+              </button>
+            </div>
+          )}
+        </section>
+
+        {/* Collapsible Advanced Manual Controls */}
+        <section style={panel}>
+          <button
+            type="button"
+            onClick={() => setShowAdvanced(prev => !prev)}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
+              color: '#f5f5f5',
+              cursor: 'pointer',
+              fontSize: 14,
+              fontWeight: 600,
+            }}
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <Sliders size={15} color="#a3a3a3" />
+              <span>進階手動測試設定</span>
+            </span>
+            {showAdvanced ? <ChevronDown size={16} color="#a3a3a3" /> : <ChevronRight size={16} color="#a3a3a3" />}
+          </button>
+
+          {showAdvanced && (
+            <div style={{ marginTop: 14 }}>
+              <label style={labelStyle}>STEP 測試模型
+                <select value={fixtureId} onChange={event => setFixtureId(event.target.value)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
+                  {!fixtures.length && <option value="">找不到可用的 STEP 模型</option>}
+                  {fixtures.map(fixture => <option key={fixture.id} value={fixture.id}>{fixture.name} · {fixture.source === 'system_model' ? '系統原始模型' : fixture.source === 'uploaded' ? '使用者上傳' : '拆件模型'} · {formatBytes(fixture.bytes)} · {fixture.size_class}</option>)}
+                </select>
+              </label>
+              {!fixtures.length && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: -4, marginBottom: 12 }}>模型目錄目前沒有可供壓測的 .stp／.step 檔案，請先上傳模型或重新整理。</div>}
+              {selectedFixture && <div style={{ ...muted, marginTop: -4, marginBottom: 12, wordBreak: 'break-all' }}>{selectedFixture.relative_path}</div>}
+              <label style={labelStyle}>繪圖引擎
+                <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
+                  <option value="v3_aag">V3 AAG 引擎（最新版 · 建議）</option>
+                  <option value="experimental_v026">V2 實驗繪圖引擎 [Archive]</option>
+                  <option value="legacy_smart">V1 舊版繪圖引擎 [Archive]</option>
+                </select>
+              </label>
+              <label style={labelStyle}>測試模式
+                <select value={testMode} onChange={event => setTestMode(event.target.value as typeof testMode)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
+                  <option value="auto_dual_capacity">自動決定分析 / 出圖容量（含混合驗證）</option>
+                  <option value="annotation_capacity">只測出圖繪製容量</option>
+                </select>
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <label style={labelStyle}>{testMode === 'auto_dual_capacity' ? '每池探測上限' : '最高同時人數'}
+                  <input type="number" min={1} max={probeMaxConcurrency} value={maxConcurrency} onChange={event => setMaxConcurrency(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
+                </label>
+                <label style={labelStyle}>每階層輪數
+                  <input type="number" min={1} max={5} value={rounds} onChange={event => setRounds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
+                </label>
+              </div>
+              <div style={{ ...muted, marginTop: -3, marginBottom: 10 }}>探測上限 {probeMaxConcurrency}；正式服務硬上限 {concurrency.hard_limit} 與探測範圍分開。</div>
+              <label style={labelStyle}>單輪逾時秒數
+                <input type="number" min={30} max={3600} value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
+              </label>
+              <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', color: '#d4d4d4', fontSize: 12, margin: '12px 0' }}>
+                <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} disabled={running} />
+                <span>獨占重型工作模式<br /><span style={muted}>暫停其他人新增分析與標註，登入與查看結果不受影響。</span></span>
+              </label>
+              {!running && (
+                <button onClick={start} disabled={busy || !fixtureId} style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#262626', borderColor: '#404040' }}>
+                  <Play size={15} />
+                  <span>以自訂參數執行壓測</span>
+                </button>
+              )}
+            </div>
+          )}
         </section>
 
         <section style={panel}>
@@ -468,7 +638,7 @@ export default function AdminStressTestPage() {
             {history.map(run => <div key={run.run_id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 34px', border: `1px solid ${current?.run_id === run.run_id ? '#2563eb' : '#333'}`, background: '#202020', borderRadius: 4 }}>
               <button onClick={() => openHistory(run.run_id)} style={{ minWidth: 0, textAlign: 'left', border: 0, background: 'transparent', color: '#ddd', padding: 9, cursor: 'pointer' }}>
                 <div style={{ fontSize: 12, fontWeight: 650 }}>{localDateTime(run.requested_at || String(run.report?.generated_at || ''))}</div>
-                <div style={{ ...muted, marginTop: 4 }}>{run.status} · {run.engine} · {run.fixture_name}</div>
+                <div style={{ ...muted, marginTop: 4 }}>{run.status} · {engineDisplayName(run.engine)} · {run.fixture_name}</div>
                 <div style={{ color: '#737373', fontSize: 10, marginTop: 3 }}>{run.run_id}</div>
               </button>
               <button onClick={() => deleteHistory(run)} disabled={busy || ['starting', 'running', 'stopping'].includes(run.status)} title="刪除這筆報告" aria-label={`刪除 ${run.run_id}`} style={{ border: 0, borderLeft: '1px solid #333', background: 'transparent', color: '#a3a3a3', cursor: 'pointer', display: 'grid', placeItems: 'center' }}><Trash2 size={15} /></button>
@@ -504,36 +674,86 @@ export default function AdminStressTestPage() {
           </div>
         </section>
 
-        {recommendation && <section style={{ ...panel, borderColor: '#14532d' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-            <div>
-              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 16 }}><CheckCircle2 size={18} color="#34d399" />容量建議</h3>
-              <div style={{ color: recommendation.capacity_boundary_found ? '#34d399' : '#fbbf24', fontSize: 12, marginTop: 8 }}>{recommendation.capacity_boundary_found ? '已找到第一個失敗階層' : `尚未找到極限，目前只能確認至少 ${recommendation.verified_active_heavy_user_ceiling} 人`}</div>
-              <div style={{ marginTop: 12, display: 'flex', gap: 22 }}>
-                {recommendation.recommended_analysis_concurrency !== undefined
-                  ? <>
-                    <div><div style={muted}>建議分析容量</div><strong style={{ fontSize: 28, color: '#60a5fa' }}>{recommendation.recommended_analysis_concurrency}</strong></div>
-                    <div><div style={muted}>建議標註容量</div><strong style={{ fontSize: 28, color: '#34d399' }}>{recommendation.recommended_annotation_concurrency}</strong></div>
-                    <div><div style={muted}>混合負載驗證</div><strong style={{ fontSize: 18, color: recommendation.mixed_verified ? '#34d399' : '#fbbf24' }}>{recommendation.mixed_verified ? 'PASS' : '未通過'}</strong></div>
+        {recommendation && <section style={{ ...panel, borderColor: '#15803d', background: '#111d16' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 14, flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 360px' }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 16, color: '#f5f5f5' }}>
+                <CheckCircle2 size={18} color="#34d399" />
+                <span>本機安全設定建議（{engineDisplayName(report?.engine || current?.engine)}）</span>
+              </h3>
+              <p style={{ color: '#cbd5e1', fontSize: 12, marginTop: 8, lineHeight: 1.6 }}>
+                這台電腦最安全的正式排隊設定如下：超過以下上限的工程師請求會自動進入排隊佇列依序執行，確保系統不當機、記憶體不爆掉。
+              </p>
+              <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
+                {recommendation.recommended_analysis_concurrency !== undefined ? (
+                  <>
+                    <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
+                      <div style={muted}>建議同時分析上限</div>
+                      <strong style={{ fontSize: 26, color: '#60a5fa' }}>{recommendation.recommended_analysis_concurrency} 人</strong>
+                    </div>
+                    <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
+                      <div style={muted}>建議同時出圖上限</div>
+                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_annotation_concurrency} 人</strong>
+                    </div>
+                    <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
+                      <div style={muted}>雙池混合負載驗證</div>
+                      <strong style={{ fontSize: 20, color: recommendation.mixed_verified ? '#34d399' : '#fbbf24' }}>
+                        {recommendation.mixed_verified ? 'PASS 通過' : '未通過'}
+                      </strong>
+                    </div>
                   </>
-                  : <>
-                    <div><div style={muted}>已驗證高強度上限</div><strong style={{ fontSize: 28 }}>{recommendation.verified_active_heavy_user_ceiling}</strong></div>
-                    <div><div style={muted}>建議同時高強度人數</div><strong style={{ fontSize: 28, color: '#34d399' }}>{recommendation.recommended_active_heavy_users}</strong></div>
-                  </>}
+                ) : (
+                  <>
+                    <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
+                      <div style={muted}>已驗證最高併發</div>
+                      <strong style={{ fontSize: 26, color: '#e5e5e5' }}>{recommendation.verified_active_heavy_user_ceiling} 人</strong>
+                    </div>
+                    <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
+                      <div style={muted}>建議同時出圖上限</div>
+                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_active_heavy_users} 人</strong>
+                    </div>
+                  </>
+                )}
               </div>
-              <p style={{ ...muted, maxWidth: 700 }}>{recommendation.note}</p>
+              <div style={{ color: recommendation.capacity_boundary_found ? '#86efac' : '#fbbf24', fontSize: 12, marginTop: 10 }}>
+                {recommendation.capacity_boundary_found
+                  ? '已精準測得本機資源邊界，建議直接點擊右側按鈕套用安全設定。'
+                  : `本次探測範圍內皆順利通過，已確認至少可穩定承載 ${recommendation.verified_active_heavy_user_ceiling} 個同時重型作業。`}
+              </div>
+              <p style={{ ...muted, maxWidth: 700, marginTop: 6 }}>{recommendation.note}</p>
             </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {current?.report_json_url && <a href={current.report_json_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={15} />JSON</a>}
-              {current?.report_markdown_url && <a href={current.report_markdown_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={15} />Markdown</a>}
-              <button onClick={() => applyRecommendation('recommendation')} disabled={busy || current?.status !== 'completed' || !application?.recommendation?.available} title={application?.recommendation?.reason} style={{ ...buttonStyle, background: '#166534', borderColor: '#15803d' }}><Gauge size={15} />套用建議</button>
-              <button onClick={() => applyRecommendation('verified_peak')} disabled={busy || current?.status !== 'completed' || !application?.verified_peak?.available} title={application?.verified_peak?.reason} style={{ ...buttonStyle, background: '#2563eb', borderColor: '#2563eb' }}><Gauge size={15} />套用已驗證最高</button>
-              <button onClick={restoreSettings} disabled={busy} style={{ ...buttonStyle, background: '#262626' }}><RotateCcw size={15} />還原測試前設定</button>
-            </div>
-            <div style={{ color: '#fbbf24', fontSize: 12, maxWidth: 400 }}>
-              {application?.verified_peak?.available
-                ? `最高已驗證組合：${application.verified_peak.analysis_max_concurrency == null ? '' : `分析 ${application.verified_peak.analysis_max_concurrency}、`}標註 ${application.verified_peak.annotation_max_concurrency}。套用時會同步調整正式容量上限，無需重啟；雙工作池以通過的混合負載組合為準。`
-                : application?.verified_peak?.reason || '正在檢查報告是否具備完整資源採樣與通過紀錄。'}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 220 }}>
+              <button
+                onClick={() => applyRecommendation('recommendation')}
+                disabled={busy || current?.status !== 'completed' || !application?.recommendation?.available}
+                title={application?.recommendation?.reason}
+                style={{ ...buttonStyle, justifyContent: 'center', padding: '10px 14px', fontSize: 13, fontWeight: 700, background: '#166534', borderColor: '#15803d' }}
+              >
+                <Gauge size={16} />
+                <span>一鍵套用安全建議設定</span>
+              </button>
+              <button
+                onClick={() => applyRecommendation('verified_peak')}
+                disabled={busy || current?.status !== 'completed' || !application?.verified_peak?.available}
+                title={application?.verified_peak?.reason}
+                style={{ ...buttonStyle, justifyContent: 'center', background: '#2563eb', borderColor: '#2563eb' }}
+              >
+                <Gauge size={15} />
+                <span>改套用已驗證最高上限</span>
+              </button>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button onClick={restoreSettings} disabled={busy} style={{ ...buttonStyle, flex: 1, justifyContent: 'center', background: '#262626' }}>
+                  <RotateCcw size={14} />
+                  <span>還原設定</span>
+                </button>
+                {current?.report_json_url && <a href={current.report_json_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={14} />JSON</a>}
+                {current?.report_markdown_url && <a href={current.report_markdown_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={14} />MD</a>}
+              </div>
+              <div style={{ color: '#fbbf24', fontSize: 11, lineHeight: 1.5 }}>
+                {application?.verified_peak?.available
+                  ? `最高已驗證組合：${application.verified_peak.analysis_max_concurrency == null ? '' : `分析 ${application.verified_peak.analysis_max_concurrency}、`}出圖 ${application.verified_peak.annotation_max_concurrency}（套用後立即生效，免重啟）。`
+                  : application?.verified_peak?.reason || '正在檢查報告是否具備完整資源採樣與通過紀錄。'}
+              </div>
             </div>
           </div>
         </section>}
@@ -545,7 +765,7 @@ export default function AdminStressTestPage() {
             <ReportField label="測試狀態" value={String(report.status || current?.status || '—').toUpperCase()} />
             <ReportField label="測試模式" value={report.test_mode === 'auto_dual_capacity' ? '分析／標註自動校準' : '標註容量階梯'} />
             <ReportField label="模型" value={String(report.fixture?.name || current?.fixture_name || '—')} />
-            <ReportField label="繪圖引擎" value={String(report.engine || current?.engine || '—')} />
+            <ReportField label="繪圖引擎" value={engineDisplayName(String(report.engine || current?.engine || ''))} />
             <ReportField label="候選特徵" value={`${Number(report.candidate_rule_count || 0)} 項`} />
             <ReportField label="產生時間（台北）" value={report.generated_at ? localDateTime(report.generated_at) : '—'} />
             <ReportField label="測試輪次" value={`${reportResults.length} 輪`} />

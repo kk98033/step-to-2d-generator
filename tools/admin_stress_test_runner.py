@@ -117,9 +117,20 @@ def _invoke_worker(job: dict[str, Any], directory: Path, timeout_seconds: int) -
 
 
 def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]]:
-    action = "experimental_candidates" if config["engine"] == "experimental_v026" else "candidates"
+    engine = str(config.get("engine") or "v3_aag")
+    if engine == "v3_aag":
+        action = "v3_aag_candidates"
+    elif engine == "experimental_v026":
+        action = "experimental_candidates"
+    else:
+        action = "candidates"
     result = _invoke_worker(
-        {"action": action, "step_path": config["step_path"], "part_id": config["part_id"]},
+        {
+            "action": action,
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(run_dir / "prepare_rules" / "outputs"),
+        },
         run_dir / "prepare_rules",
         int(config["job_timeout_seconds"]),
     )
@@ -127,7 +138,7 @@ def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]
     if result.get("status") != "ok" or not rules:
         raise RuntimeError(result.get("error") or "Candidate-rule preparation returned no rules")
 
-    if config["engine"] == "experimental_v026":
+    if engine == "experimental_v026":
         renderable = [rule for rule in rules if rule.get("render_eligible") is not False]
         preferred = [rule for rule in renderable if rule.get("default_selected")]
         selected_ids = {
@@ -140,7 +151,16 @@ def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]
 
 
 def _worker_job(config: dict[str, Any], rules: list[dict[str, Any]], worker_dir: Path, index: int) -> dict[str, Any]:
-    if config["engine"] == "experimental_v026":
+    engine = str(config.get("engine") or "v3_aag")
+    if engine == "v3_aag":
+        return {
+            "action": "v3_aag_render",
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(worker_dir / "outputs"),
+            "selections": rules,
+        }
+    if engine == "experimental_v026":
         return {
             "action": "experimental_render",
             "step_path": config["step_path"],
@@ -167,6 +187,13 @@ def _worker_job(config: dict[str, Any], rules: list[dict[str, Any]], worker_dir:
 
 
 def _analysis_job(config: dict[str, Any], worker_dir: Path) -> dict[str, Any]:
+    if str(config.get("engine") or "") == "v3_aag":
+        return {
+            "action": "v3_aag_analysis",
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(worker_dir / "outputs"),
+        }
     return {
         "action": "analysis",
         "step_path": config["step_path"],

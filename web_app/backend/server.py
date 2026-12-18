@@ -3537,12 +3537,19 @@ def get_annotation_job(job_id: str, current_user: CurrentUser = Depends(require_
 
 class AdminStressTestRequest(BaseModel):
     fixture_id: str
-    engine: Literal["legacy_smart", "experimental_v026"] = "legacy_smart"
-    test_mode: Literal["annotation_capacity", "auto_dual_capacity"] = "annotation_capacity"
-    max_concurrency: int = Field(default=16, ge=1, le=32)
+    engine: Literal["v3_aag", "legacy_smart", "experimental_v026"] = "v3_aag"
+    test_mode: Literal["annotation_capacity", "auto_dual_capacity"] = "auto_dual_capacity"
+    max_concurrency: int = Field(default=8, ge=1, le=32)
     rounds: int = Field(default=2, ge=1, le=5)
-    job_timeout_seconds: int = Field(default=900, ge=30, le=3600)
+    job_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     exclusive: bool = True
+
+
+class AdminAutoSafeCapacityRequest(BaseModel):
+    fixture_id: Optional[str] = None
+    engine: Literal["v3_aag", "legacy_smart", "experimental_v026"] = "v3_aag"
+    exclusive: bool = True
+    rounds: int = Field(default=2, ge=1, le=3)
 
 
 class AdminMaintenanceRequest(BaseModel):
@@ -3829,12 +3836,56 @@ def admin_stress_test_config(admin: CurrentUser = Depends(require_admin)):
     return {
         "status": "ok",
         "fixtures": stress_test_service.fixture_catalog(),
+        "host_profile": stress_test_service.host_profile(probe_limit=STRESS_TEST_PROBE_LIMIT),
         "concurrency": settings,
         "probe_max_concurrency": STRESS_TEST_PROBE_LIMIT,
         "active_run_id": stress_test_service.active_run_id,
         "exclusive_mode": stress_test_service.exclusive_mode,
         "active_heavy_jobs": _active_heavy_job_summary(),
     }
+
+
+@app.post("/api/admin/stress-tests/auto-safe")
+def admin_start_auto_safe_stress_test(
+    payload: Optional[AdminAutoSafeCapacityRequest] = Body(default=None),
+    request: Request = None,
+    admin: CurrentUser = Depends(require_admin),
+):
+    """One-click auto safe capacity detection for this host (defaults to V3 AAG dual-pool)."""
+    req = payload or AdminAutoSafeCapacityRequest()
+    settings = identity_store.cad_concurrency_limits()
+    profile = stress_test_service.host_profile(probe_limit=STRESS_TEST_PROBE_LIMIT)
+    fixture_id = req.fixture_id or profile.get("default_fixture_id")
+    if not fixture_id:
+        raise HTTPException(
+            status_code=400,
+            detail="模型目錄目前沒有可供自動檢測的 STEP 模型，請先上傳至少一個模型。",
+        )
+    active = _active_heavy_job_summary()
+    if req.exclusive and any(active.values()):
+        raise HTTPException(status_code=409, detail={
+            "code": "HEAVY_JOBS_ACTIVE",
+            "message": "請等待現有模型分析與智慧標註工作完成後再執行一鍵安全檢測",
+            "active_heavy_jobs": active,
+        })
+    health_url = f"{str(request.base_url).rstrip('/')}/api/health"
+    probe_ceiling = max(2, min(STRESS_TEST_PROBE_LIMIT, int(profile.get("recommended_probe_ceiling") or 6)))
+    try:
+        run = stress_test_service.start(
+            fixture_id=fixture_id,
+            engine=req.engine,
+            test_mode="auto_dual_capacity",
+            max_concurrency=probe_ceiling,
+            rounds=req.rounds,
+            job_timeout_seconds=600,
+            health_url=health_url,
+            settings_before=settings,
+            exclusive=req.exclusive,
+            requested_by=admin.id,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "ok", "run": run, "host_profile": profile}
 
 
 @app.get("/api/admin/stress-tests")

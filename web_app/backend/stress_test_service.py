@@ -194,6 +194,52 @@ class StressTestService:
             raise ValueError("Stress-test fixture is outside the configured model/output stores")
         return {**fixture, "path": str(path)}
 
+    def pick_default_fixture(self) -> Optional[dict[str, Any]]:
+        """Pick a representative STEP fixture for one-click auto safe capacity testing."""
+        catalog = self.fixture_catalog()
+        if not catalog:
+            return None
+        # Prefer derived single-part or small/medium mechanical part (50 KB .. 3 MB) so V3 AAG probes realistically & fast.
+        def _rank(item: dict[str, Any]) -> tuple[int, int]:
+            size = int(item.get("bytes") or 0)
+            source = str(item.get("source") or "")
+            in_sweet_spot = 0 if 30_000 <= size <= 3_000_000 else 1
+            src_pref = 0 if source == "derived_part" else (1 if source == "system_model" else 2)
+            return (in_sweet_spot, src_pref * 10_000_000 + abs(size - 250_000))
+
+        return sorted(catalog, key=_rank)[0]
+
+    def host_profile(self, probe_limit: int = 32) -> dict[str, Any]:
+        """Return host hardware telemetry and recommended one-click probe ceiling."""
+        cpu_count = int(os.cpu_count() or 2)
+        mem_total = 0
+        mem_avail = 0
+        mem_percent = 0.0
+        try:
+            from web_app.backend.runtime_control_service import _SystemResourceSampler
+            sample = _SystemResourceSampler().sample(self.repo_root)
+            mem_total = int(sample.get("memory_total_bytes") or 0)
+            mem_avail = int(sample.get("memory_available_bytes") or 0)
+            mem_percent = float(sample.get("memory_percent") or 0.0)
+        except Exception:
+            pass
+        # Smart ceiling: scales naturally with CPU & RAM without wasting time probing 32 workers on a laptop
+        ram_gb = mem_total / (1024 ** 3) if mem_total > 0 else 16.0
+        ram_based_cap = max(2, int(ram_gb // 2))
+        cpu_based_cap = max(2, min(cpu_count, 16))
+        recommended_probe_ceiling = max(2, min(int(probe_limit), cpu_based_cap, ram_based_cap, 12))
+        default_fix = self.pick_default_fixture()
+        return {
+            "cpu_count": cpu_count,
+            "memory_total_bytes": mem_total,
+            "memory_available_bytes": mem_avail,
+            "memory_percent": round(mem_percent, 1),
+            "recommended_probe_ceiling": recommended_probe_ceiling,
+            "default_fixture_id": default_fix["id"] if default_fix else None,
+            "default_fixture_name": default_fix["name"] if default_fix else None,
+            "default_engine": "v3_aag",
+        }
+
     def start(
         self,
         *,
@@ -213,7 +259,7 @@ class StressTestService:
             if self._process is not None:
                 raise RuntimeError(f"Stress test {self._active_run_id} is already running")
             fixture = self.resolve_fixture(fixture_id)
-            if engine not in {"legacy_smart", "experimental_v026"}:
+            if engine not in {"v3_aag", "legacy_smart", "experimental_v026"}:
                 raise ValueError("Unsupported stress-test engine")
             if test_mode not in {"annotation_capacity", "auto_dual_capacity"}:
                 raise ValueError("Unsupported stress-test mode")
