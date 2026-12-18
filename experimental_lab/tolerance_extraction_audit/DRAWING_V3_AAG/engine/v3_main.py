@@ -19,7 +19,9 @@ from .tolerance_engine import (
     V3ToleranceEngine,
     _HIST_MAT_TO_UI_MAT,
     _hist_row_to_tol_config,
+    _nominal_size_bucket,
     _target_hist_roles,
+    _tol_signature,
     format_tolerance_value,
 )
 from .v3_renderer import render_v3_drawing
@@ -439,7 +441,7 @@ class V3EngineService:
             if m.get("source_type") != "COMPANY_HISTORICAL":
                 continue
             sim_v = float(m.get("similarity") or 0.0)
-            if sim_v < 0.70:
+            if sim_v < 0.65:
                 continue
             df = str(m.get("drawing_file") or "").strip()
             pn = str(m.get("part_name") or "").strip()
@@ -670,14 +672,207 @@ class V3EngineService:
                 "tolerance_str": tol_str,
             })
 
-        # Build lookup of company drawing's role-level tolerance standard (used by Mandatory Envelope + Core Supplement)
-        role_tol_bank: dict[str, dict[str, Any]] = {}
-        for c in dedup_cases:
-            if bool(c.get("is_reference")) or not bool(c.get("is_explicit_tol")):
+        # Build Top-5 Similar-Drawing Size-Bucketed Consensus Bank (prevents single-drawing None gaps
+        # and prevents tiny bearing-hole tolerances from leaking onto large structural bores / hole pitches!)
+        primary_fam_u = str(d_meta.get("part_family") or "").upper()
+        primary_mat_u = str(d_meta.get("material_process") or "UNKNOWN").upper()
+        sibling_sources: list[tuple[float, list[dict[str, Any]]]] = [(2.0, list(dedup_cases))]
+        for sd in (analysis.get("similar_drawings") or []):
+            if sd.get("source_type") != "COMPANY_HISTORICAL":
                 continue
-            cr = str(c.get("feature_role") or "")
-            if cr and cr not in role_tol_bank:
-                role_tol_bank[cr] = c
+            sdf = str(sd.get("drawing_file") or "")
+            if not sdf or sdf.upper() == df_match.upper():
+                continue
+            ssim = float(sd.get("similarity") or 0.0)
+            if ssim < 0.72:
+                continue
+            sfam = str(sd.get("part_family") or "").upper()
+            smat = str(sd.get("material_process") or "UNKNOWN").upper()
+            if primary_fam_u and sfam and sfam != primary_fam_u:
+                continue
+            if primary_mat_u != "UNKNOWN" and smat != "UNKNOWN" and smat != primary_mat_u:
+                continue
+            try:
+                _sm, s_cases = hstore.get_drawing_cases(
+                    sdf, only_eligible=False, include_general_tol=False, include_reference=False
+                )
+                if s_cases:
+                    sibling_sources.append((ssim * ssim, s_cases))
+            except Exception:
+                continue
+            if len(sibling_sources) >= 5:
+                break
+
+        # Accumulate weighted majority votes by (feature_role, size_bucket) and by feature_role
+        bucket_role_votes: dict[tuple[str, str], dict[str, list[Any]]] = {}
+        role_votes: dict[str, dict[str, list[Any]]] = {}
+        sibling_exact_pool: list[tuple[float, dict[str, Any]]] = []
+        for src_w, s_list in sibling_sources:
+            for c_row in s_list:
+                if bool(c_row.get("is_reference")) or not bool(c_row.get("is_explicit_tol")):
+                    continue
+                if str(c_row.get("tol_mode") or "NONE") == "NONE":
+                    continue
+                tc_row = _hist_row_to_tol_config(c_row)
+                if tc_row.get("mode") in (None, "NONE"):
+                    continue
+                tsig = _tol_signature(tc_row)
+                c_dt_r = _cat_to_dim_type(str(c_row.get("dimension_category") or c_row.get("dim_type") or "LINEAR"))
+                c_nom_r = float(c_row.get("nominal_value") or 0.0)
+                if c_nom_r <= 0.0:
+                    continue
+                cbkt = _nominal_size_bucket(c_dt_r, c_nom_r)
+                cr = str(c_row.get("feature_role") or "")
+                sibling_exact_pool.append((src_w, c_row))
+                if cr:
+                    bk = (cr, cbkt)
+                    bm = bucket_role_votes.setdefault(bk, {})
+                    if tsig not in bm:
+                        bm[tsig] = [0.0, 0, c_row]
+                    bm[tsig][0] += src_w
+                    bm[tsig][1] += 1
+                    rm = role_votes.setdefault(cr, {})
+                    if tsig not in rm:
+                        rm[tsig] = [0.0, 0, c_row]
+                    rm[tsig][0] += src_w
+                    rm[tsig][1] += 1
+
+        def _pick_consensus_case(
+            dim_t: str,
+            target_roles_q: Sequence[str],
+            nom_q: float,
+            *,
+            min_votes: int = 1,
+            min_share: float = 0.0,
+            allow_role_fallback: bool = True,
+        ) -> dict[str, Any] | None:
+            bkt_q = _nominal_size_bucket(dim_t, nom_q)
+            for tr in target_roles_q:
+                bm = bucket_role_votes.get((tr, bkt_q))
+                if bm:
+                    tot_w = sum(v[0] for v in bm.values())
+                    best_entry = max(bm.values(), key=lambda v: (v[0], v[1]))
+                    if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
+                        return best_entry[2]
+            if allow_role_fallback:
+                for tr in target_roles_q:
+                    rm = role_votes.get(tr)
+                    if rm:
+                        tot_w = sum(v[0] for v in rm.values())
+                        best_entry = max(rm.values(), key=lambda v: (v[0], v[1]))
+                        if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
+                            return best_entry[2]
+            return None
+
+        def _pick_sibling_exact_tol(dim_t: str, target_roles_q: Sequence[str], nom_q: float) -> dict[str, Any] | None:
+            votes: dict[str, list[Any]] = {}
+            for src_w, c_row in sibling_exact_pool:
+                c_dt_r = _cat_to_dim_type(str(c_row.get("dimension_category") or c_row.get("dim_type") or "LINEAR"))
+                if c_dt_r != dim_t:
+                    continue
+                c_nom_r = float(c_row.get("nominal_value") or 0.0)
+                if abs(c_nom_r - nom_q) > max(0.28, nom_q * 0.022):
+                    continue
+                cr = str(c_row.get("feature_role") or "")
+                role_mult = 1.6 if cr in target_roles_q else 0.75
+                tc_row = _hist_row_to_tol_config(c_row)
+                tsig = _tol_signature(tc_row)
+                if tsig not in votes:
+                    votes[tsig] = [0.0, 0, c_row]
+                votes[tsig][0] += src_w * role_mult
+                votes[tsig][1] += 1
+            if not votes:
+                return None
+            best_entry = max(votes.values(), key=lambda v: (v[0], v[1]))
+            return best_entry[2] if best_entry[0] >= 0.75 else None
+
+        def _pick_global_db_consensus(
+            dim_t: str,
+            target_roles_q: Sequence[str],
+            nom_q: float,
+            *,
+            min_votes: int = 3,
+            min_share: float = 0.50,
+        ) -> dict[str, Any] | None:
+            """Query the full 10,479-case V3 historical DB for a same-family, same-process, same-bucket mode."""
+            try:
+                rows = hstore.query_eligible_cases(
+                    roles=list(target_roles_q),
+                    nominal=nom_q,
+                    nominal_ratio=0.30,
+                    part_family=primary_fam_u or None,
+                    prefer_materials=[primary_mat_u] if primary_mat_u != "UNKNOWN" else None,
+                    include_medium=True,
+                    limit=120,
+                )
+            except Exception:
+                return None
+            bkt_q = _nominal_size_bucket(dim_t, nom_q)
+            votes: dict[str, list[Any]] = {}
+            for r in rows:
+                if primary_fam_u and str(r.get("part_family") or "").upper() != primary_fam_u:
+                    continue
+                rmat = str(r.get("material_process") or "UNKNOWN").upper()
+                if primary_mat_u != "UNKNOWN" and rmat != "UNKNOWN" and rmat != primary_mat_u:
+                    continue
+                rn = float(r.get("nominal_value") or 0.0)
+                if rn <= 0.0 or _nominal_size_bucket(dim_t, rn) != bkt_q:
+                    continue
+                tc_r = _hist_row_to_tol_config(r)
+                if tc_r.get("mode") in (None, "NONE"):
+                    continue
+                tsig = _tol_signature(tc_r)
+                w = 1.5 if str(r.get("feature_role") or "") == target_roles_q[0] else 1.0
+                if tsig not in votes:
+                    votes[tsig] = [0.0, 0, r]
+                votes[tsig][0] += w
+                votes[tsig][1] += 1
+            if not votes:
+                return None
+            tot_w = sum(v[0] for v in votes.values())
+            best_e = max(votes.values(), key=lambda v: (v[0], v[1]))
+            if best_e[1] >= min_votes and (best_e[0] / max(tot_w, 1e-6)) >= min_share:
+                return best_e[2]
+            return None
+
+        # Refine matched_items cleanly:
+        # - NEVER overwrite explicit tolerances on TIER_A_EXACT or TIER_B_NOMINAL (preserves exact Twin/Sibling hits!)
+        # - Fill single-drawing NONE gaps from Top-5 siblings first, then full 10,479-case same-family DB consensus!
+        # - Refine TIER_C_ROLE_TRANSFER using size-bucketed consensus so tiny-hole fits don't leak onto large spans!
+        for item in matched_items:
+            if item["is_reference"]:
+                continue
+            i_dt_m = str(item.get("dim_type") or "LINEAR").upper()
+            i_mr_m = str(item.get("intent_role") or "").upper()
+            i_nom_m = float(item.get("intent_nominal") or 0.0)
+            t_roles_m = _target_hist_roles(i_dt_m, i_mr_m)
+            donor_override = None
+
+            if not item["has_explicit_tol"]:
+                donor_override = _pick_sibling_exact_tol(i_dt_m, t_roles_m, i_nom_m)
+                if donor_override is None:
+                    donor_override = _pick_consensus_case(
+                        i_dt_m, t_roles_m, i_nom_m, min_votes=2, min_share=0.55, allow_role_fallback=False
+                    )
+                if donor_override is None:
+                    donor_override = _pick_global_db_consensus(
+                        i_dt_m, t_roles_m, i_nom_m, min_votes=3, min_share=0.50
+                    )
+            elif item["match_tier"] == "TIER_C_ROLE_TRANSFER":
+                donor_override = _pick_consensus_case(
+                    i_dt_m, t_roles_m, i_nom_m, min_votes=2, min_share=0.60, allow_role_fallback=False
+                )
+                if donor_override is None:
+                    donor_override = _pick_global_db_consensus(
+                        i_dt_m, t_roles_m, i_nom_m, min_votes=4, min_share=0.55
+                    )
+
+            if donor_override is not None:
+                tc_ov = _hist_row_to_tol_config(donor_override)
+                if tc_ov.get("mode") not in (None, "NONE"):
+                    item["tolerance_config"] = tc_ov
+                    item["tolerance_str"] = format_tolerance_value(tc_ov, display_format=display_format)
+                    item["has_explicit_tol"] = True
 
         def _append_core_supplement(ii_idx: int, it_obj: dict[str, Any], tier_lbl: str = "核心包絡保底") -> bool:
             mr_s = str(it_obj.get("measurement_role") or "").upper()
@@ -695,11 +890,19 @@ class V3EngineService:
                         if dot_p >= 0.92 and abs(i_nom_s - prev_nom) <= max(0.25, i_nom_s * 0.025):
                             return False
             target_roles_s = _target_hist_roles(i_dt_s, mr_s)
-            donor_case = None
-            for tr in target_roles_s:
-                if tr in role_tol_bank:
-                    donor_case = role_tol_bank[tr]
-                    break
+            donor_case = _pick_sibling_exact_tol(i_dt_s, target_roles_s, i_nom_s)
+            if donor_case is None:
+                donor_case = _pick_consensus_case(
+                    i_dt_s, target_roles_s, i_nom_s, min_votes=2, min_share=0.50, allow_role_fallback=False
+                )
+            if donor_case is None:
+                donor_case = _pick_global_db_consensus(
+                    i_dt_s, target_roles_s, i_nom_s, min_votes=3, min_share=0.45
+                )
+            if donor_case is None:
+                donor_case = _pick_consensus_case(
+                    i_dt_s, target_roles_s, i_nom_s, min_votes=1, min_share=0.0, allow_role_fallback=True
+                )
             if donor_case is not None:
                 tol_cfg_s = _hist_row_to_tol_config(donor_case)
                 tol_str_s = format_tolerance_value(tol_cfg_s, display_format=display_format)

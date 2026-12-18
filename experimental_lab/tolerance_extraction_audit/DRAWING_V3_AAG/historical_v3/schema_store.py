@@ -260,8 +260,9 @@ class HistoricalToleranceStoreV3:
         part_families: Optional[List[str]] = None,
         exclude_families: Optional[List[str]] = None,
         prefer_drawings: Optional[List[str]] = None,
+        prefer_materials: Optional[List[str]] = None,
         include_medium: bool = True,
-        limit: int = 80,
+        limit: int = 120,
     ) -> List[Dict[str, Any]]:
         """Fast indexed query for V3 tolerance recommendations (strictly CORE_MECHANICAL)."""
         clauses = ["tc.retrieval_eligible = 1", "tc.drawing_domain = 'CORE_MECHANICAL'"]
@@ -296,6 +297,16 @@ class HistoricalToleranceStoreV3:
             ph = ",".join("?" for _ in fam_list)
             order_terms.append(f"CASE WHEN tc.part_family IN ({ph}) THEN 0 ELSE 1 END")
             order_params.extend(fam_list)
+
+        mat_list = [m.upper() for m in (prefer_materials or []) if m]
+        if mat_list:
+            ph = ",".join("?" for _ in mat_list)
+            order_terms.append(f"CASE WHEN tc.material_process IN ({ph}) THEN 0 ELSE 1 END")
+            order_params.extend(mat_list)
+
+        if nominal is not None and nominal > 0:
+            order_terms.append("ABS(tc.nominal_value - ?) ASC")
+            order_params.append(float(nominal))
 
         order_terms.extend(
             [

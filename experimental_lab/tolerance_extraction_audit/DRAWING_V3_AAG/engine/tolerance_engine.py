@@ -203,6 +203,31 @@ def format_tolerance_value(
     return ""
 
 
+def _nominal_size_bucket(dim_type: str, nominal: float) -> str:
+    """Universal ISO/Forcecon magnitude bucket so tiny bearing bores never donate tight fits to large structural bores."""
+    dt = str(dim_type or "LINEAR").upper()
+    v = float(nominal or 0.0)
+    if dt == "DIAMETER":
+        if v < 6.0:
+            return "D_MICRO"       # precision shafts / bearing bores (Ø2..6)
+        if v < 16.0:
+            return "D_SMALL"       # mounting holes / boss sleeves (Ø6..16)
+        if v < 40.0:
+            return "D_MEDIUM"      # motor hubs / inner cavities (Ø16..40)
+        if v < 85.0:
+            return "D_LARGE"       # blower shrouds / fan hubs (Ø40..85)
+        return "D_XLARGE"          # axial fan tip ODs / 120mm ducts (Ø85+)
+    if v < 1.5:
+        return "L_THIN"            # sheet metal thickness / draw height / chamfers
+    if v < 6.0:
+        return "L_STEP"            # ribs / walls / shallow steps
+    if v < 20.0:
+        return "L_MEDIUM"          # flanges / hub heights
+    if v < 60.0:
+        return "L_SPAN"            # hole datum coords / pitches
+    return "L_ENVELOPE"            # overall W x H x L
+
+
 def _tol_signature(tol_config: dict[str, Any]) -> str:
     mode = str(tol_config.get("mode") or "NONE")
     if mode == "CUSTOM_SYMMETRIC":
@@ -550,21 +575,23 @@ class V3ToleranceEngine:
             hist_rows = v3_hist_store.query_eligible_cases(
                 roles=target_roles,
                 nominal=nominal,
-                nominal_ratio=0.18,
+                nominal_ratio=0.22,
                 part_families=sorted(compat_fams) if compat_fams else None,
                 part_family=pf_upper,
                 exclude_families=exclude_fams or None,
                 prefer_drawings=prefer_dwgs or None,
+                prefer_materials=sorted(target_mats) if target_mats else None,
                 include_medium=True,
-                limit=80,
+                limit=150,
             )
+            cur_bucket = _nominal_size_bucket(dim_type, nominal)
             seen_hist_keys: set[tuple[str, str]] = set()
             for hr in hist_rows:
                 c_nom = float(hr.get("nominal_value") or 0.0)
                 if c_nom <= 0.0:
                     continue
                 nom_diff = abs(c_nom - nominal)
-                nom_tol = max(0.5, nominal * 0.14)
+                nom_tol = max(0.5, nominal * 0.16)
                 if nom_diff > nom_tol:
                     continue
                 c_tol = _hist_row_to_tol_config(hr)
@@ -593,10 +620,20 @@ class V3ToleranceEngine:
                 fam_bonus = 0.10 if fam_match else (-0.14 if is_cross_family else 0.0)
 
                 h_mat = str(hr.get("material_process") or "UNKNOWN").upper()
-                mat_bonus = 0.06 if (target_mats and h_mat in target_mats) else 0.0
+                if target_mats:
+                    if h_mat in target_mats:
+                        mat_bonus = 0.08
+                    elif h_mat != "UNKNOWN":
+                        mat_bonus = -0.08
+                    else:
+                        mat_bonus = 0.0
+                else:
+                    mat_bonus = 0.0
+                bucket_match = (_nominal_size_bucket(dim_type, c_nom) == cur_bucket)
+                bucket_bonus = 0.03 if bucket_match else -0.04
                 tier_code = str(hr.get("evidence_tier") or "AUTO_2D_MEDIUM")
                 tier_bonus = 0.10 if tier_code == "VERIFIED_3D_AAG" else (0.06 if tier_code == "AUTO_2D_HIGH" else 0.01)
-                cpk_bonus = 0.04 if hr.get("is_critical_cpk") else 0.0
+                cpk_bonus = 0.03 if hr.get("is_critical_cpk") else 0.0
 
                 # Whole-model similar-drawing twin boost (ties 3D whole-part similarity directly into tolerance precision!)
                 sim_score = max(float(sim_map.get(dfile, 0.0)), float(sim_map.get(dref, 0.0)))
@@ -607,8 +644,8 @@ class V3ToleranceEngine:
                     scale = min(1.0, max(0.25, (sim_score - 0.65) / 0.30))
                     twin_bonus = (0.18 if exact_nom else 0.10) * scale
 
-                cap = 0.93 if is_twin_match else (0.70 if is_cross_family else 0.84)
-                raw_score = 0.42 + 0.26 * nom_sim + role_bonus + fam_bonus + mat_bonus + tier_bonus + cpk_bonus + twin_bonus
+                cap = 0.93 if is_twin_match else (0.70 if is_cross_family else 0.85)
+                raw_score = 0.40 + 0.25 * nom_sim + role_bonus + fam_bonus + mat_bonus + bucket_bonus + tier_bonus + cpk_bonus + twin_bonus
                 score = round(max(0.10, min(cap, raw_score)), 4)
 
                 tier_label = (
@@ -721,11 +758,57 @@ class V3ToleranceEngine:
                 sig = _tol_signature(c["tolerance_config"])
                 groups.setdefault(sig, []).append(c)
 
-            # Rank groups by best candidate score (preserving 5-layer priority!)
-            ranked_groups = sorted(
-                groups.values(),
-                key=lambda g: (-max(x["score"] for x in g), -sum(x["adopted_count"] for x in g)),
-            )
+            # Rank groups by Consensus-Weighted Score while strictly preserving Tier 1 Personal priority:
+            # - Personal cases (same customer / engineer habit) always rank above company historical groups.
+            # - Among company historical groups, multi-drawing consensus (e.g. 10 same-process drawings agreeing
+            #   on ±0.10) outranks a single noisy outlier drawing!
+            # - Customer/personal unilateral-vs-symmetric style habit gives a subtle tie-break bonus.
+            personal_style_pref: str | None = None
+            cur_bucket_pref = _nominal_size_bucket(dim_type, nominal)
+            style_votes: dict[str, int] = {}
+            for pc in personal_cases:
+                if str(pc.get("dim_type") or "").upper() != dim_type:
+                    continue
+                if str(pc.get("part_family") or "").upper() != str(part_family or "").upper():
+                    continue
+                if _nominal_size_bucket(dim_type, float(pc.get("nominal_value") or 0.0)) != cur_bucket_pref:
+                    continue
+                pc_mode = str((pc.get("tolerance_config") or {}).get("mode") or "").upper()
+                if pc_mode in ("SYMMETRIC", "ASYMMETRIC", "CUSTOM_LIMITS"):
+                    tc_p = pc.get("tolerance_config") or {}
+                    u_p, l_p = tc_p.get("upper_dev"), tc_p.get("lower_dev")
+                    st_tag = "SYM" if (u_p is not None and l_p is not None and abs(float(u_p) + float(l_p)) < 1e-6) else "ASYM"
+                    w_p = 3 if (customer_id and pc.get("customer_id") == customer_id) else 1
+                    style_votes[st_tag] = style_votes.get(st_tag, 0) + w_p * int(pc.get("adopted_count") or 1)
+            if style_votes:
+                personal_style_pref = max(style_votes.items(), key=lambda kv: kv[1])[0]
+
+            def _group_rank_key(g: list[dict[str, Any]]) -> tuple[int, float, int]:
+                best_x = max(g, key=lambda x: x["score"])
+                best_s = float(best_x["score"])
+                is_pers_cust = any(x["source"] == "PERSONAL_SAME_CUSTOMER" for x in g)
+                is_pers_any = any(x["source"].startswith("PERSONAL") for x in g)
+                tier_pri = 2 if is_pers_cust else (1 if is_pers_any else 0)
+                if tier_pri > 0:
+                    return (tier_pri, best_s, sum(int(x["adopted_count"]) for x in g))
+                # Company historical consensus bonus (diminishing log scale so 1 twin still shines,
+                # while 5-15 agreeing same-process drawings cleanly beat 1 outlier!)
+                support_w = sum(
+                    max(0.15, float(x["score"]) - 0.55) * (1.8 if x.get("is_similar_drawing_match") else 1.0)
+                    for x in g
+                )
+                consensus_bonus = min(0.15, 0.058 * math.log1p(max(0.0, support_w - 0.30)))
+                style_bonus = 0.0
+                if personal_style_pref:
+                    tc0 = best_x.get("tolerance_config") or {}
+                    u0, l0 = tc0.get("upper_dev"), tc0.get("lower_dev")
+                    if u0 is not None and l0 is not None:
+                        g_tag = "SYM" if abs(float(u0) + float(l0)) < 1e-6 else "ASYM"
+                        if g_tag == personal_style_pref:
+                            style_bonus = 0.04
+                return (0, round(best_s + consensus_bonus + style_bonus, 4), len(g))
+
+            ranked_groups = sorted(groups.values(), key=_group_rank_key, reverse=True)
             top_group = ranked_groups[0]
             top_case = top_group[0]
 
