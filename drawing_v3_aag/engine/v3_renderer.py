@@ -152,6 +152,213 @@ def _draw_hlr_edges(msp: Any, edges: Sequence[dict[str, Any]], ox: float, oy: fl
     return total, circle_arcs
 
 
+def _draw_aag_tangent_transition_edges(
+    msp: Any,
+    aag: BRepAAG,
+    view_name: str,
+    ox: float,
+    oy: float,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Draw crisp G1 smooth tangent transition lines (e.g. cone-to-fillet / fillet-to-cylinder circles)
+    on side views of revolved features, matching Creo/SolidWorks tangent-edge conventions.
+
+    Returns the list of drawn 2D segments (in model-space view coords) so silhouette snapping can anchor onto them.
+    """
+    from auto_2d_drawing.config import VIEW_CONFIG
+
+    cfg = VIEW_CONFIG.get(view_name)
+    if not cfg:
+        return []
+    vdir = _unit(cfg["direction"])
+    drawn_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    seen_keys: list[tuple[float, float, float]] = []
+
+    for edge in getattr(aag, "edges", ()):
+        if edge.curve_type != "CIRCLE" or edge.circle_center is None or not edge.circle_radius:
+            continue
+        fa = aag.faces.get(edge.face_a)
+        fb = aag.faces.get(edge.face_b)
+        if fa is None or fb is None:
+            continue
+        types = {fa.surface_type, fb.surface_type}
+        if "TORUS" not in types or not (types & {"CONE", "CYLINDER"}):
+            continue
+        ax = fa.axis_dir or fb.axis_dir
+        if ax is None:
+            continue
+        # Only draw on side views where the revolution axis is perpendicular to the viewing ray
+        if abs(_dot(_unit(ax), vdir)) > 0.15:
+            continue
+        r = float(edge.circle_radius)
+        if r < 0.15:
+            continue
+        c3 = edge.circle_center
+        c2 = project_point(c3, view_name)
+        ax_u = _unit(ax)
+        p_ax2 = project_point((c3[0] + ax_u[0], c3[1] + ax_u[1], c3[2] + ax_u[2]), view_name)
+        adx, ady = p_ax2[0] - c2[0], p_ax2[1] - c2[1]
+        alen = math.hypot(adx, ady)
+        if alen < 1e-4:
+            continue
+        # Perpendicular radial direction in 2D view plane
+        rx, ry = -ady / alen, adx / alen
+        cx, cy = c2[0] + ox, c2[1] + oy
+        # Dedupe split 180° seam halves of the same tangent circle
+        if any(math.hypot(cx - sx, cy - sy) < 0.04 and abs(r - sr) < 0.04 for sx, sy, sr in seen_keys):
+            continue
+        seen_keys.append((cx, cy, r))
+        p_a = (cx - rx * r, cy - ry * r)
+        p_b = (cx + rx * r, cy + ry * r)
+        msp.add_line(p_a, p_b, dxfattribs={"layer": "VISIBLE"})
+        drawn_segs.append((p_a, p_b))
+    return drawn_segs
+
+
+def _collect_view_silhouette_points(
+    visible_edges: Sequence[dict[str, Any]],
+    ox: float,
+    oy: float,
+    extra_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]] = (),
+) -> list[tuple[float, float]]:
+    """Collect 2D silhouette sample points from projected visible edges + tangent transition lines."""
+    pts: list[tuple[float, float]] = []
+    for e in visible_edges:
+        et = e.get("type")
+        if et == "line":
+            s = e.get("start")
+            en = e.get("end")
+            if s and en:
+                sx, sy = float(s[0]) + ox, float(s[1]) + oy
+                ex, ey = float(en[0]) + ox, float(en[1]) + oy
+                pts.append((sx, sy))
+                pts.append((ex, ey))
+                pts.append((0.5 * (sx + ex), 0.5 * (sy + ey)))
+        elif et in ("circle", "arc"):
+            c = e.get("center")
+            r = float(e.get("radius") or 0.0)
+            if c and r > 1e-4:
+                cx, cy = float(c[0]) + ox, float(c[1]) + oy
+                a0 = math.radians(float(e.get("start_angle", 0.0)))
+                a1 = math.radians(float(e.get("end_angle", 360.0)))
+                if et == "circle" or abs(a1 - a0) < 1e-3:
+                    a0, a1 = 0.0, 2.0 * math.pi
+                elif a1 < a0:
+                    a1 += 2.0 * math.pi
+                for k in range(9):
+                    ang = a0 + (a1 - a0) * k / 8.0
+                    pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+        elif et in ("spline", "polyline"):
+            for p in e.get("points") or ():
+                pts.append((float(p[0]) + ox, float(p[1]) + oy))
+    for p_a, p_b in extra_segments:
+        pts.append(p_a)
+        pts.append(p_b)
+    return pts
+
+
+def _snap_linear_pair_to_silhouette(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    side: str,
+    silhouette_pts: Sequence[tuple[float, float]],
+    part_bbox: tuple[float, float, float, float],
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """Snap interior/centerline linear dimension endpoints orthogonally onto the visible outer silhouette
+    facing `side` WITHOUT altering the measured span along (p2 - p1) by even 0.0001 mm."""
+    if not silhouette_pts:
+        return p1, p2
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    span = math.hypot(dx, dy)
+    if span < 1e-5:
+        return p1, p2
+    ux, uy = dx / span, dy / span
+    nx, ny = -uy, ux
+    side_u = str(side or "TOP").upper()
+    side_vec = {"TOP": (0.0, 1.0), "BOTTOM": (0.0, -1.0), "LEFT": (-1.0, 0.0), "RIGHT": (1.0, 0.0)}.get(side_u, (0.0, 1.0))
+    dot_n = nx * side_vec[0] + ny * side_vec[1]
+    if abs(dot_n) < 0.25:
+        target_dir = ((0.0, 1.0) if side_u == "RIGHT" else (0.0, -1.0)) if abs(dx) >= abs(dy) else ((1.0, 0.0) if side_u == "TOP" else (-1.0, 0.0))
+        if nx * target_dir[0] + ny * target_dir[1] < 0:
+            nx, ny = -nx, -ny
+    elif dot_n < 0:
+        nx, ny = -nx, -ny
+
+    v_span = max(part_bbox[2] - part_bbox[0], part_bbox[3] - part_bbox[1], 1.0)
+    u_tol = max(0.06, min(0.25, v_span * 0.006))
+
+    def _snap_one(pt: tuple[float, float]) -> tuple[float, float]:
+        best_n_proj: float | None = None
+        for sx, sy in silhouette_pts:
+            du = (sx - pt[0]) * ux + (sy - pt[1]) * uy
+            if abs(du) > u_tol:
+                continue
+            dn = (sx - pt[0]) * nx + (sy - pt[1]) * ny
+            if dn > 0.02 and (best_n_proj is None or dn > best_n_proj):
+                best_n_proj = dn
+        if best_n_proj is not None:
+            return (pt[0] + nx * best_n_proj, pt[1] + ny * best_n_proj)
+        return pt
+
+    return _snap_one(p1), _snap_one(p2)
+
+
+def _find_surface_silhouette_hit(
+    aag: BRepAAG,
+    face_ids: Sequence[str],
+    view_name: str,
+    ox: float,
+    oy: float,
+    part_bbox: tuple[float, float, float, float],
+    fallback_hit: tuple[float, float],
+) -> tuple[float, float]:
+    """Resolve a true 2D silhouette point ON the physical B-Rep fillet/chamfer surface (never on the centerline!)."""
+    if not face_ids:
+        return fallback_hit
+    try:
+        from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
+        from OCC.Core.BRepTools import breptools
+    except Exception:
+        return fallback_hit
+
+    pcx = 0.5 * (part_bbox[0] + part_bbox[2])
+    pcy = 0.5 * (part_bbox[1] + part_bbox[3])
+    candidates: list[tuple[float, float]] = []
+
+    for fid in face_ids:
+        fnode = aag.faces.get(fid)
+        if fnode is None or fnode.occ_face is None:
+            continue
+        try:
+            u0, u1, v0, v1 = breptools.UVBounds(fnode.occ_face)
+            if not all(math.isfinite(x) for x in (u0, u1, v0, v1)):
+                continue
+            surf = BRepAdaptor_Surface(fnode.occ_face, True)
+            # Sample interior mid-band along minor arc (0.35..0.65) and full angular sweep so leader lands on curved arc
+            nu = 13 if fnode.surface_type in ("TORUS", "CONE", "CYLINDER") else 5
+            nv = 5
+            for iu in range(nu):
+                u = u0 + (u1 - u0) * (iu / max(nu - 1, 1))
+                for iv in range(nv):
+                    frac_v = 0.25 + 0.5 * (iv / max(nv - 1, 1))
+                    v = v0 + (v1 - v0) * frac_v
+                    p3 = surf.Value(u, v)
+                    p2 = project_point((p3.X(), p3.Y(), p3.Z()), view_name)
+                    candidates.append((p2[0] + ox, p2[1] + oy))
+        except Exception:
+            continue
+
+    if not candidates:
+        return fallback_hit
+    # Prefer the outermost silhouette point (largest distance from view center, with gentle preference for upper silhouette)
+    return max(
+        candidates,
+        key=lambda pt: (
+            math.hypot(pt[0] - pcx, pt[1] - pcy) + 0.35 * (pt[1] - pcy),
+            pt[1],
+        ),
+    )
+
+
 def _draw_aag_centerlines(
     msp: Any,
     cylinders: Sequence[LogicalCylinder],
@@ -1037,6 +1244,7 @@ def _draw_linear_dimension_outside(
     metadata: dict[str, Any],
     is_reference: bool = False,
     occupied_dim_segments: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
+    silhouette_pts: Sequence[tuple[float, float]] | None = None,
 ) -> Any:
     """Place a native 1:1 mm linear dimension STRICTLY outside part_bbox with zero text overlap."""
     if p1[0] > p2[0] + 1e-6 or (abs(p1[0] - p2[0]) <= 1e-6 and p1[1] > p2[1]):
@@ -1125,8 +1333,10 @@ def _draw_linear_dimension_outside(
     # opposite side (TOP<->BOTTOM, RIGHT<->LEFT) instead of exploding 12+ rails into outer space!
     opp_side_map = {"TOP": "BOTTOM", "BOTTOM": "TOP", "LEFT": "RIGHT", "RIGHT": "LEFT"}
     side_candidates = [side_u] if parallel else [side_u, opp_side_map.get(side_u, "BOTTOM")]
+    is_axis_aligned = (abs(dy) < 1e-3) or (abs(dx) < 1e-3)
+    dim_angle = 90.0 if abs(dx) < 1e-3 else 0.0
     dim_entity = None
-    best_fallback: tuple[float, str, float, float, float, float, dict[str, Any]] | None = None
+    best_fallback: tuple[float, str, float, float, float, float, dict[str, Any], tuple[float, float], tuple[float, float], tuple[float, float]] | None = None
 
     for s_idx, cur_side in enumerate(side_candidates):
         cur_nx, cur_ny = -dy / span, dx / span
@@ -1138,6 +1348,10 @@ def _draw_linear_dimension_outside(
             cur_nx, cur_ny = -cur_nx, -cur_ny
         cur_max_proj = max((c[0] - p1[0]) * cur_nx + (c[1] - p1[1]) * cur_ny for c in corners)
         cur_rail_base = rail_index if s_idx == 0 else 0
+        if silhouette_pts and is_axis_aligned:
+            p1_use, p2_use = _snap_linear_pair_to_silhouette(p1, p2, cur_side, silhouette_pts, part_bbox)
+        else:
+            p1_use, p2_use = p1, p2
 
         for bump in range(14):
             rail_bump = bump // 2
@@ -1149,16 +1363,28 @@ def _draw_linear_dimension_outside(
             if is_vertical_dim:
                 ov_use["dimtih"] = 0
                 ov_use["dimtoh"] = 0
-            dim = msp.add_aligned_dim(
-                p1=p1,
-                p2=p2,
-                distance=sign * dist,
-                text=cad_text,
-                dimstyle="EZDXF",
-                override=ov_use,
-                dxfattribs={"layer": "DIM"},
-            )
             dim_line_mid = (0.5 * (p1[0] + p2[0]) + cur_nx * dist, 0.5 * (p1[1] + p2[1]) + cur_ny * dist)
+            if silhouette_pts and is_axis_aligned:
+                dim = msp.add_linear_dim(
+                    base=dim_line_mid,
+                    p1=p1_use,
+                    p2=p2_use,
+                    angle=dim_angle,
+                    text=cad_text,
+                    dimstyle="EZDXF",
+                    override=ov_use,
+                    dxfattribs={"layer": "DIM"},
+                )
+            else:
+                dim = msp.add_aligned_dim(
+                    p1=p1,
+                    p2=p2,
+                    distance=sign * dist,
+                    text=cad_text,
+                    dimstyle="EZDXF",
+                    override=ov_use,
+                    dxfattribs={"layer": "DIM"},
+                )
             above_shift = txt_h * (1.65 if upper_dev is not None else 1.35)
             deep_inside_tall_view = False
             if parallel:
@@ -1260,18 +1486,24 @@ def _draw_linear_dimension_outside(
                     + rail_bump * 2.0
                 )
                 if best_fallback is None or pen < best_fallback[0]:
-                    best_fallback = (pen, cur_side, sign * dist, tx, ty, 0.0, ov_use)
+                    best_fallback = (pen, cur_side, sign * dist, tx, ty, 0.0, ov_use, dim_line_mid, p1_use, p2_use)
             msp.delete_entity(dim.dimension)
         if dim_entity is not None:
             break
 
     if dim_entity is None:
         if best_fallback is not None:
-            _, _fs, f_signed_dist, f_tx, f_ty, _, f_ov = best_fallback
-            dim = msp.add_aligned_dim(
-                p1=p1, p2=p2, distance=f_signed_dist, text=cad_text,
-                dimstyle="EZDXF", override=dict(f_ov), dxfattribs={"layer": "DIM"},
-            )
+            _, _fs, f_signed_dist, f_tx, f_ty, _, f_ov, f_mid, f_p1, f_p2 = best_fallback
+            if silhouette_pts and is_axis_aligned:
+                dim = msp.add_linear_dim(
+                    base=f_mid, p1=f_p1, p2=f_p2, angle=dim_angle, text=cad_text,
+                    dimstyle="EZDXF", override=dict(f_ov), dxfattribs={"layer": "DIM"},
+                )
+            else:
+                dim = msp.add_aligned_dim(
+                    p1=p1, p2=p2, distance=f_signed_dist, text=cad_text,
+                    dimstyle="EZDXF", override=dict(f_ov), dxfattribs={"layer": "DIM"},
+                )
             dim.set_location((f_tx, f_ty), leader=False, relative=False)
         else:
             dist = max(max_part_proj, 0.0) + base_margin + min(rail_index + 3, 6) * rail_step
@@ -1950,6 +2182,7 @@ def render_v3_drawing(
         view_offsets: dict[str, tuple[float, float]] = {}
         view_part_bboxes: dict[str, tuple[float, float, float, float]] = {}
         view_entity_lists: dict[str, list[Any]] = {}
+        view_silhouette_pts: dict[str, list[tuple[float, float]]] = {}
         total_circle_arcs = 0
 
         for idx, v in enumerate(view_order):
@@ -1962,6 +2195,7 @@ def render_v3_drawing(
             view_part_bboxes[v] = pbox
 
             before_cnt = len(msp)
+            tan_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
             if v == "section" and section_view_data is not None:
                 # Draw ISO 45-deg solid cross-section hatch FIRST, then crisp visible cut edges + symmetry centerline!
                 h_loops = section_view_data.get("hatch_loops") or []
@@ -1979,6 +2213,7 @@ def render_v3_drawing(
                     total_circle_arcs += c_hid
                 _, c_vis = _draw_hlr_edges(msp, vd.get("visible") or [], ox, oy, "VISIBLE")
                 total_circle_arcs += c_vis
+                tan_segs = _draw_aag_tangent_transition_edges(msp, aag, v, ox, oy)
                 _draw_aag_centerlines(msp, cylinders, v, pbox, ox, oy, paper_scale)
                 # Draw ISO A — A cutting plane indicator line + arrows on parent view!
                 if section_view_data is not None and v == section_view_data.get("parent_view"):
@@ -1988,6 +2223,7 @@ def render_v3_drawing(
                         section_view_data["cut_normal"],
                         pbox, ox, oy, paper_scale, label="A",
                     )
+            view_silhouette_pts[v] = _collect_view_silhouette_points(vd.get("visible") or [], ox, oy, tan_segs)
             view_entity_lists[v] = list(msp)[before_cnt:]
 
         # Place selected dimensions per view, sorted short-to-long so inner rails carry shorter segments
@@ -2161,6 +2397,7 @@ def render_v3_drawing(
                         rail_index=r_idx, metadata=meta,
                         is_reference=is_ref_dim,
                         occupied_dim_segments=occupied_dim_segs,
+                        silhouette_pts=(view_silhouette_pts.get(v) if mode == "TRUE_LINEAR" else None),
                     )
                 elif mode == "ANGULAR_RAYS":
                     c = anchor.get("center") or [0.0, 0.0]
@@ -2178,7 +2415,10 @@ def render_v3_drawing(
                 elif mode in ("RADIUS", "CHAMFER"):
                     # Quadrant-spread exterior callout with occupied_boxes avoidance & pattern_count prefix (e.g. 7-R2.15, 4-R4.60)
                     inv_s = 1.0 / max(paper_scale, 0.05)
-                    p_hit = (float(anchor["p1"][0]) + ox, float(anchor["p1"][1]) + oy)
+                    raw_hit = (float(anchor["p1"][0]) + ox, float(anchor["p1"][1]) + oy)
+                    p_hit = _find_surface_silhouette_hit(
+                        aag, intent.get("face_ids") or (), anchor_lookup_v, ox, oy, pbox, raw_hit,
+                    )
                     pcx = 0.5 * (pbox[0] + pbox[2])
                     pcy = 0.5 * (pbox[1] + pbox[3])
                     qx = "R" if p_hit[0] >= pcx else "L"
