@@ -93,7 +93,7 @@ class ParsedDimensionV3:
 # 4-tier Drawing Domain Gate (prevents labels, foams, wires, screws, PCBs, and final
 # assembly envelopes from polluting single-part mechanical CAD tolerance recommendations).
 _DOMAIN_NON_MECHANICAL_TOKENS: Tuple[str, ...] = (
-    "泡棉", "膠帶", "胶带", "背膠", "標籤", "标签", "貼紙", "贴纸", "條碼", "条码",
+    "泡棉", "棉貼片", "膠帶", "胶带", "背膠", "導熱膠", "矽膠片", "標籤", "标签", "貼紙", "贴纸", "條碼", "条码",
     "薄膜", "麥拉", "麦拉", "mylar", "導線", "导线", "線材", "线材", "端子", "連接器",
     "connector", "wire", "harness", "pcb", "pcba", "電路板", "格盤", "吸塑", "紙箱",
     "外箱", "內箱", "包裝", "包材", "說明書", "磁石", "磁鐵", "磁铁", "磁環", "magnet",
@@ -109,8 +109,9 @@ _DOMAIN_STANDARD_HARDWARE_TOKENS: Tuple[str, ...] = (
 )
 
 _DOMAIN_ASSEMBLY_MODULE_TOKENS: Tuple[str, ...] = (
-    "風扇成品", "风扇成品", "成品", "風扇組合", "風扇總成", "定子組合", "定子",
-    "磁鐵組合", "貼件組合", "線圈", "繞線", "馬達組合", "散熱器", "模組",
+    "風扇成品", "风扇成品", "成品", "半成品", "風扇組合", "風扇總成", "定子組合", "定子",
+    "磁鐵組合", "貼件組合", "錫銲組合", "錫焊組合", "烤漆組合", "鉚合組合", "線圈", "繞線",
+    "馬達組合", "散熱器", "模組",
     "stator", "coil", "module", "fan assy",
 )
 
