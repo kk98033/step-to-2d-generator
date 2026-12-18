@@ -2,7 +2,7 @@ export type WorkspaceLocation = {
   modelId: string;
   partId: string | null;
   viewTab: 'main' | 'features3d' | 'smart_annotation';
-  engine: 'legacy_smart' | 'experimental_v026';
+  engine: 'v3_aag' | 'legacy_smart' | 'experimental_v026';
   drawing?: any;
 };
 
@@ -11,7 +11,7 @@ export function readWorkspace(storage: Storage, userId: string): WorkspaceLocati
     const value = JSON.parse(storage.getItem(`cad-workspace:${userId}`) || 'null');
     if (!value || value.version !== 1 || typeof value.modelId !== 'string' || !value.modelId) return null;
     if (!['main', 'features3d', 'smart_annotation'].includes(value.viewTab)) return null;
-    if (!['legacy_smart', 'experimental_v026'].includes(value.engine)) return null;
+    if (!['v3_aag', 'legacy_smart', 'experimental_v026'].includes(value.engine)) return null;
     return { modelId: value.modelId, partId: typeof value.partId === 'string' ? value.partId : null,
       viewTab: value.viewTab, engine: value.engine, drawing: value.drawing || null };
   } catch { return null; }

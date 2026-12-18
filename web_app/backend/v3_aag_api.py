@@ -516,16 +516,20 @@ def render_drawing_v3(
             files_urls[key] = _file_url_from_output(bridge, fp)
 
     return {
+        "success": bool(res.get("success", True)),
         "engine_id": ENGINE_ID,
         "render_id": render_id,
         "model_id": model_id,
         "part_id": part_id,
+        "part_name": str(body.get("part_name") or part_id),
         "files": files_urls,
         "views": res.get("views"),
         "paper_scale": res.get("paper_scale"),
+        "paper_scale_label": res.get("paper_scale_label"),
         "layout_strategy": res.get("layout_strategy"),
         "audit": res.get("audit"),
-        "archived_snapshot_id": res.get("archived_snapshot_id"),
+        "archived": res.get("archived"),
+        "archived_snapshot_id": (res.get("archived") or {}).get("snapshot_id"),
     }
 
 
