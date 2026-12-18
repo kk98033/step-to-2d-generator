@@ -42,7 +42,15 @@ from web_app.backend.admin_log_service import load_operation_replay_source
 from web_app.backend.presence_service import presence_service
 from web_app.backend.request_audit import audit_context
 from web_app.backend.stress_test_service import StressTestService
+from pathlib import Path
 from web_app.backend.runtime_control_service import RuntimeControlService
+from web_app.backend.stress_capacity_policy import CAD_CONCURRENCY_CEILING
+from web_app.backend.v3_aag_api import (
+    V3RuntimeBridge,
+    configure_v3_runtime_bridge,
+    get_v3_active_jobs_snapshot,
+    router as v3_aag_router,
+)
 
 app = FastAPI(
     title="FORCECON STEP-to-2D API",
@@ -71,6 +79,7 @@ app.add_middleware(
 app.add_middleware(AuthenticationMiddleware)
 app.include_router(account_router)
 app.include_router(case_library_router)
+app.include_router(v3_aag_router)
 
 @app.middleware("http")
 async def add_no_cache_header(request, call_next):
@@ -81,6 +90,7 @@ async def add_no_cache_header(request, call_next):
             and not request.query_params
         )
         or request.url.path.startswith("/api/tolerance/audit/model-preview/")
+        or request.url.path.startswith("/api/v3/reference-drawing/")
     )
     if cacheable_visual:
         response.headers["Cache-Control"] = "private, max-age=86400"
@@ -98,8 +108,9 @@ jobs: Dict[str, Dict[str, Any]] = {}
 jobs_lock = threading.RLock()
 ACTIVE_JOB_STATUSES = {"queued", "processing", "finalizing"}
 _initial_concurrency_limits = identity_store.cad_concurrency_limits()
-ANALYSIS_MAX_WORKERS = _initial_concurrency_limits["hard_limit"]
-ANNOTATION_MAX_CONCURRENCY = _initial_concurrency_limits["hard_limit"]
+# Threads are created lazily; actual admission remains governed by saved limits.
+ANALYSIS_MAX_WORKERS = CAD_CONCURRENCY_CEILING
+ANNOTATION_MAX_CONCURRENCY = CAD_CONCURRENCY_CEILING
 executor = ThreadPoolExecutor(max_workers=ANALYSIS_MAX_WORKERS, thread_name_prefix="cad-analysis")
 annotation_executor = ThreadPoolExecutor(
     max_workers=ANNOTATION_MAX_CONCURRENCY,
@@ -210,6 +221,40 @@ def _reject_heavy_work_during_exclusive_stress_test() -> None:
                 "run_id": stress_test_service.active_run_id,
             },
         )
+
+
+def _resolve_part_step_for_v3(model_id: str, part_id: str) -> Path:
+    output_dir = _safe_output_dir(model_id)
+    _safe_part_id(part_id)
+    stp_candidates = [
+        os.path.join(output_dir, "_parts", f"{part_id}.stp"),
+        os.path.join(output_dir, "_parts", f"{part_id}.step"),
+        os.path.join(output_dir, f"{part_id}.stp"),
+        os.path.join(output_dir, f"{part_id}.step"),
+        os.path.join(MODELS_DIR, f"{model_id}.stp"),
+        os.path.join(MODELS_DIR, f"{model_id}.step"),
+        os.path.join(MODELS_DIR, f"{model_id.replace('_batch', '')}.stp"),
+        os.path.join(MODELS_DIR, f"{model_id.replace('_batch', '')}.step"),
+    ]
+    hit = next((p for p in stp_candidates if os.path.exists(p)), None)
+    if not hit:
+        raise HTTPException(status_code=404, detail=f"STEP file for {model_id}/{part_id} not found")
+    return Path(hit)
+
+
+configure_v3_runtime_bridge(
+    V3RuntimeBridge(
+        output_root=Path(OUTPUT_DIR),
+        models_root=Path(MODELS_DIR),
+        analysis_slots=analysis_slots,
+        annotation_slots=annotation_slots,
+        analysis_capacity_fn=_analysis_capacity,
+        annotation_capacity_fn=_annotation_capacity,
+        reject_heavy_fn=_reject_heavy_work_during_exclusive_stress_test,
+        assert_model_access_fn=lambda user, mid: assert_model_access(user, mid),
+        resolve_step_fn=_resolve_part_step_for_v3,
+    )
+)
 
 
 def _utc_iso() -> str:
@@ -438,8 +483,20 @@ def _require_experimental_engine_admin(current_user: CurrentUser) -> None:
         raise HTTPException(
             status_code=403,
             detail={
-                "code": "EXPERIMENTAL_ENGINE_ADMIN_ONLY",
-                "message": "新版繪圖引擎目前僅限管理員使用",
+                "code": "ARCHIVE_ENGINE_ADMIN_ONLY",
+                "message": "已封存舊版繪圖引擎 [Archive] 僅限管理員使用，請使用最新版 V3 AAG 引擎",
+            },
+        )
+
+
+def _require_archive_engine_admin(current_user: CurrentUser, engine: str) -> None:
+    if not getattr(current_user, "is_admin", False):
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "ARCHIVE_ENGINE_ADMIN_ONLY",
+                "engine": engine,
+                "message": f"舊版引擎 {engine} [Archive] 僅限管理員存取，一般用戶請使用最新版 V3 AAG 引擎",
             },
         )
 
@@ -3150,10 +3207,10 @@ def _submit_custom_annotation_drawing(
     if candidate_engine not in {"legacy_smart", "experimental_v026"}:
         raise HTTPException(
             status_code=400,
-            detail="candidate_engine must be legacy_smart or experimental_v026",
+            detail="candidate_engine must be legacy_smart or experimental_v026 (use /api/v3/render for V3 AAG)",
         )
-    if candidate_engine == "experimental_v026":
-        _require_experimental_engine_admin(current_user)
+    # Both V1 (legacy_smart) and V2 (experimental_v026) are now archived and admin-only!
+    _require_archive_engine_admin(current_user, candidate_engine)
     mismatched_rules = [
         str(record.get("rule_id") or record.get("id") or "")
         for record in feature_records
@@ -3480,12 +3537,19 @@ def get_annotation_job(job_id: str, current_user: CurrentUser = Depends(require_
 
 class AdminStressTestRequest(BaseModel):
     fixture_id: str
-    engine: Literal["legacy_smart", "experimental_v026"] = "legacy_smart"
-    test_mode: Literal["annotation_capacity", "auto_dual_capacity"] = "annotation_capacity"
-    max_concurrency: int = Field(default=16, ge=1, le=32)
+    engine: Literal["v3_aag", "legacy_smart", "experimental_v026"] = "v3_aag"
+    test_mode: Literal["annotation_capacity", "auto_dual_capacity"] = "auto_dual_capacity"
+    max_concurrency: int = Field(default=8, ge=1, le=32)
     rounds: int = Field(default=2, ge=1, le=5)
-    job_timeout_seconds: int = Field(default=900, ge=30, le=3600)
+    job_timeout_seconds: int = Field(default=600, ge=30, le=3600)
     exclusive: bool = True
+
+
+class AdminAutoSafeCapacityRequest(BaseModel):
+    fixture_id: Optional[str] = None
+    engine: Literal["v3_aag", "legacy_smart", "experimental_v026"] = "v3_aag"
+    exclusive: bool = True
+    rounds: int = Field(default=2, ge=1, le=3)
 
 
 class AdminMaintenanceRequest(BaseModel):
@@ -3497,6 +3561,10 @@ class AdminRestartRequest(BaseModel):
     force: bool = False
 
 
+class AdminApplyCapacityRequest(BaseModel):
+    mode: Literal['recommendation', 'verified_peak'] = 'recommendation'
+
+
 def _active_heavy_job_summary() -> Dict[str, int]:
     with jobs_lock:
         analysis_count = sum(job.get("status") in ACTIVE_JOB_STATUSES for job in jobs.values())
@@ -3504,6 +3572,9 @@ def _active_heavy_job_summary() -> Dict[str, int]:
         annotation_count = sum(
             job.get("status") in ANNOTATION_ACTIVE_STATUSES for job in annotation_jobs.values()
         )
+    v3_jobs = get_v3_active_jobs_snapshot()
+    analysis_count += sum(j.get("kind") == "analysis" for j in v3_jobs)
+    annotation_count += sum(j.get("kind") == "annotation" for j in v3_jobs)
     return {"analysis": int(analysis_count), "annotation": int(annotation_count)}
 
 
@@ -3515,7 +3586,8 @@ def system_status(current_user: CurrentUser = Depends(require_user)):
         analysis = [dict(job) for job in jobs.values() if job.get("status") in ACTIVE_JOB_STATUSES]
     with annotation_state_lock:
         annotations = [dict(job) for job in annotation_jobs.values() if job.get("status") in ANNOTATION_ACTIVE_STATUSES]
-    active = analysis + annotations
+    v3_active = get_v3_active_jobs_snapshot()
+    active = analysis + annotations + v3_active
     executing = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") != "queued"}
     queued = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") == "queued"}
     return {"status": "ok", "maintenance_mode": runtime_control_service.maintenance_mode,
@@ -3556,15 +3628,19 @@ def _interrupt_active_jobs_for_forced_restart() -> None:
 @app.get("/api/admin/runtime")
 def admin_runtime_status(admin: CurrentUser = Depends(require_admin)):
     active = _active_heavy_job_summary()
+    v3_jobs = get_v3_active_jobs_snapshot()
     with jobs_lock:
         analysis_queued = sum(job.get("status") == "queued" for job in jobs.values())
     with annotation_state_lock:
         annotation_queued = sum(job.get("status") == "queued" for job in annotation_jobs.values())
+    analysis_queued += sum(j.get("kind") == "analysis" and j.get("status") == "queued" for j in v3_jobs)
+    annotation_queued += sum(j.get("kind") == "annotation" and j.get("status") == "queued" for j in v3_jobs)
     return {
         "status": "ok",
         "runtime": runtime_control_service.snapshot(),
         "concurrency": identity_store.cad_concurrency_limits(),
         "active_heavy_jobs": active,
+        "v3_active_jobs": v3_jobs,
         "queued_jobs": {"analysis": analysis_queued, "annotation": annotation_queued},
         "active_slots": {
             "analysis": analysis_slots.active,
@@ -3760,12 +3836,56 @@ def admin_stress_test_config(admin: CurrentUser = Depends(require_admin)):
     return {
         "status": "ok",
         "fixtures": stress_test_service.fixture_catalog(),
+        "host_profile": stress_test_service.host_profile(probe_limit=STRESS_TEST_PROBE_LIMIT),
         "concurrency": settings,
         "probe_max_concurrency": STRESS_TEST_PROBE_LIMIT,
         "active_run_id": stress_test_service.active_run_id,
         "exclusive_mode": stress_test_service.exclusive_mode,
         "active_heavy_jobs": _active_heavy_job_summary(),
     }
+
+
+@app.post("/api/admin/stress-tests/auto-safe")
+def admin_start_auto_safe_stress_test(
+    payload: Optional[AdminAutoSafeCapacityRequest] = Body(default=None),
+    request: Request = None,
+    admin: CurrentUser = Depends(require_admin),
+):
+    """One-click auto safe capacity detection for this host (defaults to V3 AAG dual-pool)."""
+    req = payload or AdminAutoSafeCapacityRequest()
+    settings = identity_store.cad_concurrency_limits()
+    profile = stress_test_service.host_profile(probe_limit=STRESS_TEST_PROBE_LIMIT)
+    fixture_id = req.fixture_id or profile.get("default_fixture_id")
+    if not fixture_id:
+        raise HTTPException(
+            status_code=400,
+            detail="模型目錄目前沒有可供自動檢測的 STEP 模型，請先上傳至少一個模型。",
+        )
+    active = _active_heavy_job_summary()
+    if req.exclusive and any(active.values()):
+        raise HTTPException(status_code=409, detail={
+            "code": "HEAVY_JOBS_ACTIVE",
+            "message": "請等待現有模型分析與智慧標註工作完成後再執行一鍵安全檢測",
+            "active_heavy_jobs": active,
+        })
+    health_url = f"{str(request.base_url).rstrip('/')}/api/health"
+    probe_ceiling = max(2, min(STRESS_TEST_PROBE_LIMIT, int(profile.get("recommended_probe_ceiling") or 6)))
+    try:
+        run = stress_test_service.start(
+            fixture_id=fixture_id,
+            engine=req.engine,
+            test_mode="auto_dual_capacity",
+            max_concurrency=probe_ceiling,
+            rounds=req.rounds,
+            job_timeout_seconds=600,
+            health_url=health_url,
+            settings_before=settings,
+            exclusive=req.exclusive,
+            requested_by=admin.id,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": "ok", "run": run, "host_profile": profile}
 
 
 @app.get("/api/admin/stress-tests")
@@ -3841,36 +3961,31 @@ def admin_stop_stress_test(run_id: str, admin: CurrentUser = Depends(require_adm
 @app.post("/api/admin/stress-tests/{run_id}/apply-recommendation")
 def admin_apply_stress_recommendation(
     run_id: str,
+    payload: Optional[AdminApplyCapacityRequest] = Body(default=None),
     admin: CurrentUser = Depends(require_admin),
 ):
+    if stress_test_service.active_run_id:
+        raise HTTPException(status_code=409, detail='壓力測試執行中，請完成後再套用容量。')
     try:
-        recommendation = stress_test_service.recommendation(run_id)
-    except (ValueError, RuntimeError) as exc:
+        selection = stress_test_service.capacity_selection(run_id, payload.mode if isinstance(payload, AdminApplyCapacityRequest) else 'recommendation')
+    except (ValueError, RuntimeError, TypeError, KeyError, OSError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     current = identity_store.cad_concurrency_limits()
-    recommended_analysis = int(recommendation.get("recommended_analysis_concurrency") or 0)
-    recommended_annotation = int(
-        recommendation.get("recommended_annotation_concurrency")
-        or recommendation.get("recommended_active_heavy_users")
-        or 0
-    )
-    if recommended_analysis <= 0:
-        recommended_analysis = current["analysis_max_concurrency"]
-    if not (
-        1 <= recommended_analysis <= current["hard_limit"]
-        and 1 <= recommended_annotation <= current["hard_limit"]
-    ):
-        raise HTTPException(status_code=409, detail="Stress-test recommendation is outside the deployment limit")
+    recommended_analysis = selection['analysis_max_concurrency'] or current['analysis_max_concurrency']
+    recommended_annotation = selection['annotation_max_concurrency']
     settings = identity_store.set_cad_concurrency_limits(
         recommended_analysis,
         recommended_annotation,
         admin.id,
+        verified_hard_limit=max(recommended_analysis, recommended_annotation),
     )
     return {
         "status": "ok",
         "applied_from_run_id": run_id,
         "settings": settings,
-        "scope": "analysis_and_annotation" if recommendation.get("recommended_analysis_concurrency") else "annotation_max_concurrency",
+        "scope": selection['scope'],
+        "mode": selection['mode'],
+        "restart_required": False,
     }
 
 
@@ -4070,9 +4185,9 @@ def get_candidate_annotation_rules(
     refresh: bool = False,
     current_user: CurrentUser = Depends(require_user),
 ):
-    if engine == "experimental_v026":
-        _require_experimental_engine_admin(current_user)
-    elif refresh and not current_user.is_admin:
+    # Both legacy_smart (V1) and experimental_v026 (V2) are now archived and admin-only!
+    _require_archive_engine_admin(current_user, engine)
+    if refresh and not current_user.is_admin:
         raise HTTPException(status_code=403, detail="Administrator access required for re-analysis")
     assert_model_access(current_user, model_id)
     return _candidate_annotation_rules_impl(

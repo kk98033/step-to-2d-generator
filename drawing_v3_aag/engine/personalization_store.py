@@ -1,0 +1,671 @@
+"""Phase 4A: Isolated SQLite personalization store for V3 (never touches main DB).
+
+Stores:
+  - Engineer profile preferences (tolerance display format: LIMITS vs ISO_CLASS)
+  - Customer / project scopes
+  - Curated personal GOLD tolerance cases (with adoption count & recency)
+  - Feature selection habit statistics (auto-precheck + preferred view/side)
+  - Completed drawing structural snapshots (Clone-from-Similar-Drawing)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _signature_similarity(sig_a: dict[str, Any], sig_b: dict[str, Any]) -> float:
+    """Compute 0..1 structural similarity between two V3 structural signatures."""
+    if not sig_a or not sig_b:
+        return 0.0
+    score = 0.0
+    # 1. Part family match (0.30)
+    if sig_a.get("part_family") == sig_b.get("part_family"):
+        score += 0.30
+    # 2. Sorted bounding box ratio similarity (0.30)
+    ba = sig_a.get("sorted_bbox_mm") or []
+    bb = sig_b.get("sorted_bbox_mm") or []
+    if len(ba) == 3 and len(bb) == 3:
+        ratios = []
+        for x, y in zip(ba, bb):
+            hi = max(abs(float(x)), abs(float(y)), 1e-3)
+            ratios.append(1.0 - min(1.0, abs(float(x) - float(y)) / hi))
+        score += 0.30 * (sum(ratios) / 3.0)
+    # 3. Role histogram cosine similarity (0.25)
+    ra = sig_a.get("role_histogram") or {}
+    rb = sig_b.get("role_histogram") or {}
+    keys = set(ra) | set(rb)
+    if keys:
+        dot = sum(float(ra.get(k, 0)) * float(rb.get(k, 0)) for k in keys)
+        na = math.sqrt(sum(float(ra.get(k, 0)) ** 2 for k in keys))
+        nb = math.sqrt(sum(float(rb.get(k, 0)) ** 2 for k in keys))
+        if na > 0 and nb > 0:
+            score += 0.25 * (dot / (na * nb))
+    # 4. Diameter set overlap (0.15)
+    da = sig_a.get("diameters_mm") or []
+    db = sig_b.get("diameters_mm") or []
+    if da and db:
+        matched = 0
+        for v in da:
+            if any(abs(float(v) - float(w)) <= max(0.25, float(v) * 0.05) for w in db):
+                matched += 1
+        score += 0.15 * (matched / max(len(da), len(db)))
+    elif not da and not db:
+        score += 0.15
+    return round(min(1.0, score), 4)
+
+
+class V3PersonalizationStore:
+    def __init__(self, db_path: Path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS v3_profiles (
+                    profile_id TEXT PRIMARY KEY,
+                    display_name TEXT NOT NULL,
+                    tolerance_display_format TEXT NOT NULL DEFAULT 'LIMITS',
+                    default_material_process TEXT NOT NULL DEFAULT 'UNSPECIFIED',
+                    default_customer_id TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS v3_customers (
+                    customer_id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(profile_id, name)
+                );
+                CREATE TABLE IF NOT EXISTS v3_personal_cases (
+                    case_id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL,
+                    customer_id TEXT,
+                    part_name TEXT NOT NULL,
+                    part_family TEXT NOT NULL,
+                    material_process TEXT NOT NULL,
+                    fit_function TEXT NOT NULL,
+                    measurement_role TEXT NOT NULL,
+                    dim_type TEXT NOT NULL,
+                    nominal_value REAL NOT NULL,
+                    face_signature TEXT NOT NULL DEFAULT '',
+                    tolerance_config_json TEXT NOT NULL,
+                    source_drawing TEXT NOT NULL DEFAULT '',
+                    render_id TEXT NOT NULL DEFAULT '',
+                    adopted_count INTEGER NOT NULL DEFAULT 1,
+                    last_used_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS v3_selection_habits (
+                    profile_id TEXT NOT NULL,
+                    part_family TEXT NOT NULL,
+                    measurement_role TEXT NOT NULL,
+                    selected_count INTEGER NOT NULL DEFAULT 0,
+                    shown_count INTEGER NOT NULL DEFAULT 0,
+                    total_instances_selected INTEGER NOT NULL DEFAULT 0,
+                    preferred_view TEXT,
+                    preferred_side TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (profile_id, part_family, measurement_role)
+                );
+                CREATE TABLE IF NOT EXISTS v3_customer_selection_habits (
+                    profile_id TEXT NOT NULL,
+                    customer_id TEXT NOT NULL,
+                    part_family TEXT NOT NULL,
+                    measurement_role TEXT NOT NULL,
+                    selected_count INTEGER NOT NULL DEFAULT 0,
+                    shown_count INTEGER NOT NULL DEFAULT 0,
+                    total_instances_selected INTEGER NOT NULL DEFAULT 0,
+                    preferred_view TEXT,
+                    preferred_side TEXT,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (profile_id, customer_id, part_family, measurement_role)
+                );
+                CREATE TABLE IF NOT EXISTS v3_drawing_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL,
+                    customer_id TEXT,
+                    part_name TEXT NOT NULL,
+                    part_family TEXT NOT NULL,
+                    material_process TEXT NOT NULL,
+                    render_id TEXT NOT NULL DEFAULT '',
+                    structural_signature_json TEXT NOT NULL,
+                    selections_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS v3_demonstration_rules (
+                    rule_id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL,
+                    customer_id TEXT,
+                    part_family TEXT NOT NULL,
+                    source_part_name TEXT NOT NULL,
+                    measurement_role TEXT NOT NULL,
+                    dim_type TEXT NOT NULL,
+                    face_signatures_json TEXT NOT NULL,
+                    preferred_view TEXT,
+                    preferred_side TEXT,
+                    fit_function TEXT NOT NULL DEFAULT 'AUTO',
+                    tolerance_config_json TEXT,
+                    used_count INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            # Safe migrations for existing v3_personal.db
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_personal_cases)").fetchall()}
+            if "render_id" not in cols:
+                conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN render_id TEXT NOT NULL DEFAULT ''")
+            h_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_selection_habits)").fetchall()}
+            if "total_instances_selected" not in h_cols:
+                conn.execute(
+                    "ALTER TABLE v3_selection_habits ADD COLUMN total_instances_selected INTEGER NOT NULL DEFAULT 0"
+                )
+            s_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_drawing_snapshots)").fetchall()}
+            if "render_id" not in s_cols:
+                conn.execute(
+                    "ALTER TABLE v3_drawing_snapshots ADD COLUMN render_id TEXT NOT NULL DEFAULT ''"
+                )
+            # Ensure default engineer profile exists
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO v3_profiles (profile_id, display_name, tolerance_display_format, default_material_process, updated_at)
+                VALUES ('default_engineer', '預設工程師', 'LIMITS', 'UNSPECIFIED', ?)
+                """,
+                (_utc_now(),),
+            )
+
+    # --- Profile & Preferences ---
+    def get_profile(self, profile_id: str = "default_engineer") -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM v3_profiles WHERE profile_id = ?", (profile_id,)).fetchone()
+            if not row:
+                now = _utc_now()
+                conn.execute(
+                    "INSERT INTO v3_profiles (profile_id, display_name, tolerance_display_format, default_material_process, updated_at) VALUES (?, ?, 'LIMITS', 'UNSPECIFIED', ?)",
+                    (profile_id, profile_id, now),
+                )
+                row = conn.execute("SELECT * FROM v3_profiles WHERE profile_id = ?", (profile_id,)).fetchone()
+            return dict(row)
+
+    def update_profile(
+        self,
+        profile_id: str = "default_engineer",
+        *,
+        display_name: str | None = None,
+        tolerance_display_format: str | None = None,
+        default_material_process: str | None = None,
+        default_customer_id: str | None = None,
+    ) -> dict[str, Any]:
+        cur = self.get_profile(profile_id)
+        fmt = tolerance_display_format if tolerance_display_format in ("LIMITS", "ISO_CLASS") else cur["tolerance_display_format"]
+        mat = default_material_process or cur["default_material_process"]
+        dname = display_name or cur["display_name"]
+        cid = default_customer_id if default_customer_id is not None else cur["default_customer_id"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE v3_profiles
+                SET display_name = ?, tolerance_display_format = ?, default_material_process = ?, default_customer_id = ?, updated_at = ?
+                WHERE profile_id = ?
+                """,
+                (dname, fmt, mat, cid, _utc_now(), profile_id),
+            )
+        return self.get_profile(profile_id)
+
+    # --- Customers ---
+    def list_customers(self, profile_id: str = "default_engineer") -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM v3_customers WHERE profile_id = ? ORDER BY name ASC",
+                (profile_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_customer(self, name: str, profile_id: str = "default_engineer", notes: str = "") -> dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("客戶名稱不可空白")
+        cid = f"cust_{uuid.uuid4().hex[:8]}"
+        now = _utc_now()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM v3_customers WHERE profile_id = ? AND name = ?",
+                (profile_id, clean),
+            ).fetchone()
+            if existing:
+                return dict(existing)
+            conn.execute(
+                "INSERT INTO v3_customers (customer_id, profile_id, name, notes, created_at) VALUES (?, ?, ?, ?, ?)",
+                (cid, profile_id, clean, notes, now),
+            )
+            row = conn.execute("SELECT * FROM v3_customers WHERE customer_id = ?", (cid,)).fetchone()
+            return dict(row)
+
+    # --- Personal Curated GOLD Cases ---
+    def archive_personal_case(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        part_name: str,
+        part_family: str,
+        material_process: str,
+        fit_function: str,
+        measurement_role: str,
+        dim_type: str,
+        nominal_value: float,
+        tolerance_config: dict[str, Any],
+        face_signature: str = "",
+        source_drawing: str = "",
+        render_id: str = "",
+    ) -> dict[str, Any]:
+        """Archive or reinforce a personal GOLD tolerance case (bumps adopted_count if identical)."""
+        tol_json = json.dumps(tolerance_config, sort_keys=True, ensure_ascii=False)
+        now = _utc_now()
+        with self._connect() as conn:
+            # Check if an identical case exists for this profile+customer+role+nominal+tol
+            rows = conn.execute(
+                """
+                SELECT * FROM v3_personal_cases
+                WHERE profile_id = ? AND IFNULL(customer_id, '') = IFNULL(?, '')
+                  AND part_family = ? AND material_process = ? AND measurement_role = ?
+                  AND dim_type = ? AND ABS(nominal_value - ?) < 0.02
+                  AND tolerance_config_json = ?
+                """,
+                (profile_id, customer_id, part_family, material_process, measurement_role, dim_type, float(nominal_value), tol_json),
+            ).fetchall()
+            if rows:
+                cid = rows[0]["case_id"]
+                conn.execute(
+                    "UPDATE v3_personal_cases SET adopted_count = adopted_count + 1, last_used_at = ?, part_name = ?, render_id = CASE WHEN ? != '' THEN ? ELSE render_id END WHERE case_id = ?",
+                    (now, part_name, render_id, render_id, cid),
+                )
+                row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
+                return self._hydrate_case(dict(row))
+
+            cid = f"pcase_{uuid.uuid4().hex[:10]}"
+            conn.execute(
+                """
+                INSERT INTO v3_personal_cases (
+                    case_id, profile_id, customer_id, part_name, part_family, material_process,
+                    fit_function, measurement_role, dim_type, nominal_value, face_signature,
+                    tolerance_config_json, source_drawing, render_id, adopted_count, last_used_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    cid, profile_id, customer_id, part_name, part_family, material_process,
+                    fit_function, measurement_role, dim_type, float(nominal_value), face_signature,
+                    tol_json, source_drawing or part_name, render_id, now, now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
+            return self._hydrate_case(dict(row))
+
+    @staticmethod
+    def _hydrate_case(row: dict[str, Any]) -> dict[str, Any]:
+        row["tolerance_config"] = json.loads(row.pop("tolerance_config_json"))
+        return row
+
+    def list_personal_cases(self, profile_id: str = "default_engineer", customer_id: str | None = None) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if customer_id:
+                rows = conn.execute(
+                    "SELECT * FROM v3_personal_cases WHERE profile_id = ? AND customer_id = ? ORDER BY last_used_at DESC",
+                    (profile_id, customer_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM v3_personal_cases WHERE profile_id = ? ORDER BY last_used_at DESC",
+                    (profile_id,),
+                ).fetchall()
+            return [self._hydrate_case(dict(r)) for r in rows]
+
+    def delete_personal_case(self, case_id: str, profile_id: str = "default_engineer") -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM v3_personal_cases WHERE case_id = ? AND profile_id = ?",
+                (case_id, profile_id),
+            )
+            return cur.rowcount > 0
+
+    # --- Feature Selection Habits (Auto-Precheck + Preferred View/Side + Customer Scopes) ---
+    def record_selection_habits(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        part_family: str,
+        shown_intents: Sequence[dict[str, Any]],
+        selected_items: Sequence[dict[str, Any]],
+    ) -> None:
+        sel_by_id = {str(s.get("intent_id")): s for s in selected_items}
+        role_shown: dict[str, int] = {}
+        role_sel: dict[str, tuple[int, str | None, str | None]] = {}
+
+        for intent in shown_intents:
+            role = str(intent.get("measurement_role") or "UNKNOWN")
+            role_shown[role] = role_shown.get(role, 0) + 1
+            if intent["intent_id"] in sel_by_id:
+                s = sel_by_id[intent["intent_id"]]
+                cnt, _, _ = role_sel.get(role, (0, None, None))
+                role_sel[role] = (
+                    cnt + 1,
+                    s.get("view") or intent.get("preferred_view"),
+                    s.get("side") or intent.get("default_side"),
+                )
+
+        now = _utc_now()
+        with self._connect() as conn:
+            for role, _sh_cnt in role_shown.items():
+                sel_cnt, pview, pside = role_sel.get(role, (0, None, None))
+                inc_shown = 1
+                inc_sel = 1 if sel_cnt > 0 else 0
+                inc_inst = int(sel_cnt)
+
+                # 1. Update general personal habit
+                existing = conn.execute(
+                    "SELECT * FROM v3_selection_habits WHERE profile_id = ? AND part_family = ? AND measurement_role = ?",
+                    (profile_id, part_family, role),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE v3_selection_habits
+                        SET selected_count = selected_count + ?, shown_count = shown_count + ?,
+                            total_instances_selected = total_instances_selected + ?,
+                            preferred_view = COALESCE(?, preferred_view),
+                            preferred_side = COALESCE(?, preferred_side),
+                            updated_at = ?
+                        WHERE profile_id = ? AND part_family = ? AND measurement_role = ?
+                        """,
+                        (inc_sel, inc_shown, inc_inst, pview, pside, now, profile_id, part_family, role),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO v3_selection_habits (
+                            profile_id, part_family, measurement_role, selected_count, shown_count,
+                            total_instances_selected, preferred_view, preferred_side, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (profile_id, part_family, role, inc_sel, inc_shown, inc_inst, pview, pside, now),
+                    )
+
+                # 2. Also update customer-scoped habit if drawing for a specific customer
+                if customer_id:
+                    c_existing = conn.execute(
+                        """
+                        SELECT * FROM v3_customer_selection_habits
+                        WHERE profile_id = ? AND customer_id = ? AND part_family = ? AND measurement_role = ?
+                        """,
+                        (profile_id, customer_id, part_family, role),
+                    ).fetchone()
+                    if c_existing:
+                        conn.execute(
+                            """
+                            UPDATE v3_customer_selection_habits
+                            SET selected_count = selected_count + ?, shown_count = shown_count + ?,
+                                total_instances_selected = total_instances_selected + ?,
+                                preferred_view = COALESCE(?, preferred_view),
+                                preferred_side = COALESCE(?, preferred_side),
+                                updated_at = ?
+                            WHERE profile_id = ? AND customer_id = ? AND part_family = ? AND measurement_role = ?
+                            """,
+                            (inc_sel, inc_shown, inc_inst, pview, pside, now, profile_id, customer_id, part_family, role),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO v3_customer_selection_habits (
+                                profile_id, customer_id, part_family, measurement_role, selected_count,
+                                shown_count, total_instances_selected, preferred_view, preferred_side, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (profile_id, customer_id, part_family, role, inc_sel, inc_shown, inc_inst, pview, pside, now),
+                        )
+
+    def get_habit_defaults(
+        self,
+        profile_id: str,
+        part_family: str,
+        customer_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM v3_selection_habits WHERE profile_id = ? AND part_family = ?",
+                (profile_id, part_family),
+            ).fetchall()
+            cust_map: dict[str, Any] = {}
+            if customer_id:
+                c_rows = conn.execute(
+                    """
+                    SELECT * FROM v3_customer_selection_habits
+                    WHERE profile_id = ? AND customer_id = ? AND part_family = ?
+                    """,
+                    (profile_id, customer_id, part_family),
+                ).fetchall()
+                cust_map = {str(r["measurement_role"]): r for r in c_rows}
+
+            all_roles = {str(r["measurement_role"]) for r in rows} | set(cust_map.keys())
+            p_map = {str(r["measurement_role"]): r for r in rows}
+            out: dict[str, dict[str, Any]] = {}
+            for role in all_roles:
+                pr = p_map.get(role)
+                cr = cust_map.get(role)
+                p_shown = int(pr["shown_count"]) if pr else 0
+                p_sel = int(pr["selected_count"]) if pr else 0
+                p_inst = int(pr["total_instances_selected"]) if (pr and "total_instances_selected" in pr.keys()) else p_sel
+                c_shown = int(cr["shown_count"]) if cr else 0
+                c_sel = int(cr["selected_count"]) if cr else 0
+                c_inst = int(cr["total_instances_selected"]) if cr else 0
+
+                eff_shown = c_shown if c_shown > 0 else max(1, p_shown)
+                eff_sel = c_sel if c_shown > 0 else p_sel
+                rate = eff_sel / max(1, eff_shown)
+                avg_inst = (
+                    (c_inst / max(1, c_sel)) if c_sel > 0
+                    else ((p_inst / max(1, p_sel)) if p_sel > 0 else 1.0)
+                )
+                out[role] = {
+                    "selected_count": p_sel,
+                    "shown_count": p_shown,
+                    "selection_rate": round(rate, 3),
+                    "customer_selected_count": c_sel,
+                    "customer_shown_count": c_shown,
+                    "avg_instances": round(max(1.0, avg_inst), 2),
+                    "auto_precheck": (c_shown >= 1 and (c_sel / max(1, c_shown)) >= 0.65) or (p_shown >= 2 and (p_sel / max(1, p_shown)) >= 0.70),
+                    "preferred_view": (cr["preferred_view"] if (cr and cr["preferred_view"]) else (pr["preferred_view"] if pr else None)),
+                    "preferred_side": (cr["preferred_side"] if (cr and cr["preferred_side"]) else (pr["preferred_side"] if pr else None)),
+                }
+            return out
+
+    # --- Drawing Snapshots (Clone from Similar Drawing) ---
+    def save_drawing_snapshot(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        part_name: str,
+        part_family: str,
+        material_process: str,
+        structural_signature: dict[str, Any],
+        selections: Sequence[dict[str, Any]],
+        render_id: str = "",
+    ) -> dict[str, Any]:
+        sid = f"snap_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO v3_drawing_snapshots (
+                    snapshot_id, profile_id, customer_id, part_name, part_family,
+                    material_process, render_id, structural_signature_json, selections_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid, profile_id, customer_id, part_name, part_family, material_process, render_id,
+                    json.dumps(structural_signature, ensure_ascii=False),
+                    json.dumps(list(selections), ensure_ascii=False),
+                    now,
+                ),
+            )
+            return {"snapshot_id": sid, "part_name": part_name, "render_id": render_id, "created_at": now}
+
+    def find_similar_drawings(
+        self,
+        structural_signature: dict[str, Any],
+        *,
+        profile_id: str = "default_engineer",
+        min_similarity: float = 0.72,
+        limit: int = 3,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? ORDER BY created_at DESC LIMIT 60",
+                (profile_id,),
+            ).fetchall()
+            cust_map = {
+                str(c["customer_id"]): str(c["name"])
+                for c in conn.execute("SELECT customer_id, name FROM v3_customers WHERE profile_id = ?", (profile_id,)).fetchall()
+            }
+        matches: list[dict[str, Any]] = []
+        for r in rows:
+            sig = json.loads(r["structural_signature_json"])
+            sim = _signature_similarity(structural_signature, sig)
+            if sim >= min_similarity:
+                rid = str(r["render_id"] or "") if "render_id" in r.keys() else ""
+                cid = r["customer_id"]
+                matches.append({
+                    "snapshot_id": r["snapshot_id"],
+                    "part_name": r["part_name"],
+                    "part_family": r["part_family"],
+                    "customer_id": cid,
+                    "customer_name": cust_map.get(str(cid), "個人通用") if cid else "個人通用",
+                    "material_process": r["material_process"],
+                    "render_id": rid,
+                    "structural_signature": sig,
+                    "similarity": sim,
+                    "selections": json.loads(r["selections_json"]),
+                    "created_at": r["created_at"],
+                })
+        # Prefer highest similarity, and newest snapshot first on ties!
+        matches.sort(key=lambda m: (m["similarity"], m["created_at"]), reverse=True)
+        return matches[:limit]
+
+    # --- Learn-by-Demonstration Rules (Engineer × Customer AAG Topology Rules) ---
+    def save_demonstration_rule(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        part_family: str,
+        source_part_name: str,
+        measurement_role: str,
+        dim_type: str,
+        face_signatures: Sequence[dict[str, Any]],
+        preferred_view: str | None = None,
+        preferred_side: str | None = None,
+        fit_function: str = "AUTO",
+        tolerance_config: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        sigs_json = json.dumps(list(face_signatures), sort_keys=True, ensure_ascii=False)
+        tol_json = json.dumps(tolerance_config, sort_keys=True, ensure_ascii=False) if tolerance_config else None
+        now = _utc_now()
+        with self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM v3_demonstration_rules
+                WHERE profile_id = ? AND IFNULL(customer_id, '') = IFNULL(?, '')
+                  AND part_family = ? AND measurement_role = ? AND face_signatures_json = ?
+                """,
+                (profile_id, customer_id, part_family, measurement_role, sigs_json),
+            ).fetchone()
+            if existing:
+                rid = existing["rule_id"]
+                conn.execute(
+                    """
+                    UPDATE v3_demonstration_rules
+                    SET used_count = used_count + 1, preferred_view = COALESCE(?, preferred_view),
+                        preferred_side = COALESCE(?, preferred_side), fit_function = ?,
+                        tolerance_config_json = COALESCE(?, tolerance_config_json), updated_at = ?
+                    WHERE rule_id = ?
+                    """,
+                    (preferred_view, preferred_side, fit_function, tol_json, now, rid),
+                )
+                row = conn.execute("SELECT * FROM v3_demonstration_rules WHERE rule_id = ?", (rid,)).fetchone()
+                return self._hydrate_demo_rule(dict(row))
+
+            rid = f"demo_{uuid.uuid4().hex[:8]}"
+            conn.execute(
+                """
+                INSERT INTO v3_demonstration_rules (
+                    rule_id, profile_id, customer_id, part_family, source_part_name,
+                    measurement_role, dim_type, face_signatures_json, preferred_view,
+                    preferred_side, fit_function, tolerance_config_json, used_count,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    rid, profile_id, customer_id, part_family, source_part_name,
+                    measurement_role, dim_type, sigs_json, preferred_view,
+                    preferred_side, fit_function, tol_json, now, now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM v3_demonstration_rules WHERE rule_id = ?", (rid,)).fetchone()
+            return self._hydrate_demo_rule(dict(row))
+
+    @staticmethod
+    def _hydrate_demo_rule(row: dict[str, Any]) -> dict[str, Any]:
+        row["face_signatures"] = json.loads(row.pop("face_signatures_json"))
+        tj = row.pop("tolerance_config_json", None)
+        row["tolerance_config"] = json.loads(tj) if tj else None
+        return row
+
+    def list_demonstration_rules(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        part_family: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            sql = "SELECT * FROM v3_demonstration_rules WHERE profile_id = ?"
+            params: list[Any] = [profile_id]
+            if customer_id:
+                # Include both customer-specific rules AND general engineer rules (customer-specific ranked first!)
+                sql += " AND (customer_id = ? OR customer_id IS NULL OR customer_id = '')"
+                params.append(customer_id)
+            if part_family:
+                sql += " AND part_family = ?"
+                params.append(part_family)
+            sql += " ORDER BY (CASE WHEN customer_id = ? THEN 0 ELSE 1 END), used_count DESC, updated_at DESC"
+            params.append(customer_id or "")
+            rows = conn.execute(sql, params).fetchall()
+            return [self._hydrate_demo_rule(dict(r)) for r in rows]
+
+    def delete_demonstration_rule(self, rule_id: str, profile_id: str = "default_engineer") -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM v3_demonstration_rules WHERE rule_id = ? AND profile_id = ?",
+                (rule_id, profile_id),
+            )
+            return cur.rowcount > 0

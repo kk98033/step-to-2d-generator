@@ -16,6 +16,8 @@ import RecommendationScopePanel from './RecommendationScopePanel';
 import { readRecommendationScope, saveRecommendationScope } from './recommendationScopeStorage';
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import SystemStatus from './SystemStatus';
+import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
+import type { EngineId } from './v3AagApi';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -769,7 +771,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   const [viewTab, setViewTab] = useState<'main' | 'features3d' | 'smart_annotation'>('main');
   const [annotationTemplates, setAnnotationTemplates] = useState<any[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('shaft_standard_preset');
-  const [candidateEngine, setCandidateEngine] = useState<'legacy_smart' | 'experimental_v026'>('legacy_smart');
+  const [candidateEngine, setCandidateEngine] = useState<EngineId>('v3_aag');
   const [candidateEngineMeta, setCandidateEngineMeta] = useState<any>(null);
   const [includeHalfSection, setIncludeHalfSection] = useState(false);
   const [candidateRules, setCandidateRules] = useState<any[]>([]);
@@ -822,8 +824,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   const [annotationWorkerLimit, setAnnotationWorkerLimit] = useState(1);
 
   useEffect(() => {
-    if (user.role !== 'ADMIN' && candidateEngine === 'experimental_v026') {
-      setCandidateEngine('legacy_smart');
+    if (user.role !== 'ADMIN' && candidateEngine !== 'v3_aag') {
+      setCandidateEngine('v3_aag');
       setIncludeHalfSection(false);
       setSelectedRuleIds(new Set());
       setCustomDrawingResult(null);
@@ -894,7 +896,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   useEffect(() => {
     const modelId = results?.model_id || results?.output_dir;
-    if (!modelId || !selectedPart) { setDrawingHistory([]); return; }
+    if (!modelId || !selectedPart || candidateEngine === 'v3_aag') { setDrawingHistory([]); return; }
     let active = true;
     const savedDraft = readAnnotationDraft(window.sessionStorage, annotationDraftKey(user.id, modelId, selectedPart, candidateEngine));
     const editRevision = draftEditRevisionRef.current;
@@ -1263,7 +1265,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           setIsLoadingFeatures(false);
         });
 
-      // 提取候選標註幾何規則 (Candidate Dimension Rules)
+      // 提取候選標註幾何規則 (僅限已封存 V1/V2 引擎；V3 AAG 由獨立模組直接呼叫 /api/v3/analyse)
+      if (candidateEngine === 'v3_aag') {
+        setIsLoadingCandidateRules(false);
+      } else {
       analysisCacheRef.current.load(candidateKey, () =>
         axios.get(`${API_BASE}/api/annotation/candidate-rules/${modelId}/${selectedPart}?engine=${candidateEngine}${refreshParam}`).then(response => ({ data: response.data })))
         .then(res => {
@@ -1316,6 +1321,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           if (!active) return;
           setIsLoadingCandidateRules(false);
         });
+      }
     } else if (selectedData?.features_json) {
       axios.get(`${API_BASE}${selectedData.features_json}?t=${Date.now()}`)
         .then(res => {
@@ -2064,7 +2070,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     restoredDrawingRef.current = location?.drawing ? { partId, drawing: location.drawing } : null;
     setSelectedPart(partId);
     setViewTab(location?.viewTab || 'main');
-    setCandidateEngine(location?.engine === 'experimental_v026' && user.role === 'ADMIN' ? 'experimental_v026' : 'legacy_smart');
+    const restoredEngine: EngineId =
+      user.role === 'ADMIN' && (location?.engine === 'experimental_v026' || location?.engine === 'legacy_smart')
+        ? location.engine
+        : 'v3_aag';
+    setCandidateEngine(restoredEngine);
     setCustomDrawingResult(location?.drawing || null);
     setStatus('completed');
   };
@@ -2717,6 +2727,64 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.background = '#262626'; }}
         />
 
+        {/* Center + Right Workspace: V3 AAG Full Workbench OR Legacy/Archive Panels */}
+        {viewTab === 'smart_annotation' && candidateEngine === 'v3_aag' ? (
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: '#0A0A0A', overflow: 'hidden' }}>
+            <div style={{ height: 44, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Layers size={15} color="#2563eb" />
+                <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
+                  智慧特徵標註 · V3 AAG 引擎（最新版）
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                {currentDrawingUrl && (
+                  <button
+                    type="button"
+                    onClick={() => { setViewTab('main'); setShowFeatureLayer(false); }}
+                    style={{ fontSize: 12, padding: '3px 10px', background: '#262626', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontWeight: 500 }}
+                  >
+                    合圖
+                  </button>
+                )}
+                {featureLayerUrl && (
+                  <button
+                    type="button"
+                    onClick={() => { setViewTab('features3d'); setShowFeatureLayer(true); }}
+                    style={{ fontSize: 12, padding: '3px 10px', background: '#262626', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}
+                  >
+                    <Layers size={13} />
+                    <span>特徵圖層 (3D)</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => { setViewTab('smart_annotation'); setShowFeatureLayer(false); }}
+                  style={{ fontSize: 12, padding: '3px 10px', background: '#2563eb', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 700 }}
+                >
+                  <Wand2 size={13} />
+                  <span>智慧特徵標註</span>
+                </button>
+              </div>
+            </div>
+            <V3AagWorkbenchPanel
+              modelId={results?.model_id || results?.output_dir || jobId || ''}
+              partId={selectedPart || ''}
+              partName={selectedPart || ''}
+              isAdmin={user.role === 'ADMIN'}
+              candidateEngine={candidateEngine}
+              onSelectEngine={(eid) => {
+                setCandidateEngine(eid);
+                setSelectedRuleIds(new Set());
+                setCustomDrawingResult(null);
+                if (eid !== 'experimental_v026') setIncludeHalfSection(false);
+              }}
+              onReanalyzeWholeModel={reanalyzeWholeModel}
+              isSubmittingModelReanalysis={isSubmittingModelReanalysis}
+            />
+          </div>
+        ) : (
+        <>
         {/* Center Panel: 2D Viewer OR 3D Feature Space OR Smart Annotation Studio */}
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#0A0A0A', borderRight: '1px solid #262626' }}>
           <div style={{ height: 44, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between' }}>
@@ -3316,37 +3384,38 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <span>標註控制台</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
-                      {([
-                        ['legacy_smart', '現行繪圖引擎'],
-                        ...(user.role === 'ADMIN'
-                          ? [['experimental_v026', '新版繪圖引擎'] as const]
-                          : []),
-                      ] as const).map(([engineId, label]) => (
-                        <button
-                          key={engineId}
-                          type="button"
-                          onClick={() => {
-                            setCandidateEngine(engineId);
-                            setSelectedRuleIds(new Set());
-                            setCustomDrawingResult(null);
-                            if (engineId === 'legacy_smart') setIncludeHalfSection(false);
-                          }}
-                          style={{
-                            background: candidateEngine === engineId ? '#2563eb' : '#262626',
-                            color: candidateEngine === engineId ? '#ffffff' : '#d4d4d4',
-                            border: 'none',
-                            borderRight: engineId === 'legacy_smart' ? '1px solid #404040' : 'none',
-                            padding: '4px 8px',
-                            fontSize: 10,
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+                    {user.role === 'ADMIN' ? (
+                      <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
+                        {([
+                          ['v3_aag', 'V3 AAG'],
+                          ['experimental_v026', 'V2 [Archive]'],
+                          ['legacy_smart', 'V1 [Archive]'],
+                        ] as const).map(([engineId, label], idx) => (
+                          <button
+                            key={engineId}
+                            type="button"
+                            onClick={() => {
+                              setCandidateEngine(engineId);
+                              setSelectedRuleIds(new Set());
+                              setCustomDrawingResult(null);
+                              if (engineId !== 'experimental_v026') setIncludeHalfSection(false);
+                            }}
+                            style={{
+                              background: candidateEngine === engineId ? '#2563eb' : '#262626',
+                              color: candidateEngine === engineId ? '#ffffff' : '#d4d4d4',
+                              border: 'none',
+                              borderRight: idx < 2 ? '1px solid #404040' : 'none',
+                              padding: '4px 7px',
+                              fontSize: 10,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
                     <button
                       type="button"
                       onClick={reanalyzeWholeModel}
@@ -3379,6 +3448,24 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   <div style={{ padding: '7px 12px', background: '#2a1717', borderBottom: '1px solid #7f1d1d', color: '#fca5a5', fontSize: 10, lineHeight: 1.45, display: 'flex', alignItems: 'center', gap: 7 }}>
                     <AlertTriangle size={13} />
                     <span>{String(analysisLoadError)}</span>
+                  </div>
+                )}
+
+                {(candidateEngine === 'legacy_smart' || candidateEngine === 'experimental_v026') && (
+                  <div style={{ padding: '7px 12px', background: '#261e12', borderBottom: '1px solid #92400e', color: '#fcd34d', fontSize: 10, lineHeight: 1.45, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <AlertTriangle size={12} />
+                      <span>
+                        已封存引擎 [Archive]：{candidateEngine === 'experimental_v026' ? 'V2 實驗引擎' : 'V1 舊版引擎'}（僅供管理員對照與回歸查核；一般工程師預設使用 V3 AAG）。
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setCandidateEngine('v3_aag'); setCustomDrawingResult(null); }}
+                      style={{ background: '#2563eb', border: 'none', borderRadius: 3, color: '#ffffff', padding: '3px 8px', fontSize: 10, fontWeight: 600, cursor: 'pointer', flexShrink: 0 }}
+                    >
+                      切回 V3 AAG
+                    </button>
                   </div>
                 )}
 
@@ -4556,6 +4643,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             </>
           )}
         </div>
+        </>
+        )}
 
       </div>
 

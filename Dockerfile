@@ -36,17 +36,22 @@ ENV PATH="/opt/conda/envs/pyoccenv/bin:$PATH" \
     CAD_TOLERANCE_CASE_DB=/data/tolerance/feature_case_base.json \
     CAD_NEW_EXAMPLE_DIR=/data/company-reference \
     CAD_TOLERANCE_DXF_DIR=/data/company-reference/temp_dxf_cache_ref \
+    CAD_V3_HISTORICAL_DB=/data/v3-historical/v3_historical_tolerances.db \
+    CAD_V3_PERSONAL_DB=/data/v3-memory/v3_personal_memory.db \
     CAD_CN_FONT_PATH=/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
 
 COPY auto_2d_drawing/ /app/auto_2d_drawing/
+COPY drawing_v3_aag/ /app/drawing_v3_aag/
 COPY web_app/backend/ /app/web_app/backend/
 COPY tools/ /app/tools/
 COPY experimental_lab/tolerance_extraction_audit/common/scripts/ /app/experimental_lab/tolerance_extraction_audit/common/scripts/
 COPY experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/ /app/experimental_lab/tolerance_extraction_audit/DRAWING_CURRENT_FINAL/
+COPY experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/ /app/experimental_lab/tolerance_extraction_audit/TOLERANCE_V1_EXPERIMENT/
+COPY experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/ /app/experimental_lab/tolerance_extraction_audit/DRAWING_V2_EXPERIMENT/
 COPY docs/generated/api_graph.json /app/docs/generated/api_graph.json
 COPY --from=frontend-build /frontend/dist /app/web_app/frontend/dist
 
-RUN mkdir -p /data/models /data/output /data/reference /data/company-reference /data/templates /data/tolerance \
+RUN mkdir -p /data/models /data/output /data/reference /data/company-reference /data/templates /data/tolerance /data/v3-historical /data/v3-memory \
     && cp -a /app/auto_2d_drawing/templates/. /data/templates/
 
 EXPOSE 8000

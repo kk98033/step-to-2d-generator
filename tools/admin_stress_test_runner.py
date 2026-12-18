@@ -10,11 +10,9 @@ run directory.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import math
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -28,7 +26,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKER = REPO_ROOT / "tools" / "cad_annotation_worker.py"
-SAFE_CPU_PEAK_PERCENT = 85.0
+THROUGHPUT_TARGET_RATIO = 0.95
 
 
 def _atomic_json(path: Path, payload: Any) -> None:
@@ -85,68 +83,18 @@ def _health(url: str, timeout: float = 2.0) -> dict[str, Any]:
 
 
 class _WindowsSystemSampler:
-    """Small dependency-free Windows CPU and memory sampler."""
-
-    class _FileTime(ctypes.Structure):
-        _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
-
-    class _MemoryStatus(ctypes.Structure):
-        _fields_ = [
-            ("length", ctypes.c_uint32),
-            ("memory_load", ctypes.c_uint32),
-            ("total_physical", ctypes.c_uint64),
-            ("available_physical", ctypes.c_uint64),
-            ("total_page_file", ctypes.c_uint64),
-            ("available_page_file", ctypes.c_uint64),
-            ("total_virtual", ctypes.c_uint64),
-            ("available_virtual", ctypes.c_uint64),
-            ("available_extended_virtual", ctypes.c_uint64),
-        ]
+    """Compatibility wrapper sharing the live backend's cross-platform sampler."""
 
     def __init__(self) -> None:
-        self._previous: tuple[int, int, int] | None = None
-
-    @staticmethod
-    def _ticks(value: "_WindowsSystemSampler._FileTime") -> int:
-        return (int(value.high) << 32) | int(value.low)
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from web_app.backend.runtime_control_service import _SystemResourceSampler
+        self._sampler = _SystemResourceSampler()
 
     def sample(self) -> dict[str, Any]:
-        cpu_percent: float | None = None
-        if os.name == "nt":
-            idle = self._FileTime()
-            kernel = self._FileTime()
-            user = self._FileTime()
-            if ctypes.windll.kernel32.GetSystemTimes(
-                ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)
-            ):
-                current = (self._ticks(idle), self._ticks(kernel), self._ticks(user))
-                if self._previous is not None:
-                    idle_delta = current[0] - self._previous[0]
-                    total_delta = (current[1] - self._previous[1]) + (current[2] - self._previous[2])
-                    if total_delta > 0:
-                        cpu_percent = round(100.0 * (1.0 - idle_delta / total_delta), 3)
-                self._previous = current
-
-            memory = self._MemoryStatus()
-            memory.length = ctypes.sizeof(self._MemoryStatus)
-            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory))
-            memory_percent = float(memory.memory_load)
-            available_memory = int(memory.available_physical)
-            total_memory = int(memory.total_physical)
-        else:
-            memory_percent = 0.0
-            available_memory = 0
-            total_memory = 0
-
-        disk = shutil.disk_usage(REPO_ROOT)
-        return {
-            "at": datetime.now(timezone.utc).isoformat(),
-            "cpu_percent": cpu_percent,
-            "memory_percent": memory_percent,
-            "memory_available_bytes": available_memory,
-            "memory_total_bytes": total_memory,
-            "disk_free_bytes": int(disk.free),
-        }
+        result = self._sampler.sample(REPO_ROOT)
+        result['at'] = result.pop('sampled_at')
+        return result
 
 
 def _invoke_worker(job: dict[str, Any], directory: Path, timeout_seconds: int) -> dict[str, Any]:
@@ -169,9 +117,20 @@ def _invoke_worker(job: dict[str, Any], directory: Path, timeout_seconds: int) -
 
 
 def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]]:
-    action = "experimental_candidates" if config["engine"] == "experimental_v026" else "candidates"
+    engine = str(config.get("engine") or "v3_aag")
+    if engine == "v3_aag":
+        action = "v3_aag_candidates"
+    elif engine == "experimental_v026":
+        action = "experimental_candidates"
+    else:
+        action = "candidates"
     result = _invoke_worker(
-        {"action": action, "step_path": config["step_path"], "part_id": config["part_id"]},
+        {
+            "action": action,
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(run_dir / "prepare_rules" / "outputs"),
+        },
         run_dir / "prepare_rules",
         int(config["job_timeout_seconds"]),
     )
@@ -179,7 +138,7 @@ def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]
     if result.get("status") != "ok" or not rules:
         raise RuntimeError(result.get("error") or "Candidate-rule preparation returned no rules")
 
-    if config["engine"] == "experimental_v026":
+    if engine == "experimental_v026":
         renderable = [rule for rule in rules if rule.get("render_eligible") is not False]
         preferred = [rule for rule in renderable if rule.get("default_selected")]
         selected_ids = {
@@ -192,7 +151,16 @@ def _prepare_rules(config: dict[str, Any], run_dir: Path) -> list[dict[str, Any]
 
 
 def _worker_job(config: dict[str, Any], rules: list[dict[str, Any]], worker_dir: Path, index: int) -> dict[str, Any]:
-    if config["engine"] == "experimental_v026":
+    engine = str(config.get("engine") or "v3_aag")
+    if engine == "v3_aag":
+        return {
+            "action": "v3_aag_render",
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(worker_dir / "outputs"),
+            "selections": rules,
+        }
+    if engine == "experimental_v026":
         return {
             "action": "experimental_render",
             "step_path": config["step_path"],
@@ -219,6 +187,13 @@ def _worker_job(config: dict[str, Any], rules: list[dict[str, Any]], worker_dir:
 
 
 def _analysis_job(config: dict[str, Any], worker_dir: Path) -> dict[str, Any]:
+    if str(config.get("engine") or "") == "v3_aag":
+        return {
+            "action": "v3_aag_analysis",
+            "step_path": config["step_path"],
+            "part_id": config["part_id"],
+            "output_dir": str(worker_dir / "outputs"),
+        }
     return {
         "action": "analysis",
         "step_path": config["step_path"],
@@ -257,6 +232,8 @@ def _run_round(
         analysis_workers=analysis_count, annotation_workers=annotation_count,
     )
     processes: list[dict[str, Any]] = []
+    sampler = _WindowsSystemSampler()
+    sampler.sample()  # Prime CPU deltas before workers begin, including short rounds.
     started = time.perf_counter()
     for index, job_kind in enumerate(job_kinds, start=1):
         worker_dir = round_dir / f"worker_{index}"
@@ -283,7 +260,6 @@ def _run_round(
             "workload": job_kind,
         })
 
-    sampler = _WindowsSystemSampler()
     health_samples: list[dict[str, Any]] = []
     resource_samples: list[dict[str, Any]] = []
     timed_out = False
@@ -456,8 +432,6 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
             reasons.append("HEALTH_P95_ABOVE_2S")
         if maximum_memory >= 90.0:
             reasons.append("MEMORY_PRESSURE_ABOVE_90")
-        if maximum_cpu >= SAFE_CPU_PEAK_PERCENT:
-            reasons.append("CPU_PRESSURE_ABOVE_85")
         passed = not reasons
         level_assessments.append({
             "level": level,
@@ -482,12 +456,12 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
     if verified_ceiling <= 0:
         recommended = 0
         headroom_policy = "NO_SAFE_LEVEL_VERIFIED"
-    elif verified_ceiling >= max_tested and verified_ceiling > 1:
-        recommended = verified_ceiling - 1
-        headroom_policy = "ONE_LEVEL_BELOW_TESTED_CEILING"
     else:
-        recommended = verified_ceiling
-        headroom_policy = "HIGHEST_CONTIGUOUS_PASS"
+        stable = [item for item in level_assessments if item['passed'] and item['level'] <= verified_ceiling]
+        best_throughput = max(item['average_throughput_jobs_per_second'] for item in stable)
+        recommended = min(item['level'] for item in stable
+                          if item['average_throughput_jobs_per_second'] >= best_throughput * THROUGHPUT_TARGET_RATIO)
+        headroom_policy = "LOWEST_TESTED_LEVEL_WITHIN_95_PERCENT_OF_BEST_THROUGHPUT"
     capacity_boundary_found = bool(failed_levels)
     return {
         "verified_active_heavy_user_ceiling": verified_ceiling,
@@ -497,11 +471,9 @@ def _recommend(results: list[dict[str, Any]], max_tested: int) -> dict[str, Any]
         "headroom_policy": headroom_policy,
         "level_assessments": level_assessments,
         "note": (
-            "The first failing capacity level was found; the recommendation is for active CAD workers, "
-            "not logged-in or read-only users."
-            if capacity_boundary_found else
-            "No failing capacity level was found within the selected probe range. The verified value is "
-            "a lower bound, not the system limit; raise the probe range to continue."
+            "建議容量為穩定通過且達到已測最佳吞吐量 95% 的最小已測並行數。"
+            "CPU 使用率只作觀察，不因滿載判定失敗；錯誤、逾時、API 延遲與記憶體門檻仍有效。"
+            "已驗證最高值只代表本次模型與測試範圍，並非伺服器絕對容量。"
         ),
     }
 
@@ -513,7 +485,8 @@ def _result_passed(result: dict[str, Any]) -> bool:
         or result["health"]["availability_percent"] < 99.5
         or result["health"]["latency_p95_seconds"] > 2.0
         or float(result["resources"]["memory_peak_percent"] or 0.0) >= 90.0
-        or float(result["resources"]["cpu_peak_percent"] or 0.0) >= SAFE_CPU_PEAK_PERCENT
+        or result.get('stop_requested')
+        or result.get('safety_abort_reason')
     )
 
 
@@ -864,7 +837,7 @@ def run(config: dict[str, Any], run_dir: Path, status_path: Path, stop_path: Pat
             ],
             "analysis": analysis_recommendation,
             "annotation": annotation_recommendation,
-            "note": "分析池與標註池分別自動搜尋容量邊界，最後以兩者同時執行的混合負載驗證建議組合。",
+            "note": "分析與標註分別選取達到已測最佳吞吐量 95% 的最小穩定並行數，再以混合負載驗證組合。CPU 滿載本身不判失敗；已驗證最高值僅適用於本次測試範圍。",
         }
     else:
         for level in range(1, int(config["max_concurrency"]) + 1):
@@ -889,6 +862,7 @@ def run(config: dict[str, Any], run_dir: Path, status_path: Path, stop_path: Pat
     report = {
         "schema_version": 3,
         "method": "ADMIN_AUTO_DUAL_CAPACITY_V3" if test_mode == "auto_dual_capacity" else "ADMIN_ISOLATED_CAD_CAPACITY_SWEEP_V2",
+        "capacity_assessment_policy": "THROUGHPUT_SERVICE_HEALTH_V1",
         "test_mode": test_mode,
         "run_id": config["run_id"],
         "generated_at": datetime.now(timezone.utc).isoformat(),

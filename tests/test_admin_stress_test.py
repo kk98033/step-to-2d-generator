@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch, PropertyMock
 
-from tools.admin_stress_test_runner import _capacity_planning, _recommend
+from tools.admin_stress_test_runner import _capacity_planning, _recommend, _result_passed
 from tools import model_reanalysis_worker
 from tools.model_output_swap_worker import promote_reanalysis, replace_directory
 from web_app.backend import server
@@ -36,11 +36,11 @@ def _round(
 
 
 class StressRecommendationTests(unittest.TestCase):
-    def test_keeps_one_level_headroom_when_tested_ceiling_passes(self):
+    def test_recommends_an_actually_tested_level_when_throughput_keeps_improving(self):
         recommendation = _recommend([_round(1), _round(2), _round(3), _round(4)], 4)
         self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 4)
-        self.assertEqual(recommendation["recommended_active_heavy_users"], 3)
-        self.assertEqual(recommendation["headroom_policy"], "ONE_LEVEL_BELOW_TESTED_CEILING")
+        self.assertEqual(recommendation["recommended_active_heavy_users"], 4)
+        self.assertEqual(recommendation["headroom_policy"], "LOWEST_TESTED_LEVEL_WITHIN_95_PERCENT_OF_BEST_THROUGHPUT")
         self.assertFalse(recommendation["capacity_boundary_found"])
 
     def test_stops_contiguous_ceiling_at_first_failed_level(self):
@@ -55,10 +55,21 @@ class StressRecommendationTests(unittest.TestCase):
         self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 1)
         self.assertIn("MEMORY_PRESSURE_ABOVE_90", recommendation["level_assessments"][1]["reasons"])
 
-    def test_cpu_pressure_fails_level(self):
-        recommendation = _recommend([_round(1), _round(2, cpu=92.0)], 2)
-        self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 1)
-        self.assertIn("CPU_PRESSURE_ABOVE_85", recommendation["level_assessments"][1]["reasons"])
+    def test_cpu_full_utilization_does_not_fail_healthy_work(self):
+        recommendation = _recommend([_round(1), _round(2, cpu=100.0)], 2)
+        self.assertEqual(recommendation["verified_active_heavy_user_ceiling"], 2)
+        self.assertEqual(recommendation['level_assessments'][1]['reasons'], [])
+        self.assertTrue(_result_passed(_round(2, cpu=100)))
+        self.assertFalse(_result_passed(_round(2, cpu=100, memory=91)))
+        self.assertFalse(_result_passed(_round(2, cpu=100, failures=1)))
+
+    def test_throughput_plateau_chooses_lower_measured_concurrency(self):
+        results = [_round(1), _round(2), _round(4), _round(8)]
+        for result, rate in zip(results, (1, 1.95, 2, 1.9)):
+            result['throughput_jobs_per_second'] = rate
+        recommendation = _recommend(results, 8)
+        self.assertEqual(recommendation['verified_active_heavy_user_ceiling'], 8)
+        self.assertEqual(recommendation['recommended_active_heavy_users'], 2)
 
     def test_does_not_recommend_unverified_single_user_capacity(self):
         recommendation = _recommend([_round(1, failures=1)], 4)
@@ -273,12 +284,14 @@ class StressTestServiceTests(unittest.TestCase):
 
     def test_dual_recommendation_applies_both_work_pools(self):
         recommendation = {
-            "recommended_analysis_concurrency": 3,
-            "recommended_annotation_concurrency": 4,
+            "analysis_max_concurrency": 3,
+            "annotation_max_concurrency": 4,
+            "scope": "analysis_and_annotation", "mode": "recommendation",
         }
         applied = {"analysis_max_concurrency": 3, "annotation_max_concurrency": 4, "hard_limit": 8}
         with (
-            patch.object(server.stress_test_service, "recommendation", return_value=recommendation),
+            patch.object(server.stress_test_service, "capacity_selection", return_value=recommendation),
+            patch.object(type(server.stress_test_service), "active_run_id", new_callable=PropertyMock, return_value=None),
             patch.object(server.identity_store, "cad_concurrency_limits", return_value={
                 "analysis_max_concurrency": 4, "annotation_max_concurrency": 4, "hard_limit": 8,
             }),
@@ -288,7 +301,7 @@ class StressTestServiceTests(unittest.TestCase):
                 "stress-20261027-000000-abcdef",
                 admin=SimpleNamespace(id="admin-user"),
             )
-        setter.assert_called_once_with(3, 4, "admin-user")
+        setter.assert_called_once_with(3, 4, "admin-user", verified_hard_limit=4)
         self.assertEqual(response["scope"], "analysis_and_annotation")
 
 

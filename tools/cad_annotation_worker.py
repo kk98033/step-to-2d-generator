@@ -276,6 +276,128 @@ def _run_experimental_render(
     }
 
 
+def _get_v3_stress_service(work_dir: Path):
+    """Create an isolated V3EngineService for stress testing (never writes to live engineer DB)."""
+    from drawing_v3_aag import V3EngineService
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    hist_db = REPO_ROOT / "web_app" / "backend" / "data" / "v3_historical_tolerances.db"
+    personal_db = work_dir / "_stress_personal_isolated.db"
+    return V3EngineService(
+        runs_dir=work_dir,
+        personal_db_path=personal_db,
+        historical_db_path=hist_db if hist_db.is_file() else None,
+    )
+
+
+def _run_v3_aag_candidates(job: dict[str, Any], step_path: Path, started: float) -> dict[str, Any]:
+    output_dir = Path(job.get("output_dir") or step_path.parent).resolve()
+    svc = _get_v3_stress_service(output_dir)
+    analysis = svc.load_and_analyse(step_path, profile_id="__stress_probe__")
+    intents = list(analysis.get("intents") or [])
+    if not intents:
+        raise RuntimeError(f"V3 AAG analysis returned no dimension intents for {step_path.name}")
+    rec_payload = svc.recommend_tolerances(step_path, profile_id="__stress_probe__")
+    rec_map = rec_payload.get("recommendations") or {}
+
+    preferred = [
+        it for it in intents
+        if it.get("default_selected") or (it.get("selection_reason") or {}).get("auto_selected")
+    ]
+    chosen = (preferred or intents)[:12]
+    selections: list[dict[str, Any]] = []
+    for it in chosen:
+        iid = str(it["intent_id"])
+        rec = rec_map.get(iid) or {}
+        selections.append({
+            "intent_id": iid,
+            "rule_id": iid,
+            "view": it.get("preferred_view"),
+            "side": it.get("default_side"),
+            "fit_function": "AUTO",
+            "tolerance_config": rec.get("tolerance_config"),
+            "enabled": True,
+        })
+    return {
+        "status": "ok",
+        "action": "v3_aag_candidates",
+        "pid": os.getpid(),
+        "elapsed_seconds": time.perf_counter() - started,
+        "candidate_engine": "v3_aag",
+        "part_family": (analysis.get("classification") or {}).get("part_family"),
+        "rules": selections,
+        "rule_count": len(selections),
+    }
+
+
+def _run_v3_aag_analysis(job: dict[str, Any], step_path: Path, started: float) -> dict[str, Any]:
+    output_dir = Path(job["output_dir"]).resolve()
+    svc = _get_v3_stress_service(output_dir)
+    analysis = svc.load_and_analyse(step_path, profile_id="__stress_probe__")
+    mesh = svc.get_face_mesh(step_path)
+    rec = svc.recommend_tolerances(step_path, profile_id="__stress_probe__")
+    intents = analysis.get("intents") or []
+    if not intents or int(mesh.get("triangle_count") or 0) <= 0:
+        raise RuntimeError(f"V3 AAG analysis produced empty geometry/intents for {step_path.name}")
+    return {
+        "status": "ok",
+        "action": "v3_aag_analysis",
+        "pid": os.getpid(),
+        "elapsed_seconds": time.perf_counter() - started,
+        "candidate_engine": "v3_aag",
+        "intent_count": len(intents),
+        "triangle_count": int(mesh.get("triangle_count") or 0),
+        "recommended_count": len(rec.get("recommendations") or {}),
+    }
+
+
+def _run_v3_aag_render(job: dict[str, Any], step_path: Path, started: float) -> dict[str, Any]:
+    output_dir = Path(job["output_dir"]).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    svc = _get_v3_stress_service(output_dir)
+    selections = list(job.get("selections") or job.get("feature_records") or [])
+    if not selections:
+        prep = _run_v3_aag_candidates({"output_dir": str(output_dir)}, step_path, started)
+        selections = list(prep.get("rules") or [])
+    render_res = svc.render_and_optionally_archive(
+        step_path,
+        selections,
+        output_dir,
+        part_name=str(job.get("part_id") or step_path.stem),
+        profile_id="__stress_probe__",
+        archive_to_personal=False,
+    )
+    if not render_res.get("success"):
+        raise RuntimeError("V3 AAG renderer reported success=False")
+    paths = {
+        "dxf": output_dir / "v3_multiview.dxf",
+        "svg": output_dir / "v3_multiview.svg",
+        "pdf": output_dir / "v3_multiview.pdf",
+        "png": output_dir / "v3_multiview.png",
+    }
+    files = {
+        name: {
+            "path": str(path),
+            "exists": path.is_file(),
+            "bytes": path.stat().st_size if path.is_file() else 0,
+        }
+        for name, path in paths.items()
+    }
+    missing = [name for name, info in files.items() if not info["exists"] or info["bytes"] <= 0]
+    if missing:
+        raise RuntimeError(f"V3 AAG render completed without valid outputs: {', '.join(missing)}")
+    return {
+        "status": "ok",
+        "action": "v3_aag_render",
+        "pid": os.getpid(),
+        "elapsed_seconds": time.perf_counter() - started,
+        "candidate_engine": "v3_aag",
+        "files": files,
+        "paper_scale": render_res.get("paper_scale"),
+        "audit": render_res.get("audit"),
+    }
+
+
 def run_job(job: dict[str, Any]) -> dict[str, Any]:
     started = time.perf_counter()
     step_path = Path(job["step_path"]).resolve()
@@ -313,6 +435,12 @@ def run_job(job: dict[str, Any]) -> dict[str, Any]:
             result['case_source'] = job['case_source']
             result['personal_history_policy'] = 'EXPLICIT_CURATED_CASES_ONLY'
         return {**result, "pid": os.getpid(), "elapsed_seconds": time.perf_counter() - started}
+    if action == "v3_aag_candidates":
+        return _run_v3_aag_candidates(job, step_path, started)
+    if action == "v3_aag_analysis":
+        return _run_v3_aag_analysis(job, step_path, started)
+    if action == "v3_aag_render":
+        return _run_v3_aag_render(job, step_path, started)
     if action == "experimental_shadow_analysis":
         return _run_experimental_shadow_analysis(job, step_path, started)
     if action == "experimental_candidates":

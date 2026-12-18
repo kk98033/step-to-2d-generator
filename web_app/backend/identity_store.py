@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from web_app.backend.request_audit import audit_context, safe_details
+from web_app.backend.stress_capacity_policy import CAD_CONCURRENCY_CEILING
 
 from sqlalchemy import (
     Boolean,
@@ -1471,7 +1472,7 @@ class IdentityStore:
         return normalized
 
     def cad_concurrency_limits(self) -> Dict[str, int]:
-        """Return persistent heavy-work limits bounded by the deployment hard cap."""
+        """Return limits bounded by the initial or stress-verified deployment capacity."""
         try:
             hard_limit = max(1, min(32, int(os.environ.get("CAD_CONCURRENCY_HARD_LIMIT", "8"))))
         except ValueError:
@@ -1493,6 +1494,10 @@ class IdentityStore:
         saved = _load_json(raw, {})
         if not isinstance(saved, dict):
             saved = {}
+        try:
+            hard_limit = max(hard_limit, min(CAD_CONCURRENCY_CEILING, int(saved.get('verified_hard_limit', 0))))
+        except (ValueError, TypeError):
+            pass
 
         def bounded(key: str) -> int:
             try:
@@ -1511,9 +1516,15 @@ class IdentityStore:
         analysis_max_concurrency: int,
         annotation_max_concurrency: int,
         actor_user_id: str,
+        *,
+        verified_hard_limit: Optional[int] = None,
     ) -> Dict[str, int]:
         current = self.cad_concurrency_limits()
         hard_limit = current["hard_limit"]
+        if verified_hard_limit is not None:
+            if not 1 <= verified_hard_limit <= CAD_CONCURRENCY_CEILING:
+                raise ValueError('Verified capacity exceeds the supported worker ceiling')
+            hard_limit = max(hard_limit, verified_hard_limit)
         analysis_limit = int(analysis_max_concurrency)
         annotation_limit = int(annotation_max_concurrency)
         if not 1 <= analysis_limit <= hard_limit:
@@ -1523,6 +1534,7 @@ class IdentityStore:
         stored = {
             "analysis_max_concurrency": analysis_limit,
             "annotation_max_concurrency": annotation_limit,
+            "verified_hard_limit": hard_limit,
         }
         now = _utcnow()
         with self.engine.begin() as conn:
@@ -1543,7 +1555,8 @@ class IdentityStore:
                     key="cad_concurrency_limits", **values
                 ))
             self._audit_conn(conn, actor_user_id, "CAD_CONCURRENCY_LIMITS_UPDATED", "SYSTEM", None, stored)
-        return {**stored, "hard_limit": hard_limit}
+        return {"analysis_max_concurrency": analysis_limit,
+                "annotation_max_concurrency": annotation_limit, "hard_limit": hard_limit}
 
     def _trash_conn(
         self,

@@ -30,12 +30,14 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 | `./models` | `/data/models` | 私有上傳模型 |
 | `./auto_2d_drawing/output` | `/data/output` | 產圖、標註與系統狀態 |
 | `./auto_2d_drawing/templates` | `/data/templates` | 通用繪圖預設與受控自訂設定 |
-| `./auto_2d_drawing/tolerance/data` | `/data/tolerance` | 私有公差案例庫 |
-| `CAD_COMPANY_DATA_DIR` | `/data/company-reference` | 唯讀公司參考圖面 |
-| `forcecon_postgres_data` | PostgreSQL data directory | 帳號、稽核紀錄與公司資料 |
+| `./auto_2d_drawing/tolerance/data` | `/data/tolerance` | 舊版公差案例庫（封存引擎相容用） |
+| `CAD_COMPANY_DATA_DIR` | `/data/company-reference` | 唯讀公司參考 DXF 原圖目錄 |
+| `CAD_V3_HISTORICAL_DIR` | `/data/v3-historical` | V3 AAG 唯讀公司歷史圖庫（`v3_historical_tolerances.db`） |
+| `forcecon_v3_memory` | `/data/v3-memory` | V3 AAG 個人／客戶持續學習記憶庫（`v3_personal_memory.db`） |
+| `forcecon_postgres_data` | PostgreSQL data directory | 帳號、稽核紀錄與系統併發設定 |
 
-程式碼不附公司案例庫。若需案例推薦，請由公司內部安全管道提供 `feature_case_base.json` 至公差資料掛載目錄。
-請勿把模型、資料庫備份或真實資料放進 Docker build context 或 Git。
+程式碼不附任何公司 STEP 模型或公差資料庫。部署至公司伺服器時，請由內部安全管道將 `v3_historical_tolerances.db` 放入 `CAD_V3_HISTORICAL_DIR` 對應目錄；若需使用「原圖預覽」溯源功能，請同時掛載唯讀公司 DXF 目錄。
+請勿把模型、資料庫備份、簡報檔或真實資料放進 Docker build context 或 Git。
 
 ## 啟動與檢查
 

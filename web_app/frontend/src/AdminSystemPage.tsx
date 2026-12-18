@@ -25,6 +25,8 @@ type ResourceSample = {
   memory_total_bytes?: number | null; memory_available_bytes?: number | null;
   process_working_set_bytes?: number | null; process_private_bytes?: number | null;
   disk_total_bytes: number; disk_free_bytes: number; disk_percent?: number | null;
+  gpu_status?: string;
+  gpus?: { name: string; utilization_percent: number | null; memory_used_bytes: number | null; memory_total_bytes: number | null }[];
 };
 
 function formatDuration(seconds: number) {
@@ -155,13 +157,19 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
         <h3 style={{ marginTop: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Activity size={17} />電腦資源即時監測</h3>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 12 }}>
           <Metric label="CPU 使用率" value={data?.runtime.resources?.cpu_percent == null ? '取樣中…' : `${Number(data.runtime.resources.cpu_percent).toFixed(1)}%`} color="#60a5fa" />
+          {data?.runtime.resources?.gpus?.map((gpu, index) => <div key={index}>
+            <Metric label={`GPU ${index + 1} 使用率`} value={gpu.utilization_percent == null ? '無法取得' : `${gpu.utilization_percent.toFixed(1)}%`} color="#60a5fa" />
+            <div style={{ ...muted, marginTop: 5 }}>{gpu.name}</div>
+            <div style={muted}>顯示記憶體：{gpu.memory_used_bytes == null || gpu.memory_total_bytes == null ? '無法取得' : `${formatBytes(gpu.memory_used_bytes)} / ${formatBytes(gpu.memory_total_bytes)}`}</div>
+          </div>)}
+          {data?.runtime.resources?.gpu_status === 'unavailable' && <Metric label="GPU" value="未提供可用的 NVIDIA 監測" />}
           <Metric label="記憶體使用率" value={data?.runtime.resources?.memory_percent == null ? '—' : `${Number(data.runtime.resources.memory_percent).toFixed(1)}%`} color="#34d399" />
           <Metric label="記憶體可用 / 總量" value={data?.runtime.resources ? `${formatBytes(Number(data.runtime.resources.memory_available_bytes || 0))} / ${formatBytes(Number(data.runtime.resources.memory_total_bytes || 0))}` : '—'} />
           <Metric label="後端程序 Working Set" value={data?.runtime.resources ? formatBytes(Number(data.runtime.resources.process_working_set_bytes || 0)) : '—'} />
           <Metric label="磁碟使用率" value={data?.runtime.resources?.disk_percent == null ? '—' : `${Number(data.runtime.resources.disk_percent).toFixed(1)}%`} color={Number(data?.runtime.resources?.disk_percent || 0) >= 90 ? '#fbbf24' : '#f5f5f5'} />
         </div>
         <ResourceChart samples={resourceSamples} />
-        <div style={{ ...muted, marginTop: 9, display: 'flex', gap: 14, flexWrap: 'wrap' }}><span><Cpu size={13} style={{ verticalAlign: -2 }} /> CPU 來自 Windows 系統計數器</span><span><MemoryStick size={13} style={{ verticalAlign: -2 }} /> 記憶體為全機數值</span><span><HardDrive size={13} style={{ verticalAlign: -2 }} /> 磁碟為輸出目錄所在磁碟</span></div>
+        <div style={{ ...muted, marginTop: 9, display: 'flex', gap: 14, flexWrap: 'wrap' }}><span><Cpu size={13} style={{ verticalAlign: -2 }} /> CPU 來自作業系統計數器</span><span><MemoryStick size={13} style={{ verticalAlign: -2 }} /> 記憶體為全機數值；虛擬機顯示配置的資源</span><span><HardDrive size={13} style={{ verticalAlign: -2 }} /> 磁碟為輸出目錄所在磁碟</span></div>
       </section>
 
       {mode === 'control' && <section style={{ ...panel, borderColor: '#92400e', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 18 }}>
