@@ -157,8 +157,9 @@ function PanZoomPane({
             draggable={false}
             onError={() => setLoadErr(true)}
             style={{
-              maxWidth: '94%',
-              maxHeight: '94%',
+              width: '94%',
+              height: '94%',
+              objectFit: 'contain',
               transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
               transformOrigin: 'center center',
               boxShadow: '0 6px 24px rgba(0,0,0,0.45)',

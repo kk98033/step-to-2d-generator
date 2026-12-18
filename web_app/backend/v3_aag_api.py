@@ -540,10 +540,22 @@ def render_drawing_v3(
 @router.get("/reference-drawing/{drawing_ref}")
 def preview_reference_drawing_v3(
     drawing_ref: str,
+    source: str = Query("auto"),
+    render_id: Optional[str] = Query(None),
     current_user: CurrentUser = Depends(require_user),
 ):
-    """Serve traceable original company DXF rendered as crisp dark-CAD SVG (cached on disk)."""
+    """Serve either the engineer's personal archived V3 render PNG or a crisp full-size company DXF SVG."""
     bridge = _require_bridge()
+    src = (source or "auto").strip().lower()
+
+    # 1. Personal / customer archived V3 PNG (strictly scoped to current_user.id!)
+    if src in ("auto", "personal") and render_id:
+        safe_rid = Path(str(render_id)).name
+        user_root = bridge.output_root
+        for hit in user_root.glob(f"*/_users/{current_user.id}/_v3_renders/{safe_rid}/v3_multiview.png"):
+            if hit.is_file():
+                return FileResponse(str(hit), media_type="image/png")
+
     svc = get_v3_service()
     hstore = svc.tolerance._get_v3_hist_store()
     if hstore is None:
@@ -562,7 +574,8 @@ def preview_reference_drawing_v3(
     cache_dir.mkdir(parents=True, exist_ok=True)
     key_hash = hashlib.md5(str(dxf_path.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:12]
     safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", dxf_path.stem)[:48]
-    cached_svg = cache_dir / f"{safe_stem}_{key_hash}.svg"
+    # v2 cache uses explicit 1600x1130 px SVG Page so browser never renders tiny mm-sized SVGs
+    cached_svg = cache_dir / f"{safe_stem}_{key_hash}_v2.svg"
 
     if not cached_svg.is_file() or cached_svg.stat().st_size < 200:
         import ezdxf
@@ -576,7 +589,7 @@ def preview_reference_drawing_v3(
         backend = SVGBackend()
         cfg = Configuration(background_policy=BackgroundPolicy.CUSTOM, custom_bg_color="#121820")
         Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace())
-        svg_str = backend.get_string(Page(0, 0, Units.mm, Margins.all(2)))
+        svg_str = backend.get_string(Page(1600, 1130, Units.px, Margins.all(18)))
         cached_svg.write_text(svg_str, encoding="utf-8")
 
     return FileResponse(str(cached_svg), media_type="image/svg+xml")

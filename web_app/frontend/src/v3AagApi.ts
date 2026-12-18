@@ -229,28 +229,51 @@ export interface V3RecommendResponse {
   };
 }
 
+export interface V3CompanyMatchedItem {
+  intent_id: string;
+  intent_name: string;
+  measurement_role?: string;
+  dim_type?: string;
+  model_nominal: number;
+  source_nominal?: number;
+  source_prefix?: string;
+  match_tier?: number;
+  match_label?: string;
+  preferred_view?: string;
+  default_side?: string;
+  has_explicit_tol?: boolean;
+  is_reference?: boolean;
+  is_critical_cpk?: boolean;
+  cpk_marker?: string;
+  evidence_tier?: string;
+  tolerance_config?: V3ToleranceConfig;
+  tolerance_str?: string;
+}
+
 export interface V3ApplyCompanyDrawingResponse {
-  drawing_ref: string;
-  drawing_meta?: Record<string, unknown>;
+  drawing_file: string;
+  part_name: string;
+  title_raw?: string;
+  part_family?: string;
+  material_process?: string;
+  material_raw?: string;
+  material_process_ui?: string;
+  drawn_by?: string;
+  process_callouts?: string[];
   matched_count: number;
   unmatched_count: number;
-  selections: Array<{
-    intent_id: string;
-    name?: string;
-    view?: string;
-    side?: string;
-    fit_function?: string;
-    tolerance_config?: V3ToleranceConfig;
-    tolerance_str?: string;
-    matched_source_text?: string;
-    matched_nominal?: number;
-    is_critical_cpk?: boolean;
-  }>;
+  matched_items: V3CompanyMatchedItem[];
   unmatched_cases?: Array<{
-    raw_text?: string;
-    nominal_value?: number;
+    source_case_id?: string;
+    source_role?: string;
     dimension_category?: string;
+    source_nominal?: number;
+    source_prefix?: string;
+    has_explicit_tol?: boolean;
+    is_reference?: boolean;
     tolerance_str?: string;
+    is_critical_cpk?: boolean;
+    reason?: string;
   }>;
 }
 
@@ -316,6 +339,7 @@ export interface V3PersonalCaseItem {
 
 export function formatV3Tolerance(cfg?: V3ToleranceConfig | null): string {
   if (!cfg || !cfg.mode || cfg.mode === 'NONE') return '一般公差';
+  if (cfg.mode === 'REFERENCE') return '參考尺寸 ( )';
   if (cfg.mode === 'ISO_FIT') {
     const fc = cfg.fit_class || '';
     if (typeof cfg.upper_dev === 'number' && typeof cfg.lower_dev === 'number') {
@@ -338,8 +362,15 @@ export function formatV3Tolerance(cfg?: V3ToleranceConfig | null): string {
   return cfg.mode;
 }
 
-export function getV3ReferenceDrawingUrl(drawingRef: string): string {
-  return `/api/v3/reference-drawing/${encodeURIComponent(drawingRef)}`;
+export function getV3ReferenceDrawingUrl(
+  drawingRef: string,
+  options?: { source?: 'auto' | 'personal' | 'company'; renderId?: string },
+): string {
+  const qs = new URLSearchParams();
+  if (options?.source) qs.set('source', options.source);
+  if (options?.renderId) qs.set('render_id', options.renderId);
+  const query = qs.toString();
+  return `/api/v3/reference-drawing/${encodeURIComponent(drawingRef)}${query ? `?${query}` : ''}`;
 }
 
 export async function getV3Engines(): Promise<V3EnginesResponse> {

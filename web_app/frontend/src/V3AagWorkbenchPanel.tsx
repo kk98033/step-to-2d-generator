@@ -9,6 +9,7 @@ import {
   Cpu,
   Database,
   Eye,
+  ExternalLink,
   FileOutput,
   Layers,
   Loader2,
@@ -21,6 +22,8 @@ import {
   Trash2,
   UserCheck,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   analyseV3Part,
@@ -39,6 +42,7 @@ import {
   saveV3DemonstrationRule,
   type EngineId,
   type V3AnalysisResponse,
+  type V3ApplyCompanyDrawingResponse,
   type V3CustomerItem,
   type V3DimensionIntent,
   type V3FaceIndexedMesh,
@@ -149,6 +153,14 @@ export function V3AagWorkbenchPanel({
   const [isRecommending, setIsRecommending] = useState(false);
   const [isApplyingDrawing, setIsApplyingDrawing] = useState(false);
   const [appliedRefDrawing, setAppliedRefDrawing] = useState<V3SimilarDrawing | null>(null);
+  const [appliedDrawingNotes, setAppliedDrawingNotes] = useState<string[]>([]);
+  const [similarSourceFilter, setSimilarSourceFilter] = useState<'all' | 'customer' | 'personal' | 'company'>('all');
+  const [companyApplyModal, setCompanyApplyModal] = useState<{
+    sourceDrawing: V3SimilarDrawing;
+    preview: V3ApplyCompanyDrawingResponse;
+    checkedIntentIds: Set<string>;
+    showUnmatched: boolean;
+  } | null>(null);
 
   const [isRendering, setIsRendering] = useState(false);
   const [renderResult, setRenderResult] = useState<V3RenderResult | null>(null);
@@ -163,8 +175,18 @@ export function V3AagWorkbenchPanel({
   const [listFilter, setListFilter] = useState<string>('all');
   const [searchText, setSearchText] = useState<string>('');
 
-  // Reference SVG modal & Personal memory drawer
-  const [previewRefModal, setPreviewRefModal] = useState<{ title: string; subtitle: string; url: string } | null>(null);
+  // Reference SVG modal (with interactive Pan/Zoom) & Personal memory drawer
+  const [previewRefModal, setPreviewRefModal] = useState<{
+    title: string;
+    subtitle: string;
+    url: string;
+    altUrl?: string;
+    altLabel?: string;
+  } | null>(null);
+  const [modalZoom, setModalZoom] = useState<number>(1);
+  const [modalPan, setModalPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [modalDragging, setModalDragging] = useState<boolean>(false);
+  const [modalDragStart, setModalDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const [personalCases, setPersonalCases] = useState<V3PersonalCaseItem[]>([]);
   const [isLoadingCases, setIsLoadingCases] = useState(false);
@@ -201,6 +223,8 @@ export function V3AagWorkbenchPanel({
     setErrorMsg(null);
     setRenderResult(null);
     setAppliedRefDrawing(null);
+    setAppliedDrawingNotes([]);
+    setCompanyApplyModal(null);
     setRecommendations({});
     setCustomIntents([]);
     setPickedFaceIds([]);
@@ -368,6 +392,19 @@ export function V3AagWorkbenchPanel({
     }
   }, [modelId, partId, overrides, customIntents, selectedCustomerId, materialProcess, includeCompanyCases, showToast]);
 
+  const openRefPreviewModal = useCallback((info: {
+    title: string;
+    subtitle: string;
+    url: string;
+    altUrl?: string;
+    altLabel?: string;
+  }) => {
+    setModalZoom(1);
+    setModalPan({ x: 0, y: 0 });
+    setModalDragging(false);
+    setPreviewRefModal(info);
+  }, []);
+
   const handleApplySimilarDrawing = useCallback(async (sd: V3SimilarDrawing) => {
     setErrorMsg(null);
     if (sd.source_type === 'COMPANY_HISTORICAL') {
@@ -375,32 +412,19 @@ export function V3AagWorkbenchPanel({
       if (!ref) return;
       setIsApplyingDrawing(true);
       try {
-        const mapped = await applyV3CompanyDrawing({
+        const preview = await applyV3CompanyDrawing({
           model_id: modelId,
           part_id: partId,
           drawing_ref: ref,
           customer_id: selectedCustomerId || null,
         });
-        const nextSelected = new Set<string>();
-        setOverrides((prev) => {
-          const next = { ...prev };
-          for (const sel of mapped.selections || []) {
-            nextSelected.add(sel.intent_id);
-            next[sel.intent_id] = {
-              ...(next[sel.intent_id] || {}),
-              view: sel.view || next[sel.intent_id]?.view,
-              side: sel.side || next[sel.intent_id]?.side,
-              fit_function: sel.fit_function || next[sel.intent_id]?.fit_function,
-              tolerance_config: sel.tolerance_config || next[sel.intent_id]?.tolerance_config,
-            };
-          }
-          return next;
+        const matchedItems = Array.isArray(preview.matched_items) ? preview.matched_items : [];
+        setCompanyApplyModal({
+          sourceDrawing: sd,
+          preview,
+          checkedIntentIds: new Set(matchedItems.map((m) => m.intent_id)),
+          showUnmatched: matchedItems.length === 0,
         });
-        if (nextSelected.size > 0) {
-          setSelectedIntentIds(nextSelected);
-        }
-        setAppliedRefDrawing(sd);
-        showToast(`已套用公司原圖 ${ref}：成功映射 ${mapped.matched_count} 項特徵與公差。`);
       } catch (err: any) {
         setErrorMsg(extractApiError(err, '套用公司原圖規則失敗'));
       } finally {
@@ -411,13 +435,6 @@ export function V3AagWorkbenchPanel({
 
     // Personal or Customer snapshot mapping
     const availableIds = new Set(allIntents.map((i) => i.intent_id));
-    const roleMap = new Map<string, V3DimensionIntent[]>();
-    for (const it of allIntents) {
-      const k = `${it.measurement_role}::${it.dim_type}`;
-      const list = roleMap.get(k) || [];
-      list.push(it);
-      roleMap.set(k, list);
-    }
     const nextSelected = new Set<string>();
     const usedIds = new Set<string>();
     setOverrides((prev) => {
@@ -455,6 +472,50 @@ export function V3AagWorkbenchPanel({
     }
   }, [modelId, partId, selectedCustomerId, allIntents, showToast]);
 
+  const confirmApplyCompanyModal = useCallback((mode: 'replace' | 'merge') => {
+    if (!companyApplyModal) return;
+    const { sourceDrawing, preview, checkedIntentIds } = companyApplyModal;
+    const chosen = (preview.matched_items || []).filter((m) => checkedIntentIds.has(m.intent_id));
+    if (chosen.length === 0) {
+      setCompanyApplyModal(null);
+      return;
+    }
+
+    setOverrides((prev) => {
+      const next = { ...prev };
+      for (const m of chosen) {
+        const isRef = Boolean(m.is_reference || m.tolerance_config?.mode === 'REFERENCE');
+        const hasTol = Boolean(m.has_explicit_tol && m.tolerance_config && m.tolerance_config.mode !== 'NONE');
+        next[m.intent_id] = {
+          ...(next[m.intent_id] || {}),
+          view: m.preferred_view || next[m.intent_id]?.view,
+          side: m.default_side || next[m.intent_id]?.side,
+          tolerance_config: isRef
+            ? { mode: 'REFERENCE' }
+            : (hasTol ? m.tolerance_config : { mode: 'NONE' }),
+        };
+      }
+      return next;
+    });
+
+    if (mode === 'replace') {
+      setSelectedIntentIds(new Set(chosen.map((m) => m.intent_id)));
+    } else {
+      setSelectedIntentIds((prev) => new Set([...prev, ...chosen.map((m) => m.intent_id)]));
+    }
+
+    setAppliedDrawingNotes(preview.process_callouts || []);
+    setAppliedRefDrawing(sourceDrawing);
+    if (preview.material_process_ui && analysis?.material_options?.[preview.material_process_ui]) {
+      setMaterialProcess(preview.material_process_ui);
+    }
+    setCompanyApplyModal(null);
+    showToast(
+      `已套用力致原圖「${preview.part_name}${preview.title_raw ? ` (${preview.title_raw})` : ''}」的 ${chosen.length} 項特徵與公差規則`
+      + (preview.unmatched_count > 0 ? `（另有 ${preview.unmatched_count} 項原圖尺寸可於 3D 自由點面補選）` : ''),
+    );
+  }, [companyApplyModal, analysis, showToast]);
+
   const handleRender = useCallback(async () => {
     const selectedList = allIntents.filter((i) => selectedIntentIds.has(i.intent_id));
     if (selectedList.length === 0) {
@@ -482,6 +543,7 @@ export function V3AagWorkbenchPanel({
         selections,
         customer_id: selectedCustomerId || null,
         material_process: materialProcess,
+        drawing_notes: appliedDrawingNotes,
         include_section: includeSection,
         simplified_views: simplifiedViews,
         archive_to_personal: archiveToPersonal,
@@ -509,6 +571,7 @@ export function V3AagWorkbenchPanel({
     partName,
     selectedCustomerId,
     materialProcess,
+    appliedDrawingNotes,
     includeSection,
     simplifiedViews,
     archiveToPersonal,
@@ -877,103 +940,166 @@ export function V3AagWorkbenchPanel({
               </div>
             </div>
 
-            {/* Similar Historical Drawings Card */}
-            {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (
-              <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: 11, fontWeight: 600, color: '#e5e5e5', display: 'flex', alignItems: 'center', gap: 5 }}>
-                    <BookOpen size={12} color="#3b82f6" />
-                    <span>相似歷史圖面（依純 3D 幾何檢索）</span>
-                  </span>
-                  <span style={{ fontSize: 10, color: '#737373' }}>Top {Math.min(3, analysis.similar_drawings.length)}</span>
-                </div>
-                {analysis.similar_drawings.slice(0, 3).map((sd) => {
-                  const isCompany = sd.source_type === 'COMPANY_HISTORICAL';
-                  const refName = sd.drawing_file || sd.part_name;
-                  return (
-                    <div
-                      key={sd.snapshot_id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 6,
-                        padding: '5px 7px',
-                        background: '#1f1f1f',
-                        border: '1px solid #333333',
-                        borderRadius: 3,
-                      }}
-                    >
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : '#14532d', color: isCompany ? '#bfdbfe' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
-                            {Math.round(sd.similarity * 100)}%
-                          </span>
-                          <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {refName}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {sd.source_label || (isCompany ? '力致歷史圖庫' : '個人歸檔')} · {sd.part_family}
-                          {sd.material_raw ? ` · ${sd.material_raw}` : ''}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                        {isCompany && refName && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewRefModal({
-                                title: refName,
-                                subtitle: `${sd.source_label || '力致原圖'} · ${sd.part_family} · 相似度 ${Math.round(sd.similarity * 100)}%`,
-                                url: getV3ReferenceDrawingUrl(refName),
-                              })
-                            }
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 3,
-                              padding: '3px 6px',
-                              background: '#262626',
-                              border: '1px solid #404040',
-                              borderRadius: 3,
-                              color: '#d4d4d4',
-                              fontSize: 10,
-                              cursor: 'pointer',
-                            }}
-                            title="檢視公司發行原圖向量預覽"
-                          >
-                            <Eye size={11} />
-                            <span>原圖</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={isApplyingDrawing}
-                          onClick={() => handleApplySimilarDrawing(sd)}
+            {/* Similar Historical Drawings Card with 4-Source Database Selector */}
+            {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (() => {
+              const allSims = analysis.similar_drawings;
+              const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
+              const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
+              const compSims = allSims.filter((s) => s.source_type === 'COMPANY_HISTORICAL');
+              const filteredSims =
+                similarSourceFilter === 'customer'
+                  ? custSims
+                  : similarSourceFilter === 'personal'
+                    ? persSims
+                    : similarSourceFilter === 'company'
+                      ? compSims
+                      : allSims;
+
+              return (
+                <div style={{ background: '#171717', border: '1px solid #2563eb', borderRadius: 4, padding: '8px 9px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: '#e5e5e5', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <BookOpen size={12} color="#3b82f6" />
+                      <span>相似歷史圖面（依純 3D 幾何檢索）</span>
+                    </span>
+                    <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
+                  </div>
+
+                  {/* 4-Source Database Filter Bar */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                    {(
+                      [
+                        ['all', `全部 (${allSims.length})`],
+                        ['customer', `僅此客戶 (${custSims.length})`],
+                        ['personal', `個人歸檔 (${persSims.length})`],
+                        ['company', `公司原圖庫 (${compSims.length})`],
+                      ] as const
+                    ).map(([key, lbl]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setSimilarSourceFilter(key)}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          borderRadius: 3,
+                          border: `1px solid ${similarSourceFilter === key ? '#2563eb' : '#404040'}`,
+                          background: similarSourceFilter === key ? '#2563eb' : '#262626',
+                          color: similarSourceFilter === key ? '#ffffff' : '#d4d4d4',
+                          cursor: 'pointer',
+                          fontWeight: similarSourceFilter === key ? 600 : 400,
+                        }}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  {filteredSims.length === 0 ? (
+                    <div style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 2px' }}>
+                      此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
+                    </div>
+                  ) : (
+                    filteredSims.slice(0, 4).map((sd) => {
+                      const isCompany = sd.source_type === 'COMPANY_HISTORICAL';
+                      const refName = sd.drawing_file || sd.part_name;
+                      const primaryUrl = isCompany
+                        ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
+                        : getV3ReferenceDrawingUrl(refName, { source: 'personal', renderId: sd.render_id });
+                      const altUrl = !isCompany
+                        ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
+                        : undefined;
+                      const canPreview = Boolean(isCompany ? refName : sd.render_id);
+
+                      return (
+                        <div
+                          key={sd.snapshot_id}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
-                            gap: 3,
-                            padding: '3px 7px',
-                            background: '#2563eb',
-                            border: 'none',
+                            justifyContent: 'space-between',
+                            gap: 6,
+                            padding: '5px 7px',
+                            background: '#1f1f1f',
+                            border: '1px solid #333333',
                             borderRadius: 3,
-                            color: '#ffffff',
-                            fontSize: 10,
-                            fontWeight: 600,
-                            cursor: isApplyingDrawing ? 'not-allowed' : 'pointer',
                           }}
                         >
-                          <Copy size={11} />
-                          <span>套用規則</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : '#14532d', color: isCompany ? '#bfdbfe' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
+                                {Math.round(sd.similarity * 100)}%
+                              </span>
+                              <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {refName}{sd.title_raw ? ` (${sd.title_raw})` : ''}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {sd.source_label || (isCompany ? '力致歷史圖庫' : '個人歸檔')} · {sd.part_family}
+                              {sd.selections?.length ? ` · ${sd.selections.length} 標註` : ''}
+                              {sd.material_raw ? ` · ${sd.material_raw}` : ''}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            {canPreview && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  openRefPreviewModal({
+                                    title: `${sd.source_label || (isCompany ? '力致原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
+                                    subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
+                                    url: primaryUrl,
+                                    altUrl,
+                                    altLabel: altUrl ? '切換看力致原圖' : undefined,
+                                  })
+                                }
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 3,
+                                  padding: '3px 6px',
+                                  background: '#262626',
+                                  border: '1px solid #404040',
+                                  borderRadius: 3,
+                                  color: '#d4d4d4',
+                                  fontSize: 10,
+                                  cursor: 'pointer',
+                                }}
+                                title="檢視歷史參考圖面預覽"
+                              >
+                                <Eye size={11} />
+                                <span>{isCompany ? '原圖' : '預覽'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isApplyingDrawing}
+                              onClick={() => handleApplySimilarDrawing(sd)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: 3,
+                                padding: '3px 7px',
+                                background: '#2563eb',
+                                border: 'none',
+                                borderRadius: 3,
+                                color: '#ffffff',
+                                fontSize: 10,
+                                fontWeight: 600,
+                                cursor: isApplyingDrawing ? 'not-allowed' : 'pointer',
+                              }}
+                            >
+                              <Copy size={11} />
+                              <span>{isApplyingDrawing ? '比對中...' : '套用規則'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              );
+            })()}
 
             {/* One-Click Tolerance Recommend Bar */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -1349,10 +1475,10 @@ export function V3AagWorkbenchPanel({
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          setPreviewRefModal({
+                                          openRefPreviewModal({
                                             title: rc.drawing_ref || rc.part_name,
                                             subtitle: `${rc.source} · 標稱 ${rc.nominal_value} mm · 公差 ${rc.tolerance_str}`,
-                                            url: getV3ReferenceDrawingUrl(rc.drawing_ref!),
+                                            url: getV3ReferenceDrawingUrl(rc.drawing_ref!, { source: 'company' }),
                                           })
                                         }
                                         style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
@@ -1422,7 +1548,7 @@ export function V3AagWorkbenchPanel({
         </div>
       </div>
 
-      {/* Traceable Reference Original Drawing Modal */}
+      {/* Traceable Reference Original Drawing Modal (Full-Size Vector Pan & Zoom) */}
       {previewRefModal && (
         <div
           onClick={() => setPreviewRefModal(null)}
@@ -1430,18 +1556,18 @@ export function V3AagWorkbenchPanel({
             position: 'fixed',
             inset: 0,
             zIndex: 1000,
-            background: 'rgba(0, 0, 0, 0.82)',
+            background: 'rgba(0, 0, 0, 0.84)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            padding: 24,
+            padding: 20,
           }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             style={{
-              width: '88vw',
-              height: '86vh',
+              width: '90vw',
+              height: '88vh',
               background: '#171717',
               border: '1px solid #333333',
               borderRadius: 6,
@@ -1450,26 +1576,308 @@ export function V3AagWorkbenchPanel({
               overflow: 'hidden',
             }}
           >
-            <div style={{ padding: '10px 14px', borderBottom: '1px solid #262626', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>歷史參考原圖：{previewRefModal.title}</div>
-                <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>{previewRefModal.subtitle}</div>
+            <div style={{ padding: '10px 14px', borderBottom: '1px solid #262626', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {previewRefModal.title}
+                </div>
+                <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>{previewRefModal.subtitle}</div>
               </div>
-              <button
-                type="button"
-                onClick={() => setPreviewRefModal(null)}
-                style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontSize: 12 }}
-              >
-                <X size={14} />
-                <span>關閉</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 3, background: '#262626', border: '1px solid #404040', borderRadius: 4, padding: '2px 4px' }}>
+                  <button type="button" onClick={() => setModalZoom((z) => Math.max(0.4, +(z - 0.25).toFixed(2)))} title="縮小" style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
+                    <ZoomOut size={13} />
+                  </button>
+                  <span style={{ fontSize: 11, color: '#e5e5e5', minWidth: 40, textAlign: 'center' }}>{Math.round(modalZoom * 100)}%</span>
+                  <button type="button" onClick={() => setModalZoom((z) => Math.min(6.0, +(z + 0.25).toFixed(2)))} title="放大" style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
+                    <ZoomIn size={13} />
+                  </button>
+                  <button type="button" onClick={() => { setModalZoom(1); setModalPan({ x: 0, y: 0 }); }} title="重置縮放" style={{ background: '#171717', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer', fontSize: 10, padding: '2px 6px' }}>
+                    1x
+                  </button>
+                </div>
+                {previewRefModal.altUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalZoom(1);
+                      setModalPan({ x: 0, y: 0 });
+                      setPreviewRefModal((prev) =>
+                        prev && prev.altUrl
+                          ? {
+                              ...prev,
+                              url: prev.altUrl,
+                              altUrl: prev.url,
+                              altLabel: prev.altLabel === '切換看力致原圖' ? '切換看個人 V3 歸檔圖' : '切換看力致原圖',
+                            }
+                          : prev,
+                      );
+                    }}
+                    style={{ background: '#1e3a8a', border: '1px solid #2563eb', borderRadius: 4, color: '#dbeafe', padding: '4px 9px', cursor: 'pointer', fontSize: 11 }}
+                  >
+                    {previewRefModal.altLabel}
+                  </button>
+                )}
+                <a
+                  href={previewRefModal.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ background: '#2563eb', borderRadius: 4, color: '#ffffff', padding: '4px 9px', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600 }}
+                >
+                  <ExternalLink size={12} />
+                  <span>新分頁開啟</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewRefModal(null)}
+                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}
+                >
+                  <X size={13} />
+                  <span>關閉</span>
+                </button>
+              </div>
             </div>
-            <div style={{ flex: 1, background: '#121820', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'auto', padding: 12 }}>
+            <div
+              onWheel={(e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.2 : -0.2;
+                setModalZoom((z) => Math.min(6.0, Math.max(0.4, +(z + delta).toFixed(2))));
+              }}
+              onMouseDown={(e) => {
+                setModalDragging(true);
+                setModalDragStart({ x: e.clientX - modalPan.x, y: e.clientY - modalPan.y });
+              }}
+              onMouseMove={(e) => {
+                if (!modalDragging) return;
+                setModalPan({ x: e.clientX - modalDragStart.x, y: e.clientY - modalDragStart.y });
+              }}
+              onMouseUp={() => setModalDragging(false)}
+              onMouseLeave={() => setModalDragging(false)}
+              style={{
+                flex: 1,
+                background: '#121820',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                overflow: 'hidden',
+                cursor: modalDragging ? 'grabbing' : 'grab',
+                userSelect: 'none',
+                padding: 12,
+              }}
+            >
               <img
                 src={previewRefModal.url}
                 alt={previewRefModal.title}
-                style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                draggable={false}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'contain',
+                  transform: `translate(${modalPan.x}px, ${modalPan.y}px) scale(${modalZoom})`,
+                  transformOrigin: 'center center',
+                }}
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Company Official Drawing 1-Click Apply Preview & Confirm Modal */}
+      {companyApplyModal && (
+        <div
+          onClick={() => setCompanyApplyModal(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1000,
+            background: 'rgba(0, 0, 0, 0.78)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 740,
+              maxWidth: '94vw',
+              maxHeight: '84vh',
+              background: '#171717',
+              border: '1px solid #404040',
+              borderRadius: 6,
+              display: 'flex',
+              flexDirection: 'column',
+              color: '#e5e5e5',
+              overflow: 'hidden',
+            }}
+          >
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid #262626', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
+                  <Copy size={14} color="#2563eb" />
+                  <span>
+                    套用力致發行原圖規則：{companyApplyModal.preview.part_name}
+                    {companyApplyModal.preview.title_raw ? ` (${companyApplyModal.preview.title_raw})` : ''}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 3 }}>
+                  已自動對應 <strong style={{ color: '#86efac' }}>{companyApplyModal.preview.matched_count}</strong> 項 3D 驗證特徵
+                  {companyApplyModal.preview.unmatched_count > 0
+                    ? ` · 另有 ${companyApplyModal.preview.unmatched_count} 項原圖尺寸未對應（可自由點面補選）`
+                    : ' · 全部原圖標註已對應完成'}
+                  {companyApplyModal.preview.material_process && companyApplyModal.preview.material_process !== 'UNKNOWN'
+                    ? ` · 原圖製程 ${companyApplyModal.preview.material_process}`
+                    : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompanyApplyModal(null)}
+                style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', padding: 4, cursor: 'pointer' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div style={{ flex: 1, overflowY: 'auto', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#a3a3a3' }}>
+                <span>已勾選 {companyApplyModal.checkedIntentIds.size} / {companyApplyModal.preview.matched_items.length} 項對應特徵</span>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCompanyApplyModal((prev) =>
+                        prev ? { ...prev, checkedIntentIds: new Set(prev.preview.matched_items.map((m) => m.intent_id)) } : prev,
+                      )
+                    }
+                    style={{ padding: '2px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
+                  >
+                    全選
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCompanyApplyModal((prev) => (prev ? { ...prev, checkedIntentIds: new Set() } : prev))
+                    }
+                    style={{ padding: '2px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 10, cursor: 'pointer' }}
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+
+              {companyApplyModal.preview.matched_items.length === 0 ? (
+                <div style={{ padding: 16, textAlign: 'center', color: '#a3a3a3', fontSize: 12 }}>
+                  此原圖與目前 3D 模型的幾何特徵差異較大，未找到自動對應項目。
+                </div>
+              ) : (
+                companyApplyModal.preview.matched_items.map((m) => {
+                  const checked = companyApplyModal.checkedIntentIds.has(m.intent_id);
+                  return (
+                    <label
+                      key={m.intent_id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '6px 9px',
+                        background: checked ? '#172033' : '#1f1f1f',
+                        border: `1px solid ${checked ? '#2563eb' : '#333333'}`,
+                        borderRadius: 4,
+                        cursor: 'pointer',
+                        fontSize: 11,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setCompanyApplyModal((prev) => {
+                              if (!prev) return prev;
+                              const next = new Set(prev.checkedIntentIds);
+                              if (next.has(m.intent_id)) next.delete(m.intent_id);
+                              else next.add(m.intent_id);
+                              return { ...prev, checkedIntentIds: next };
+                            })
+                          }
+                          style={{ accentColor: '#2563eb' }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontWeight: 600, color: '#f5f5f5' }}>{m.intent_name}</span>
+                            <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>
+                              本件 {Number(m.model_nominal).toFixed(2)}
+                              {m.source_nominal != null ? ` ← 原圖 ${m.source_prefix || ''}${Number(m.source_nominal).toFixed(2)}` : ''}
+                            </span>
+                            {m.is_critical_cpk && (
+                              <span style={{ fontSize: 9, padding: '1px 4px', borderRadius: 2, background: '#7c2d12', color: '#fed7aa', fontWeight: 700 }}>
+                                CPK
+                              </span>
+                            )}
+                          </div>
+                          {m.match_label && <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 1 }}>{m.match_label}</div>}
+                        </div>
+                      </div>
+                      <span style={{ fontFamily: 'monospace', fontSize: 10, padding: '2px 6px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: m.has_explicit_tol ? '#86efac' : '#a3a3a3', whiteSpace: 'nowrap' }}>
+                        {m.tolerance_str || formatV3Tolerance(m.tolerance_config)}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+
+              {companyApplyModal.preview.unmatched_cases && companyApplyModal.preview.unmatched_cases.length > 0 && (
+                <div style={{ marginTop: 6, borderTop: '1px solid #262626', paddingTop: 6 }}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCompanyApplyModal((prev) => (prev ? { ...prev, showUnmatched: !prev.showUnmatched } : prev))
+                    }
+                    style={{ background: 'none', border: 'none', color: '#a3a3a3', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, padding: 0 }}
+                  >
+                    {companyApplyModal.showUnmatched ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>未自動對應之原圖尺寸 ({companyApplyModal.preview.unmatched_cases.length} 項)</span>
+                  </button>
+                  {companyApplyModal.showUnmatched && (
+                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {companyApplyModal.preview.unmatched_cases.slice(0, 12).map((u, idx) => (
+                        <div key={idx} style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 7px', background: '#141414', border: '1px solid #262626', borderRadius: 3 }}>
+                          {u.source_prefix || ''}{u.source_nominal != null ? Number(u.source_nominal).toFixed(2) : ''} · {u.tolerance_str || '一般公差'} · {u.dimension_category || u.source_role}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding: '10px 14px', borderTop: '1px solid #262626', background: '#141414', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setCompanyApplyModal(null)}
+                style={{ padding: '6px 12px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', fontSize: 11, cursor: 'pointer' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={companyApplyModal.checkedIntentIds.size === 0}
+                onClick={() => confirmApplyCompanyModal('merge')}
+                style={{ padding: '6px 12px', background: '#262626', border: '1px solid #2563eb', borderRadius: 4, color: '#93c5fd', fontSize: 11, fontWeight: 600, cursor: companyApplyModal.checkedIntentIds.size === 0 ? 'not-allowed' : 'pointer' }}
+              >
+                疊加至目前勾選 ({companyApplyModal.checkedIntentIds.size})
+              </button>
+              <button
+                type="button"
+                disabled={companyApplyModal.checkedIntentIds.size === 0}
+                onClick={() => confirmApplyCompanyModal('replace')}
+                style={{ padding: '6px 14px', background: '#2563eb', border: 'none', borderRadius: 4, color: '#ffffff', fontSize: 11, fontWeight: 600, cursor: companyApplyModal.checkedIntentIds.size === 0 ? 'not-allowed' : 'pointer' }}
+              >
+                取代目前勾選並套用 ({companyApplyModal.checkedIntentIds.size})
+              </button>
             </div>
           </div>
         </div>
