@@ -75,10 +75,14 @@ def configure_v3_runtime_bridge(bridge: V3RuntimeBridge) -> None:
         _bridge = bridge
         runs_dir = bridge.output_root / "_v3_aag_runs"
         runs_dir.mkdir(parents=True, exist_ok=True)
+        personal_db_env = os.environ.get("CAD_V3_PERSONAL_DB", "").strip()
+        personal_db = Path(personal_db_env) if personal_db_env else DEFAULT_PERSONAL_DB
+        hist_db_env = os.environ.get("CAD_V3_HISTORICAL_DB", "").strip()
+        hist_db = Path(hist_db_env) if hist_db_env else DEFAULT_V3_HIST_DB
         _v3_service = V3EngineService(
             runs_dir,
-            personal_db_path=DEFAULT_PERSONAL_DB,
-            historical_db_path=DEFAULT_V3_HIST_DB,
+            personal_db_path=personal_db,
+            historical_db_path=hist_db,
         )
 
 
