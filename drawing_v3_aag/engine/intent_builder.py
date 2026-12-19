@@ -42,6 +42,7 @@ def _project_anchors_by_view(
     center_3d: Vec3 | None = None,
     radius: float | None = None,
     prefer_side_linear: bool = False,
+    prefer_view_normal: Vec3 | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], str]:
     """Compute true-length orthographic anchors on each view and pick best view."""
     anchors_by_view: dict[str, dict[str, Any]] = {}
@@ -126,6 +127,11 @@ def _project_anchors_by_view(
                     "projected_length": proj_len,
                 }
                 bonus = 1.5 if view_name == "front" else (1.35 if view_name == "back" else (1.3 if view_name == "top" else 1.1))
+                if prefer_view_normal is not None:
+                    pvn_u = _unit(prefer_view_normal)
+                    if abs(_dot(normal, pvn_u)) >= 0.90:
+                        # Strongly prefer the orthographic view looking straight into circular hole mouths
+                        bonus += 0.8 if view_name != "back" else 0.55
                 scored_views.append((bonus, view_name))
 
     scored_views.sort(key=lambda item: (-item[0], VIEWS.index(item[1])))
@@ -170,6 +176,7 @@ def _make_verified_intent(
     priority: int = 50,
     prefer_top: bool = False,
     prefer_side_linear: bool = False,
+    prefer_view_normal: Vec3 | None = None,
     side_override: str | None = None,
     extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -182,6 +189,7 @@ def _make_verified_intent(
         center_3d=center_3d,
         radius=radius,
         prefer_side_linear=prefer_side_linear,
+        prefer_view_normal=prefer_view_normal,
     )
     default_side = side_override or _default_side_for_view(anchors_by_view.get(preferred_view), prefer_top=prefer_top)
     checks = [
@@ -867,6 +875,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     axis_dir=_canonical_axis(_sub(p2, p1)),
                     display_geometry={"kind": "linear_span", "start": list(p1), "end": list(p2), "radius": 0.45},
                     priority=88,
+                    prefer_view_normal=ax,
+                    extra={"hole_axis_dir": [float(ax[0]), float(ax[1]), float(ax[2])]},
                 ))
         elif kind == "CIRCULAR_PCD_PATTERN":
             intents.append(_make_verified_intent(
@@ -978,6 +988,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     axis_dir=_canonical_axis(dv),
                     display_geometry={"kind": "linear_span", "start": list(p1), "end": list(p2), "radius": 0.45},
                     priority=84,
+                    prefer_view_normal=ax,
+                    extra={"hole_axis_dir": [float(ax[0]), float(ax[1]), float(ax[2])]},
                 ))
             else:
                 ax_labels = ("X", "Y", "Z")
@@ -1005,6 +1017,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                         axis_dir=ax_vec,
                         display_geometry={"kind": "linear_span", "start": list(p1), "end": list(p2_orth_t), "radius": 0.45},
                         priority=83,
+                        prefer_view_normal=ax,
+                        extra={"hole_axis_dir": [float(ax[0]), float(ax[1]), float(ax[2])]},
                     ))
 
     # --- Layer 2A: Remaining Standalone Holes / Bosses (Fallback Guarantee) ---
@@ -1458,6 +1472,16 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     for it in intents:
         pv = str(it.get("preferred_view") or "front").lower()
         ancs = it.get("anchors_by_view") or {}
+        # Protect hole-axis-bound HOLE_PATTERN_PITCH from being overridden onto a side-on view
+        h_ax = it.get("hole_axis_dir")
+        if (
+            str(it.get("measurement_role") or "").upper() == "HOLE_PATTERN_PITCH"
+            and h_ax
+            and len(h_ax) == 3
+            and pv in ("front", "back", "top", "right")
+            and abs(_dot(_unit(h_ax), tuple(float(v) for v in view_basis(pv)["normal"]))) >= 0.90
+        ):
+            continue
         if (
             pv in _view_areas
             and pv != _broad_view

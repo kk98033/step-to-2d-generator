@@ -84,6 +84,130 @@ def _box_overlaps(a: tuple[float, float, float, float], b: tuple[float, float, f
     )
 
 
+def _point_to_segment_dist(
+    px: float,
+    py: float,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+) -> float:
+    dx, dy = x2 - x1, y2 - y1
+    seg_sq = dx * dx + dy * dy
+    if seg_sq <= 1e-12:
+        return math.hypot(px - x1, py - y1)
+    t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_sq))
+    qx = x1 + t * dx
+    qy = y1 + t * dy
+    return math.hypot(px - qx, py - qy)
+
+
+def _point_to_arc_dist(
+    px: float,
+    py: float,
+    cx: float,
+    cy: float,
+    r: float,
+    start_deg: float,
+    end_deg: float,
+) -> float:
+    ang = math.degrees(math.atan2(py - cy, px - cx)) % 360.0
+    a0 = start_deg % 360.0
+    sweep = (end_deg - start_deg) % 360.0
+    rel = (ang - a0) % 360.0
+    if sweep <= 1e-6 or rel <= sweep + 1e-6:
+        return abs(math.hypot(px - cx, py - cy) - r)
+    r0 = math.radians(start_deg)
+    r1 = math.radians(end_deg)
+    d0 = math.hypot(px - (cx + r * math.cos(r0)), py - (cy + r * math.sin(r0)))
+    d1 = math.hypot(px - (cx + r * math.cos(r1)), py - (cy + r * math.sin(r1)))
+    return min(d0, d1)
+
+
+def _collect_visible_geometry(
+    msp: Any,
+) -> tuple[
+    list[tuple[float, float, float, float]],
+    list[tuple[float, float, float]],
+    list[tuple[float, float, float, float, float]],
+]:
+    """Collect exact VISIBLE segments, circles, and arcs for physical anchor-proximity auditing."""
+    vis_segs: list[tuple[float, float, float, float]] = []
+    vis_circles: list[tuple[float, float, float]] = []
+    vis_arcs: list[tuple[float, float, float, float, float]] = []
+    for e in msp:
+        if str(getattr(e.dxf, "layer", "") or "").upper() != "VISIBLE":
+            continue
+        et = e.dxftype()
+        if et == "LINE":
+            p1, p2 = e.dxf.start, e.dxf.end
+            vis_segs.append((float(p1.x), float(p1.y), float(p2.x), float(p2.y)))
+        elif et == "CIRCLE":
+            c = e.dxf.center
+            vis_circles.append((float(c.x), float(c.y), float(e.dxf.radius)))
+        elif et == "ARC":
+            c = e.dxf.center
+            vis_arcs.append((
+                float(c.x),
+                float(c.y),
+                float(e.dxf.radius),
+                float(e.dxf.start_angle),
+                float(e.dxf.end_angle),
+            ))
+        elif et == "LWPOLYLINE":
+            pts = [(float(pt[0]), float(pt[1])) for pt in e.get_points()]
+            for k in range(len(pts) - 1):
+                vis_segs.append((pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]))
+            if getattr(e, "closed", False) and len(pts) >= 2:
+                vis_segs.append((pts[-1][0], pts[-1][1], pts[0][0], pts[0][1]))
+        elif et == "SPLINE":
+            try:
+                pts = [(float(pt.x), float(pt.y)) for pt in e.flattening(0.5)]
+                for k in range(len(pts) - 1):
+                    vis_segs.append((pts[k][0], pts[k][1], pts[k + 1][0], pts[k + 1][1]))
+            except Exception:
+                pass
+    return vis_segs, vis_circles, vis_arcs
+
+
+def _min_dist_to_visible(
+    pt: tuple[float, float],
+    vis_segs: list[tuple[float, float, float, float]],
+    vis_circles: list[tuple[float, float, float]],
+    vis_arcs: list[tuple[float, float, float, float, float]],
+    *,
+    allow_circle_center: bool = False,
+) -> float:
+    px, py = pt
+    dmin = 999.0
+    for x1, y1, x2, y2 in vis_segs:
+        d = _point_to_segment_dist(px, py, x1, y1, x2, y2)
+        if d < dmin:
+            dmin = d
+            if dmin <= 0.01:
+                return dmin
+    for cx, cy, r in vis_circles:
+        dc = math.hypot(px - cx, py - cy)
+        d = abs(dc - r)
+        if allow_circle_center and r <= 30.0 and dc <= 0.35:
+            d = min(d, dc)
+        if d < dmin:
+            dmin = d
+            if dmin <= 0.01:
+                return dmin
+    for cx, cy, r, a0, a1 in vis_arcs:
+        d = _point_to_arc_dist(px, py, cx, cy, r, a0, a1)
+        if allow_circle_center and r <= 30.0:
+            dc = math.hypot(px - cx, py - cy)
+            if dc <= 0.35:
+                d = min(d, dc)
+        if d < dmin:
+            dmin = d
+            if dmin <= 0.01:
+                return dmin
+    return dmin
+
+
 def format_standard_scale(scale: float) -> str:
     if scale >= 1.0:
         if abs(scale - round(scale)) < 1e-4:
@@ -106,15 +230,20 @@ def audit_v3_dxf(
     paper_scale: float | None = None,
     expect_centerlines: bool = False,
     expect_circles: bool = False,
+    strict_physics: bool = False,
 ) -> dict[str, Any]:
     doc = ezdxf.readfile(str(dxf_path))
     auditor = doc.audit()
     msp = doc.modelspace()
 
+    vis_segs, vis_circles, vis_arcs = _collect_visible_geometry(msp)
+    has_visible_geom = bool(vis_segs or vis_circles or vis_arcs)
+
     dimensions = list(msp.query("DIMENSION"))
     text_boxes: list[tuple[str, tuple[float, float, float, float], dict[str, Any]]] = []
     leader_segments: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
     inside_body_handles: list[str] = []
+    floating_dimensions: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
 
     for dim in dimensions:
@@ -148,12 +277,89 @@ def audit_v3_dxf(
                     inside_body_handles.append(handle)
 
         measured = dim.get_measurement()
+        measured_f = float(measured) if isinstance(measured, (int, float)) else None
+
+        # Physical anchor-proximity check against VISIBLE geometry (ignoring virtual PCD pitch circles)
+        txt_u = str(dim.dxf.text or "").upper()
+        iid_u = str(meta.get("intent_id") or "").upper()
+        is_virtual_pcd = ("PCD" in txt_u) or ("PCD" in iid_u)
+        if has_visible_geom and not is_virtual_pcd:
+            dt = int(dim.dxf.dimtype) & 0x0F
+            if dt in (0, 1):
+                p2 = (float(dim.dxf.defpoint2.x), float(dim.dxf.defpoint2.y))
+                p3 = (float(dim.dxf.defpoint3.x), float(dim.dxf.defpoint3.y))
+                allow_cc = ("PITCH" in iid_u) or ("SPAN" in iid_u)
+                for pname, pt in (("p2", p2), ("p3", p3)):
+                    dmin = _min_dist_to_visible(pt, vis_segs, vis_circles, vis_arcs, allow_circle_center=allow_cc)
+                    if dmin > 1.0:
+                        floating_dimensions.append({
+                            "handle": handle,
+                            "intent_id": meta.get("intent_id"),
+                            "view": vname,
+                            "render_mode": dmode,
+                            "nominal": round(measured_f, 2) if measured_f is not None else meta.get("nominal"),
+                            "anchor": pname,
+                            "min_dist_mm": round(dmin, 2),
+                        })
+            elif dt == 3:
+                p1 = (float(dim.dxf.defpoint.x), float(dim.dxf.defpoint.y))
+                p4 = (float(dim.dxf.defpoint4.x), float(dim.dxf.defpoint4.y))
+                cx_d, cy_d = 0.5 * (p1[0] + p4[0]), 0.5 * (p1[1] + p4[1])
+                rad_d = 0.5 * math.hypot(p4[0] - p1[0], p4[1] - p1[1])
+                circ_err = 999.0
+                for vcx, vcy, vcr in vis_circles:
+                    err = math.hypot(vcx - cx_d, vcy - cy_d) + abs(vcr - rad_d)
+                    if err < circ_err:
+                        circ_err = err
+                for vcx, vcy, vcr, _a0, _a1 in vis_arcs:
+                    err = math.hypot(vcx - cx_d, vcy - cy_d) + abs(vcr - rad_d)
+                    if err < circ_err:
+                        circ_err = err
+                pts_err = max(
+                    _min_dist_to_visible(p1, vis_segs, vis_circles, vis_arcs),
+                    _min_dist_to_visible(p4, vis_segs, vis_circles, vis_arcs),
+                )
+                dmin = min(circ_err, pts_err)
+                if dmin > 1.0:
+                    floating_dimensions.append({
+                        "handle": handle,
+                        "intent_id": meta.get("intent_id"),
+                        "view": vname,
+                        "render_mode": dmode,
+                        "nominal": round(2.0 * rad_d, 2),
+                        "anchor": "diam",
+                        "min_dist_mm": round(dmin, 2),
+                    })
+
         records.append({
             "handle": handle,
-            "measurement": float(measured) if isinstance(measured, (int, float)) else None,
+            "measurement": measured_f,
             "text": dim.dxf.text,
             **meta,
         })
+
+    # Duplicate envelope warnings: same view has both DIAMETER and TRUE_LINEAR with identical nominal >= 20 mm
+    by_view: dict[str, list[dict[str, Any]]] = {}
+    for rec in records:
+        by_view.setdefault(str(rec.get("view") or ""), []).append(rec)
+    duplicate_envelope_warnings: list[str] = []
+    for vn, rlist in by_view.items():
+        diams = [
+            float(r["nominal"])
+            for r in rlist
+            if "DIAMETER" in str(r.get("render_mode") or "") and float(r.get("nominal") or 0.0) >= 20.0
+        ]
+        lins = [
+            float(r["nominal"])
+            for r in rlist
+            if str(r.get("render_mode") or "") == "TRUE_LINEAR" and float(r.get("nominal") or 0.0) >= 20.0
+        ]
+        for dv in diams:
+            for lv in lins:
+                if abs(dv - lv) <= 0.35:
+                    warn = f"{vn}:Ø{dv:.2f}=={lv:.2f}"
+                    if warn not in duplicate_envelope_warnings:
+                        duplicate_envelope_warnings.append(warn)
 
     # Pairwise text collisions
     collisions: list[list[str]] = []
@@ -193,6 +399,7 @@ def audit_v3_dxf(
     std_scale_ok = True if paper_scale is None else is_standard_scale(paper_scale)
 
     units_mm = doc.units == ezdxf.units.MM
+    physics_ok = (not strict_physics) or (len(floating_dimensions) == 0 and len(duplicate_envelope_warnings) == 0)
     passed = (
         units_mm
         and len(auditor.errors) == 0
@@ -204,6 +411,7 @@ def audit_v3_dxf(
         and centerline_ok
         and dashed_hidden_ok
         and smooth_arc_ok
+        and physics_ok
     )
 
     return {
@@ -220,6 +428,9 @@ def audit_v3_dxf(
         "leader_text_intersections": leader_text_hits[:10],
         "dimensions_inside_body_count": len(inside_body_handles),
         "dimensions_inside_body": inside_body_handles,
+        "floating_dimension_count": len(floating_dimensions),
+        "floating_dimensions": floating_dimensions[:20],
+        "duplicate_envelope_warnings": duplicate_envelope_warnings,
         "paper_scale": paper_scale,
         "paper_scale_label": format_standard_scale(paper_scale) if paper_scale else None,
         "is_standard_scale": std_scale_ok,

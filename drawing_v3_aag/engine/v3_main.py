@@ -13,6 +13,7 @@ from .demonstration_memory import compute_face_signature, match_demonstration_ru
 from .face_measurement import measure_faces
 from .intent_builder import _make_verified_intent, build_v3_analysis
 from .personalization_store import V3PersonalizationStore
+from .primitive_extractors import LogicalCylinder, merge_logical_cylinders
 from .tolerance_engine import (
     FIT_FUNCTIONS,
     MATERIAL_PROCESSES,
@@ -154,6 +155,151 @@ def _detect_dominant_circular_envelope(
     if best is None:
         return None, None
     return best[2], best[3]
+
+
+def _tier_c_relative_cap(
+    ref_nom: float,
+    drawing_sim: float,
+    is_high_fidelity_twin: bool,
+) -> float:
+    """Relative error cap for TIER_C_ROLE_TRANSFER across high-fidelity twins and cross-model siblings.
+
+    Small features (<= 12.0 mm) are capped strictly at <= 5% even on cross-model siblings so
+    legitimately resized small features fall through to own-feature S2 supplementation rather
+    than inheriting an erroneous >5% nominal match.
+    """
+    if is_high_fidelity_twin:
+        return 0.03
+    if ref_nom <= 12.0:
+        return 0.05
+    if drawing_sim >= 0.80:
+        return 0.06
+    return 0.08
+
+
+def _compute_recommended_include_section(
+    aag: BRepAAG,
+    analysis: dict[str, Any],
+    cylinders: Sequence[LogicalCylinder] | None = None,
+) -> tuple[bool, str]:
+    """Pure geometric recommendation for enabling ISO SECTION A-A (zero part-name hardcodes).
+
+    Returns ``(recommended_include_section, reason_code)``.
+    """
+    cyls = list(cylinders) if cylinders is not None else merge_logical_cylinders(aag)
+    cls = (analysis or {}).get("classification") or {}
+    fam = str(cls.get("part_family") or "GENERAL").upper()
+    is_rot_sym = bool(cls.get("is_rotationally_symmetric"))
+
+    raw_size = getattr(aag, "size", None) or (analysis.get("aag_summary") or {}).get("size") or (0.0, 0.0, 0.0)
+    size = tuple(float(v) for v in raw_size[:3]) if len(raw_size) >= 3 else (0.0, 0.0, 0.0)
+    min_dim = min(size) if len(size) == 3 else 0.0
+
+    valid_cyls = [c for c in cyls if float(c.radius) >= 0.25 and float(c.axial_length) >= 0.15]
+    has_internal_bore = any(
+        bool(c.is_concave) and float(c.diameter) >= 0.8 and float(c.axial_length) >= 1.5
+        for c in valid_cyls
+    )
+
+    # Rule 1: Solid shafts with no internal coaxial bore do not need a full section view.
+    if fam == "SHAFT" and not has_internal_bore:
+        return False, "solid_shaft_no_internal_bore"
+
+    # Rule 2: Rotational impellers / hollow casing rings always benefit from SECTION A-A.
+    if fam in ("IMPELLER_BLADE", "CASING_RING"):
+        return True, "rotational_impeller_or_casing"
+
+    # Build coaxial cylinder clusters (parallel axis >= 0.98, axis offset <= 0.25 mm)
+    clusters: list[list[LogicalCylinder]] = []
+    for cyl in valid_cyls:
+        ax = cyl.axis_dir
+        ax_n = math.sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2])
+        if ax_n <= 1e-9:
+            continue
+        ax_u = (ax[0] / ax_n, ax[1] / ax_n, ax[2] / ax_n)
+        placed = False
+        for grp in clusters:
+            ref = grp[0]
+            rax = ref.axis_dir
+            rax_n = math.sqrt(rax[0] * rax[0] + rax[1] * rax[1] + rax[2] * rax[2])
+            if rax_n <= 1e-9:
+                continue
+            rax_u = (rax[0] / rax_n, rax[1] / rax_n, rax[2] / rax_n)
+            if abs(ax_u[0] * rax_u[0] + ax_u[1] * rax_u[1] + ax_u[2] * rax_u[2]) < 0.98:
+                continue
+            dx = cyl.axis_origin[0] - ref.axis_origin[0]
+            dy = cyl.axis_origin[1] - ref.axis_origin[1]
+            dz = cyl.axis_origin[2] - ref.axis_origin[2]
+            proj = dx * rax_u[0] + dy * rax_u[1] + dz * rax_u[2]
+            perp_sq = (dx - proj * rax_u[0]) ** 2 + (dy - proj * rax_u[1]) ** 2 + (dz - proj * rax_u[2]) ** 2
+            if perp_sq <= 0.25 * 0.25:
+                grp.append(cyl)
+                placed = True
+                break
+        if not placed:
+            clusters.append([cyl])
+
+    has_deep_stepped_bore = False
+    has_bore_with_stepped_hub = False
+    for grp in clusters:
+        concave = [c for c in grp if c.is_concave]
+        if not concave:
+            continue
+        convex = [c for c in grp if not c.is_concave]
+        ref_ax = grp[0].axis_dir
+        rn = math.sqrt(ref_ax[0] * ref_ax[0] + ref_ax[1] * ref_ax[1] + ref_ax[2] * ref_ax[2]) or 1.0
+        u_ax = (ref_ax[0] / rn, ref_ax[1] / rn, ref_ax[2] / rn)
+
+        t_mins: list[float] = []
+        t_maxs: list[float] = []
+        for c in grp:
+            tm = c.center[0] * u_ax[0] + c.center[1] * u_ax[1] + c.center[2] * u_ax[2]
+            half_l = 0.5 * float(c.axial_length)
+            t_mins.append(tm - half_l)
+            t_maxs.append(tm + half_l)
+        cluster_span = max(t_maxs) - min(t_mins)
+
+        # Coaxial stepped internal bore / counterbore: >= 2 coaxial concave cylinders with >= 0.5 mm diameter step
+        if len(concave) >= 2:
+            d_spread = max(float(c.diameter) for c in concave) - min(float(c.diameter) for c in concave)
+            if d_spread >= 0.5 and cluster_span > 4.0:
+                has_deep_stepped_bore = True
+
+        # Coaxial concave bore + outer boss/hub with total axial span >= 8 mm and axial steps
+        if convex and cluster_span >= 8.0:
+            convex_d_spread = (
+                max(float(c.diameter) for c in convex) - min(float(c.diameter) for c in convex)
+                if len(convex) >= 2
+                else 0.0
+            )
+            max_conc_l = max(float(c.axial_length) for c in concave)
+            max_conv_l = max(float(c.axial_length) for c in convex)
+            has_axial_step = (
+                convex_d_spread >= 0.5
+                or len(concave) >= 2
+                or abs(max_conc_l - max_conv_l) >= 1.0
+                or any(float(c.axial_length) < cluster_span * 0.85 for c in grp)
+            )
+            if has_axial_step:
+                has_bore_with_stepped_hub = True
+
+    # Rule 3: Deep coaxial stepped internal bore / counterbore on ANY part (e.g. fan frame, stepped flange)
+    if has_deep_stepped_bore:
+        return True, "coaxial_stepped_internal_bore"
+
+    # Rule 4: Thin flat plates / covers (<= 4.0 mm with no deep stepped bore) do not need a section
+    if min_dim > 0.0 and min_dim <= 4.0:
+        return False, "thin_plate_no_deep_stepped_bore"
+
+    # Rule 5: Coaxial bore paired with stepped outer boss/hub (>= 8 mm total axial depth)
+    if has_bore_with_stepped_hub:
+        return True, "coaxial_bore_with_stepped_hub"
+
+    # Rule 6: Other rotationally symmetric hollow parts (excluding solid shafts)
+    if is_rot_sym and has_internal_bore:
+        return True, "rotational_hollow_part"
+
+    return False, "no_internal_stepped_geometry"
 
 
 class V3EngineService:
@@ -583,7 +729,6 @@ class V3EngineService:
                     is_open_inlet_cover_3d = False
                     if fam == "PLATE_HOUSING_BRACKET" and not is_axial_frame_3d:
                         try:
-                            from .primitive_extractors import merge_logical_cylinders
                             cyls_cur = merge_logical_cylinders(aag)
                             sz_cur = aag.size
                             thin_ax = min(range(3), key=lambda k: sz_cur[k])
@@ -659,9 +804,16 @@ class V3EngineService:
             key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
         )
 
+        cylinders_for_sec = merge_logical_cylinders(aag)
+        rec_include_section, rec_section_reason = _compute_recommended_include_section(
+            aag, analysis, cylinders_for_sec
+        )
+
         return {
             **analysis,
             "intents": enriched_intents,
+            "recommended_include_section": rec_include_section,
+            "recommended_section_reason": rec_section_reason,
             "demonstrated_rule_matches": len(demo_intents),
             "historical_prior_roles": len(hist_priors),
             "similar_drawings": all_similar,
@@ -1034,17 +1186,12 @@ class V3EngineService:
             drawing_sim >= 0.85
             or (exact_hits_ab >= 8 and (exact_hits_ab / max(len(dedup_cases), 1)) >= 0.35)
         )
-        if is_high_fidelity_twin:
-            tier_c_rel_cap = 0.03
-        elif drawing_sim >= 0.80:
-            tier_c_rel_cap = 0.06
-        else:
-            tier_c_rel_cap = 0.15
 
         tier_c_candidates: list[tuple[float, int, int, int, int]] = []
         for nom_err, ref_nom, role_rank, neg_prio, ci, ii in tier_c_pool:
             if ci in used_cases or ii in used_intents:
                 continue
+            tier_c_rel_cap = _tier_c_relative_cap(ref_nom, drawing_sim, is_high_fidelity_twin)
             tier3_tol = max(0.04, ref_nom * tier_c_rel_cap)
             if nom_err <= tier3_tol:
                 i_nom_c = float(verified_intents[ii].get("nominal_value") or 1.0)
