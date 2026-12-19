@@ -12,6 +12,7 @@ Every intent carries:
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any, Sequence
 
@@ -19,7 +20,13 @@ from auto_2d_drawing.drawing_projection import project_point, view_basis
 
 from .brep_aag import BRepAAG, Vec3, _canonical_axis, _dot, _norm, _sub, _unit
 from .primitive_extractors import LogicalCylinder, extract_all_primitives
+from .radial_band_pattern_features import (
+    build_radial_band_candidate_rules,
+    detect_radial_pattern_bands,
+)
 from .semantic_extractors import extract_semantics
+
+logger = logging.getLogger(__name__)
 
 
 VIEWS = ("front", "back", "top", "right")
@@ -226,19 +233,9 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
         return []
     if fam == "SHAFT":
         return []
-    try:
-        import sys
-        from pathlib import Path
-        scripts_dir = Path(__file__).resolve().parents[2] / "common/scripts"
-        if str(scripts_dir) not in sys.path:
-            sys.path.insert(0, str(scripts_dir))
-        from auto_2d_drawing.view_projector import ViewProjector
-        from radial_band_pattern_features import (
-            build_radial_band_candidate_rules,
-            build_radial_band_render_tasks,
-            detect_radial_pattern_bands,
-        )
+    from auto_2d_drawing.view_projector import ViewProjector
 
+    try:
         views = ViewProjector().project_all_views(shape, view_names=["front", "top", "right"])
         best_view = None
         best_res = None
@@ -254,17 +251,6 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             return []
         best_res["view"] = best_view
         rules = build_radial_band_candidate_rules(best_res, best_view)
-        # Resolve exact ray angles via build_radial_band_render_tasks
-        task_by_id: dict[str, dict[str, Any]] = {}
-        try:
-            sels = [{"feature_id": r["rule_id"], "view": best_view, "side": "TOP"} for r in rules]
-            tasks = build_radial_band_render_tasks(best_res, sels)
-            for t in tasks or []:
-                fid = str(t.get("feature_id") or t.get("rule_id") or "")
-                if fid:
-                    task_by_id[fid] = t
-        except Exception:
-            pass
         out: list[dict[str, Any]] = []
         # Compute hub-relative axial midpoint (using main outer hub cylinder, NOT skewed by a protruding pressed shaft!)
         hub_cyls_z = sorted(
@@ -395,8 +381,13 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             wall_band = outer_walls if is_outer else inner_walls
             pref_v = outer_face_side if (is_outer and best_view in ("front", "back")) else ("front" if best_view == "front" else best_view)
             f_side = outer_face_side if is_outer else ("front" if outer_face_side == "back" else "back")
+            view_center_pairs = (
+                [("front", c2_front), ("back", c2_back)]
+                if best_view in ("front", "back")
+                else [(best_view, project_point(aag.center, best_view))]
+            )
             anchors_ang: dict[str, Any] = {}
-            for vn, c2_v in (("front", c2_front), ("back", c2_back)):
+            for vn, c2_v in view_center_pairs:
                 sym_fallback = -90.0 if is_outer else 90.0
                 r_anchor_v: float | None = None
                 if is_width:
@@ -445,7 +436,7 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 "face_side": f_side,
                 "face_ids": [],
                 "preferred_view": pref_v,
-                "supported_views": ["front", "back"],
+                "supported_views": [vn for vn, _ in view_center_pairs],
                 "default_side": "BOTTOM" if is_outer else "TOP",
                 "anchors_by_view": anchors_ang,
                 "display_geometry": {
@@ -462,7 +453,8 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 "radial_rule_payload": r,
             })
         return out
-    except Exception:
+    except Exception as exc:
+        logger.warning("Radial band pattern extraction failed: %s", exc)
         return []
 
 

@@ -552,7 +552,34 @@ def extract_hole_patterns(
         vy = _unique_sorted([p[1] for p in pts_2d])
         is_rect = (len(cl) == 4 and len(ux) == 2 and len(vy) == 2)
 
-        pattern_kind = "RECTANGULAR_HOLE_PATTERN" if is_rect else ("CIRCULAR_PCD_PATTERN" if is_pcd else "LINEAR_HOLE_PATTERN")
+        # When 4 holes lie on a circle concentric with an enclosing full-360° outer circular
+        # flange/boss cylinder, express them as CIRCULAR_PCD_PATTERN (PCD Ø...) rather than square pitch.
+        has_concentric_outer_flange = False
+        if is_pcd and is_rect:
+            mean_z_chk = sum(_dot(p, ax) for p in pts_3d) / len(pts_3d)
+            pcd_ctr_3d = (
+                cx * u[0] + cy * v[0] + mean_z_chk * ax[0],
+                cx * u[1] + cy * v[1] + mean_z_chk * ax[1],
+                cx * u[2] + cy * v[2] + mean_z_chk * ax[2],
+            )
+            for oc in cylinders:
+                if oc.solid_index != cl[0].solid_index or oc.is_concave:
+                    continue
+                if oc.total_angular_span_deg < 300.0:
+                    continue
+                if not _axes_parallel(oc.axis_dir, ax, cos_tol=0.96):
+                    continue
+                if oc.radius <= mean_r + cl[0].radius * 0.5:
+                    continue
+                if _point_line_distance(pcd_ctr_3d, oc.axis_origin, _canonical_axis(oc.axis_dir)) <= max(0.35, mean_r * 0.02):
+                    has_concentric_outer_flange = True
+                    break
+
+        pattern_kind = (
+            "CIRCULAR_PCD_PATTERN"
+            if (is_pcd and (has_concentric_outer_flange or not is_rect))
+            else ("RECTANGULAR_HOLE_PATTERN" if is_rect else "LINEAR_HOLE_PATTERN")
+        )
         face_ids = [fid for h in cl for fid in h.face_ids]
         info: dict[str, Any] = {
             "id": f"hole_pattern_{p_idx:03d}",
@@ -565,7 +592,7 @@ def extract_hole_patterns(
             "face_ids": face_ids,
             "cylinder_ids": [h.cylinder_id for h in cl],
         }
-        if is_rect:
+        if pattern_kind == "RECTANGULAR_HOLE_PATTERN":
             # Find pair with largest X span and largest Y span
             info["pitch_x"] = abs(ux[-1] - ux[0])
             info["pitch_y"] = abs(vy[-1] - vy[0])
@@ -574,7 +601,7 @@ def extract_hole_patterns(
             info["p_x1"], info["p_x2"] = ordered_x[0][1], ordered_x[1][1]
             ordered_y = sorted(zip(pts_2d, pts_3d), key=lambda t: (round(t[0][0], 1), t[0][1]))
             info["p_y1"], info["p_y2"] = ordered_y[0][1], ordered_y[1][1]
-        elif is_pcd:
+        elif pattern_kind == "CIRCULAR_PCD_PATTERN":
             info["pcd_diameter"] = mean_r * 2.0
             # Center 3D point on the plane of holes
             mean_z = sum(_dot(p, ax) for p in pts_3d) / len(pts_3d)

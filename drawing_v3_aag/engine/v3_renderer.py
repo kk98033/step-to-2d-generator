@@ -359,6 +359,41 @@ def _find_surface_silhouette_hit(
     )
 
 
+def _rot90_ccw_pt(pt: Sequence[float]) -> tuple[float, float]:
+    return (-float(pt[1]), float(pt[0]))
+
+
+def _rot90_ccw_edge(edge: dict[str, Any]) -> dict[str, Any]:
+    out = dict(edge)
+    if out.get("p1") is not None:
+        out["p1"] = list(_rot90_ccw_pt(out["p1"]))
+    if out.get("p2") is not None:
+        out["p2"] = list(_rot90_ccw_pt(out["p2"]))
+    if out.get("center") is not None:
+        out["center"] = list(_rot90_ccw_pt(out["center"]))
+    if out.get("points"):
+        out["points"] = [list(_rot90_ccw_pt(p)) for p in out["points"]]
+    if out.get("type") == "arc":
+        out["start_angle"] = (float(out.get("start_angle", 0.0)) + 90.0) % 360.0
+        out["end_angle"] = (float(out.get("end_angle", 360.0)) + 90.0) % 360.0
+    return out
+
+
+def _rot90_ccw_anchor(anchor: dict[str, Any]) -> dict[str, Any]:
+    out = dict(anchor)
+    if out.get("p1") is not None:
+        out["p1"] = list(_rot90_ccw_pt(out["p1"]))
+    if out.get("p2") is not None:
+        out["p2"] = list(_rot90_ccw_pt(out["p2"]))
+    if out.get("center") is not None:
+        out["center"] = list(_rot90_ccw_pt(out["center"]))
+    if "angle_start_deg" in out:
+        out["angle_start_deg"] = (float(out["angle_start_deg"]) + 90.0) % 360.0
+    if "angle_end_deg" in out:
+        out["angle_end_deg"] = (float(out["angle_end_deg"]) + 90.0) % 360.0
+    return out
+
+
 def _draw_aag_centerlines(
     msp: Any,
     cylinders: Sequence[LogicalCylinder],
@@ -367,6 +402,8 @@ def _draw_aag_centerlines(
     ox: float,
     oy: float,
     paper_scale: float,
+    *,
+    rotate_90_ccw: bool = False,
 ) -> int:
     """Draw engineering dash-dot centerlines & crosshairs driven strictly by AAG cylinders."""
     basis = view_basis(view_name)
@@ -383,6 +420,8 @@ def _draw_aag_centerlines(
             continue
         align = abs(_dot(_unit(cyl.axis_dir), normal))
         c2 = project_point(cyl.center, view_name)
+        if rotate_90_ccw:
+            c2 = _rot90_ccw_pt(c2)
         cx, cy = c2[0] + ox, c2[1] + oy
         if align >= 0.99:
             # Circular view -> crosshair
@@ -399,6 +438,9 @@ def _draw_aag_centerlines(
             # Side view -> axial centerline spanning full part extent along projected axis
             p0 = project_point(cyl.endpoint_3d(cyl.axial_min), view_name)
             p1 = project_point(cyl.endpoint_3d(cyl.axial_max), view_name)
+            if rotate_90_ccw:
+                p0 = _rot90_ccw_pt(p0)
+                p1 = _rot90_ccw_pt(p1)
             dx, dy = p1[0] - p0[0], p1[1] - p0[1]
             seg_len = math.hypot(dx, dy)
             if seg_len < 0.4:
@@ -724,23 +766,36 @@ def _build_universal_section_view(
         part_family = str((classification or {}).get("part_family") or "GENERAL").upper()
         is_rot_sym = bool((classification or {}).get("is_rotationally_symmetric"))
 
-        # 1. Pick orthographic section projection view perpendicular to primary axis + parent circular view
+        # 1. Pick orthographic section projection view perpendicular to primary axis + parent circular view.
+        # Prefer a perpendicular view whose paper vertical ("up") aligns with primary_axis so rotational
+        # discs/impellers lay horizontally (axial height vertical, wide OD horizontal).
         sec_view = "front"
         parent_view = "top"
         ax_unit: tuple[float, float, float] | None = None
         if primary_ax and len(primary_ax) == 3:
             ax_unit = _unit(primary_ax)
-            candidates = ("right", "front", "top") if abs(ax_unit[2]) > 0.8 else ("front", "right", "top")
-            for vname in candidates:
-                vn_n = tuple(float(v) for v in view_basis(vname)["normal"])
+            perp_candidates: list[tuple[float, str]] = []
+            for vname in ("right", "front", "top"):
+                vb = view_basis(vname)
+                vn_n = tuple(float(v) for v in vb["normal"])
                 if abs(_dot(ax_unit, vn_n)) < 0.15:
-                    sec_view = vname
-                    break
+                    vn_up = tuple(float(v) for v in vb["up"])
+                    perp_candidates.append((abs(_dot(ax_unit, vn_up)), vname))
+            if perp_candidates:
+                perp_candidates.sort(key=lambda item: -item[0])
+                sec_view = perp_candidates[0][1]
             for vname in ("front", "top", "right"):
                 vn_n = tuple(float(v) for v in view_basis(vname)["normal"])
                 if abs(_dot(ax_unit, vn_n)) > 0.90:
                     parent_view = vname
                     break
+        # If no standard orthographic view maps primary_axis to paper Y (e.g. world Y-axis impellers
+        # where OpenCASCADE front/right/left map world Y to paper X), rotate the 2D section 90° CCW
+        # so the cross-section ALWAYS lays horizontally with primary_axis vertical!
+        needs_rot90 = bool(
+            ax_unit is not None
+            and abs(_dot(ax_unit, tuple(float(v) for v in view_basis(sec_view)["up"]))) < 0.70
+        )
 
         # 2. Align cutting plane strictly to the dominant coaxial cylinder axis (NEVER skewed by odd-blade Bnd_Box!)
         hub_group: list[LogicalCylinder] = []
@@ -1024,6 +1079,8 @@ def _build_universal_section_view(
         hatch_clip_x_band: tuple[float, float] | None = None
         if is_revolved_bladed and hub_max_r > 2.0:
             c2d = project_point(cut_origin, sec_view)
+            if needs_rot90:
+                c2d = _rot90_ccw_pt(c2d)
             hatch_clip_x_band = (c2d[0] - hub_max_r - 0.15, c2d[0] + hub_max_r + 0.15)
 
         # 6. Project cut solid (with HIDDEN lines strictly suppressed per ISO/CNS section standard!)
@@ -1033,6 +1090,9 @@ def _build_universal_section_view(
             return None
 
         vis_all = list(vd["visible"]) + revolved_profile_edges
+        if needs_rot90:
+            vis_all = [_rot90_ccw_edge(e) for e in vis_all]
+            hatch_loops = [[_rot90_ccw_pt(p) for p in loop] for loop in hatch_loops]
         x0, y0, x1, y1 = vp.get_edges_bbox(vis_all)
         return {
             "visible": vis_all,
@@ -1046,6 +1106,7 @@ def _build_universal_section_view(
             "hatch_loops": hatch_loops,
             "hatch_clip_x_band": hatch_clip_x_band,
             "is_revolved_bladed": is_revolved_bladed,
+            "rotate_90_ccw": needs_rot90,
         }
     except Exception:
         return None
@@ -1398,7 +1459,11 @@ def _draw_linear_dimension_outside(
         for bump in range(14):
             rail_bump = bump // 2
             lateral_step = 0.0 if bump < 2 else (prefer_shift if bump % 2 == 0 else -prefer_shift) * ((bump // 2) * (est_half_w * 0.72))
-            dist = max(cur_max_proj, 0.0) + base_margin + (cur_rail_base + rail_bump) * rail_step
+            if not is_axis_aligned:
+                # Keep manually selected oblique/non-orthogonal linear dims on a tight local short offset (6~10 mm paper)
+                dist = min(max(cur_max_proj, 0.0) + 6.0 * inv_s, (6.5 + min(rail_bump, 3) * 1.15) * inv_s)
+            else:
+                dist = max(cur_max_proj, 0.0) + base_margin + (cur_rail_base + rail_bump) * rail_step
             raw_nx, raw_ny = -dy / span, dx / span
             sign = 1.0 if (raw_nx * cur_nx + raw_ny * cur_ny) >= 0 else -1.0
             ov_use = dict(base_override)
@@ -2062,7 +2127,7 @@ def render_v3_drawing(
                 mr in _SEC_ROUTE_ROLES
                 or is_axial_linear
                 or (part_family == "CASING_RING" and mr in ("ANNULAR_WALL_THICKNESS", "FILLET_RADIUS", "PLANAR_SPAN_DISTANCE"))
-                or (part_family == "IMPELLER_BLADE" and mr in ("OVERALL_DEPTH_Z", "ANNULAR_HEIGHT", "PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE"))
+                or (part_family == "IMPELLER_BLADE" and mr in ("ANNULAR_HEIGHT", "ANNULAR_OVERALL_HEIGHT", "PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE"))
                 or str(sel.get("view") or "").lower() == "section"
             ):
                 section_routed_ids.add(str(intent["intent_id"]))
@@ -2313,7 +2378,10 @@ def render_v3_drawing(
                     )
                 _, c_vis = _draw_hlr_edges(msp, vd.get("visible") or [], ox, oy, "VISIBLE")
                 total_circle_arcs += c_vis
-                _draw_aag_centerlines(msp, cylinders, sec_proj_view or "right", pbox, ox, oy, paper_scale)
+                _draw_aag_centerlines(
+                    msp, cylinders, sec_proj_view or "right", pbox, ox, oy, paper_scale,
+                    rotate_90_ccw=bool(section_view_data.get("rotate_90_ccw")),
+                )
             else:
                 # When BOTH front and back views are shown on a double-sided part, suppress cluttered cross-face hidden lines
                 # on front/back so each face renders cleanly like an industrial CAD drawing!
@@ -2379,11 +2447,14 @@ def render_v3_drawing(
                 return (2, nom)
 
             items.sort(key=_render_order_key)
+            sec_rot90 = bool(v == "section" and section_view_data is not None and section_view_data.get("rotate_90_ccw"))
             sec_vert_idx = 0
             sec_vert_total = 0
             if v == "section":
                 for _s, _it in items:
                     _anc = (_it.get("anchors_by_view") or {}).get(anchor_lookup_v) or {}
+                    if sec_rot90 and _anc:
+                        _anc = _rot90_ccw_anchor(_anc)
                     if str(_anc.get("mode") or "") == "TRUE_LINEAR" and _anc.get("p1") and _anc.get("p2"):
                         if abs(float(_anc["p2"][1]) - float(_anc["p1"][1])) > abs(float(_anc["p2"][0]) - float(_anc["p1"][0])) * 1.25:
                             sec_vert_total += 1
@@ -2416,6 +2487,8 @@ def render_v3_drawing(
                         }
                 if not anchor:
                     continue
+                if sec_rot90:
+                    anchor = _rot90_ccw_anchor(anchor)
                 mode = str(anchor.get("mode") or "TRUE_LINEAR")
                 nom_val_r = round(float(intent.get("nominal_value") or 0.0), 2)
                 _lbl_chk = str(sel.get("label") or intent.get("label") or "")
@@ -2449,6 +2522,8 @@ def render_v3_drawing(
                         continue
                     drawn_linear_sigs.append((_orient, nom_val_r, _mx, _my, _tol_sig, _cur_iid, _cur_side))
                 side = str(sel.get("side") or intent.get("default_side") or "TOP").upper()
+                if sec_rot90:
+                    side = {"RIGHT": "TOP", "LEFT": "BOTTOM", "TOP": "LEFT", "BOTTOM": "RIGHT"}.get(side, side)
                 if v == "section" and str(intent.get("measurement_role") or "").upper() == "REVOLVED_ENVELOPE_OD":
                     side = "BOTTOM" if intent.get("revolved_tag") == "bot_tip" else "TOP"
                 elif v == "section" and mode == "TRUE_LINEAR" and sec_vert_total >= 4 and anchor.get("p1") and anchor.get("p2"):

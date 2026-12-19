@@ -34,6 +34,127 @@ _AAG_TO_HIST_FAMILIES: dict[str, list[str]] = {
     "PLATE_HOUSING_BRACKET": ["COVER", "CASING"],
 }
 
+_OVERALL_ENVELOPE_AXIS_MAP: dict[str, tuple[float, float, float]] = {
+    "OVERALL_WIDTH_X": (1.0, 0.0, 0.0),
+    "OVERALL_HEIGHT_Y": (0.0, 1.0, 0.0),
+    "OVERALL_DEPTH_Z": (0.0, 0.0, 1.0),
+}
+
+
+def _intent_axis_vec(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None = None,
+) -> tuple[float, float, float] | None:
+    """Return normalized 3D axis vector of an intent, falling back to canonical envelope axis."""
+    src = raw_it if raw_it is not None else it
+    ax = src.get("axis_dir") or it.get("axis_dir")
+    if ax and len(ax) == 3:
+        vx, vy, vz = float(ax[0]), float(ax[1]), float(ax[2])
+        n = math.sqrt(vx * vx + vy * vy + vz * vz)
+        if n > 1e-9:
+            return (vx / n, vy / n, vz / n)
+    role = str(src.get("measurement_role") or it.get("measurement_role") or "").upper()
+    return _OVERALL_ENVELOPE_AXIS_MAP.get(role)
+
+
+def _is_oblique_planar_span(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None = None,
+    *,
+    ortho_cos_min: float = 0.94,
+) -> bool:
+    """True for non-orthogonal (>~20 deg off X/Y/Z) planar wall/span linear dims that cause diagonal spikes."""
+    src = raw_it if raw_it is not None else it
+    if str(src.get("dim_type") or it.get("dim_type") or "").upper() != "LINEAR":
+        return False
+    role = str(src.get("measurement_role") or it.get("measurement_role") or "").upper()
+    if role not in ("PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE"):
+        return False
+    ax = _intent_axis_vec(it, raw_it)
+    if ax is None:
+        return False
+    return max(abs(ax[0]), abs(ax[1]), abs(ax[2])) < ortho_cos_min
+
+
+def _is_rotational_redundant_rect_envelope(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    rot_axis: tuple[float, float, float] | None,
+) -> bool:
+    """True when a rectangular OVERALL_WIDTH_X/HEIGHT_Y/DEPTH_Z lies perpendicular to a circular rotational axis."""
+    if rot_axis is None:
+        return False
+    role = str((raw_it or it).get("measurement_role") or it.get("measurement_role") or "").upper()
+    if role not in _OVERALL_ENVELOPE_AXIS_MAP:
+        return False
+    ax = _intent_axis_vec(it, raw_it)
+    if ax is None:
+        return False
+    dot_pa = abs(ax[0] * rot_axis[0] + ax[1] * rot_axis[1] + ax[2] * rot_axis[2])
+    return dot_pa < 0.65
+
+
+def _axial_overall_role_for_axis(rot_axis: tuple[float, float, float] | None) -> str:
+    """Return OVERALL_WIDTH_X / OVERALL_HEIGHT_Y / OVERALL_DEPTH_Z aligned with the given primary axis."""
+    if rot_axis is None:
+        return "OVERALL_DEPTH_Z"
+    ax = (abs(rot_axis[0]), abs(rot_axis[1]), abs(rot_axis[2]))
+    if ax[0] >= ax[1] and ax[0] >= ax[2]:
+        return "OVERALL_WIDTH_X"
+    if ax[1] >= ax[0] and ax[1] >= ax[2]:
+        return "OVERALL_HEIGHT_Y"
+    return "OVERALL_DEPTH_Z"
+
+
+def _detect_dominant_circular_envelope(
+    intents: Sequence[dict[str, Any]],
+    bbox_size: Sequence[float] | None,
+) -> tuple[str | None, tuple[float, float, float] | None]:
+    """Detect whether the part's outer cross-section is a full circle (e.g. flange, rotor, ring).
+
+    Returns ``(od_intent_id, od_axis_vec)`` when an outer diameter matches both bounding-box
+    extents perpendicular to its cylinder axis. Works for ANY part family and ANY X/Y/Z axis.
+    """
+    if not bbox_size or len(bbox_size) != 3:
+        return None, None
+    sx, sy, sz = float(bbox_size[0]), float(bbox_size[1]), float(bbox_size[2])
+    best: tuple[float, int, str, tuple[float, float, float]] | None = None
+    _OD_ROLES = {
+        "REVOLVED_ENVELOPE_OD": 3,
+        "ANNULAR_OUTER_DIAMETER": 2,
+        "BOSS_DIAMETER": 1,
+        "SHAFT_OUTER_DIAMETER": 1,
+    }
+    for it in intents:
+        if str(it.get("dim_type") or "").upper() != "DIAMETER":
+            continue
+        role = str(it.get("measurement_role") or "").upper()
+        if role not in _OD_ROLES:
+            continue
+        nom = float(it.get("nominal_value") or 0.0)
+        if nom <= 0.5:
+            continue
+        ax = _intent_axis_vec(it)
+        if ax is None:
+            continue
+        # Require axis-aligned dominant cylinder axis
+        if abs(ax[0]) >= 0.94:
+            p1, p2 = sy, sz
+        elif abs(ax[1]) >= 0.94:
+            p1, p2 = sx, sz
+        elif abs(ax[2]) >= 0.94:
+            p1, p2 = sx, sy
+        else:
+            continue
+        tol = max(0.5, nom * 0.03)
+        if abs(nom - p1) <= tol and abs(nom - p2) <= tol:
+            cand = (nom, _OD_ROLES[role], str(it.get("intent_id") or ""), ax)
+            if best is None or (cand[0], cand[1]) > (best[0], best[1]):
+                best = cand
+    if best is None:
+        return None, None
+    return best[2], best[3]
+
 
 class V3EngineService:
     """Stateful lightweight facade used by the V3 workbench API and CLI scripts."""
@@ -136,13 +257,38 @@ class V3EngineService:
             demo_intents.append(v_intent)
 
         # Bayesian Historical-Prior + Engineer/Customer Habit Auto-Selection
-        # Track per-role selected count so multi-instance models (e.g. 54-intent blades)
-        # stay clean and respect learned typical counts per drawing.
+        # Pass 1: score every intent transparently (posterior, caps, badges).
+        # Pass 2: select cleanly in core-geometry priority order with deduplication
+        #         (no oblique wall spikes, no single-hole duplicates already covered by a hole pattern,
+        #         no duplicate (dim_type, nominal±0.05, axis), and core envelope/pattern floor).
         enriched_intents = list(demo_intents)
-        role_picked_counts: dict[str, int] = {}
-        total_auto_picked = 0
-        for it in analysis["intents"]:
+        raw_intents_list = list(analysis["intents"])
+        cls_ana = analysis.get("classification") or {}
+        p_ax_ana_raw = cls_ana.get("primary_axis")
+        p_ax_ana = (
+            (float(p_ax_ana_raw[0]), float(p_ax_ana_raw[1]), float(p_ax_ana_raw[2]))
+            if (p_ax_ana_raw and len(p_ax_ana_raw) == 3)
+            else None
+        )
+        dom_od_id, dom_od_ax = _detect_dominant_circular_envelope(raw_intents_list, getattr(aag, "size", None))
+        rot_env_ax = p_ax_ana if fam in ("IMPELLER_BLADE", "CASING_RING", "SHAFT") else dom_od_ax
+        if rot_env_ax is None and dom_od_ax is not None:
+            rot_env_ax = dom_od_ax
+        axial_env_role = _axial_overall_role_for_axis(rot_env_ax)
+
+        # Collect B-Rep face_ids already covered by PATTERN_HOLE_DIAMETER / HOLE_PATTERN_DIAMETER intents so cold-start
+        # does not redundantly auto-pick individual holes inside the same pattern.
+        pattern_hole_face_ids: set[str] = set()
+        for it in raw_intents_list:
+            if str(it.get("measurement_role") or "").upper() in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER"):
+                for fid in it.get("face_ids") or ():
+                    pattern_hole_face_ids.add(str(fid))
+
+        scored_entries: list[dict[str, Any]] = []
+        any_personal_signal = False
+        for idx_i, it in enumerate(raw_intents_list):
             role = str(it.get("measurement_role") or "")
+            role_u = role.upper()
             dim_type = str(it.get("dim_type") or "LINEAR").upper()
             priority = int(it.get("priority", 0))
             h = habits.get(role)
@@ -160,13 +306,10 @@ class V3EngineService:
             if matched_prior is not None:
                 p_hist = float(matched_prior["presence_rate"])
                 cpk_boost = 0.08 if int(matched_prior.get("cpk_count", 0)) > 0 else 0.0
-                # Core envelope features (priority >= 88, e.g. outer diameter / inner bore / overall height)
-                # get a modest cold-start prior floor so assembly-heavy families like blades still precheck core dims
                 base_p = max(p_hist, 0.56) if priority >= 88 else p_hist
                 p0 = min(0.95, base_p + cpk_boost)
                 hist_cap = max(1, min(4, int(math.ceil(float(matched_prior.get("avg_per_dwg", 1.5))))))
             else:
-                # Fallback prior for geometry roles not yet present in 2D archive (e.g. radial slot angles)
                 p_hist = 0.65 if priority >= 84 else 0.25
                 cpk_boost = 0.0
                 p0 = p_hist
@@ -178,33 +321,59 @@ class V3EngineService:
             c_sel = int(h.get("customer_selected_count", 0)) if h else 0
             c_shown = int(h.get("customer_shown_count", 0)) if h else 0
 
-            # 3. Bayesian smooth posterior blending:
-            #    Company historical prior (w=2.0) + Personal history (w=1.0/dwg) + Customer history (w=1.5/dwg)
+            # 3. Bayesian smooth posterior blending
             w_hist = 2.0
             posterior = (w_hist * p0 + float(u_sel) + 1.5 * float(c_sel)) / (
                 w_hist + float(u_shown) + 1.5 * float(c_shown)
             )
             posterior = round(min(1.0, max(0.0, posterior)), 3)
 
-            # Learned instance cap per role
             if h and (c_sel > 0 or u_sel > 0):
                 role_cap = max(1, min(6, int(math.ceil(float(h.get("avg_instances", 1.0))))))
             else:
                 role_cap = hist_cap
 
-            used_in_role = role_picked_counts.get(role, 0)
             has_personal_signal = (u_shown > 0 or c_shown > 0)
-            # On cold start without personal history, keep drawing clean (<= 8 auto-selected);
-            # once engineer/customer habits exist, trust their learned preferences!
-            max_total_cap = 14 if has_personal_signal else 8
-            auto_checked = (
-                posterior >= 0.52
-                and used_in_role < role_cap
-                and total_auto_picked < max_total_cap
-            )
-            if auto_checked:
-                role_picked_counts[role] = used_in_role + 1
-                total_auto_picked += 1
+            if has_personal_signal:
+                any_personal_signal = True
+
+            # Universal core geometry priority tier (zero model/part-name assumptions):
+            #   Tier 0: Primary outer envelope (dominant circular OD + axial height, OR prismatic W x H x D)
+            #   Tier 1: All hole patterns (N x Ø + PCD / Pitch / Angle)
+            #   Tier 2: Primary bores, stepped bosses, axial heights, orthogonal wall thicknesses, radial slot angles
+            #   Tier 3: All remaining secondary features
+            iid_s = str(it.get("intent_id") or "")
+            if dom_od_id is not None or fam in ("IMPELLER_BLADE", "SHAFT"):
+                is_tier0 = (
+                    (dom_od_id is not None and iid_s == dom_od_id)
+                    or role_u in ("REVOLVED_ENVELOPE_OD", "SHAFT_OVERALL_LENGTH", "ANNULAR_OVERALL_HEIGHT")
+                    or (role_u == axial_env_role)
+                )
+            else:
+                is_tier0 = role_u in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z")
+
+            if is_tier0:
+                core_tier = 0
+            elif role_u in (
+                "PATTERN_HOLE_DIAMETER",
+                "HOLE_PATTERN_DIAMETER",
+                "HOLE_PATTERN_PCD",
+                "HOLE_PATTERN_PITCH",
+                "HOLE_PATTERN_ANGLE",
+            ):
+                core_tier = 1
+            elif role_u in (
+                "ANNULAR_INNER_DIAMETER",
+                "ANNULAR_OUTER_DIAMETER",
+                "BOSS_DIAMETER",
+                "ANNULAR_AXIAL_HEIGHT",
+                "PLANAR_WALL_THICKNESS",
+                "RADIAL_SLOT_WIDTH_ANGLE",
+                "RADIAL_SLOT_HALF_ANGLE",
+            ):
+                core_tier = 2
+            else:
+                core_tier = 3
 
             # Build transparent human-readable selection_reason badge
             if c_shown > 0:
@@ -233,16 +402,129 @@ class V3EngineService:
             if c_shown > 0:
                 detail_parts.append(f"該客戶 {c_sel}/{c_shown}")
 
+            scored_entries.append({
+                "idx": idx_i,
+                "it": it,
+                "role": role,
+                "role_u": role_u,
+                "dim_type": dim_type,
+                "priority": priority,
+                "habit": h,
+                "matched_prior": matched_prior,
+                "p_hist": p_hist,
+                "posterior": posterior,
+                "role_cap": role_cap,
+                "core_tier": core_tier,
+                "src_tag": src_tag,
+                "badge": badge,
+                "detail_parts": detail_parts,
+                "auto_checked": False,
+            })
+
+        # Pass 2: Pick cleanly with deduplication & core geometry guarantees (cold-start cap = 10, personal = 14)
+        max_total_cap = 14 if any_personal_signal else 10
+        pick_order = sorted(
+            scored_entries,
+            key=lambda e: (
+                e["core_tier"] if not any_personal_signal else (0 if e["core_tier"] == 0 else 1),
+                -e["posterior"],
+                -e["priority"],
+                e["idx"],
+            ),
+        )
+        role_picked_counts: dict[str, int] = {}
+        total_auto_picked = 0
+        picked_diams: list[tuple[float, tuple[float, float, float] | None]] = []
+        picked_linears: list[tuple[float, tuple[float, float, float] | None]] = []
+        picked_angulars: list[tuple[str, float]] = []
+
+        for entry in pick_order:
+            if total_auto_picked >= max_total_cap:
+                break
+            it = entry["it"]
+            role = entry["role"]
+            role_u = entry["role_u"]
+            dim_type = entry["dim_type"]
+            nom = round(float(it.get("nominal_value") or 0.0), 4)
+            ax_v = _intent_axis_vec(it)
+
+            # P0-1: Never auto-select oblique non-orthogonal planar walls/spans
+            if _is_oblique_planar_span(it):
+                continue
+            # P0-3: Never auto-select redundant rectangular envelopes perpendicular to a circular axis
+            if _is_rotational_redundant_rect_envelope(it, None, rot_env_ax):
+                continue
+            # P0-2: Skip single-hole diameters whose B-Rep faces are already covered by a HOLE_PATTERN_DIAMETER
+            if (
+                dim_type == "DIAMETER"
+                and role_u in ("HOLE_DIAMETER", "INNER_DIAMETER", "BORE_DIAMETER")
+                and int(it.get("pattern_count") or 1) <= 1
+                and pattern_hole_face_ids
+            ):
+                fids_cur = {str(fid) for fid in (it.get("face_ids") or ())}
+                if fids_cur and fids_cur.issubset(pattern_hole_face_ids):
+                    continue
+            # P0-2: Deduplicate identical (dim_type, nominal±0.05, axis)
+            if dim_type == "DIAMETER":
+                if any(
+                    abs(nom - pn) <= 0.05
+                    and (
+                        ax_v is None
+                        or pax is None
+                        or abs(ax_v[0] * pax[0] + ax_v[1] * pax[1] + ax_v[2] * pax[2]) >= 0.94
+                    )
+                    for pn, pax in picked_diams
+                ):
+                    continue
+            elif dim_type == "LINEAR":
+                if ax_v is not None and any(
+                    pax is not None
+                    and abs(ax_v[0] * pax[0] + ax_v[1] * pax[1] + ax_v[2] * pax[2]) >= 0.94
+                    and abs(nom - pn) <= 0.05
+                    for pn, pax in picked_linears
+                ):
+                    continue
+            elif dim_type == "ANGULAR":
+                if any(pr == role_u and abs(nom - pn) <= 0.25 for pr, pn in picked_angulars):
+                    continue
+
+            used_in_role = role_picked_counts.get(role, 0)
+            core_tier = entry["core_tier"]
+            eff_role_cap = (
+                max(entry["role_cap"], 3 if core_tier == 1 else 2)
+                if (not any_personal_signal and core_tier in (0, 1))
+                else entry["role_cap"]
+            )
+            eligible = (
+                (not any_personal_signal and core_tier in (0, 1))
+                or entry["posterior"] >= 0.52
+            )
+            if eligible and used_in_role < eff_role_cap:
+                entry["auto_checked"] = True
+                role_picked_counts[role] = used_in_role + 1
+                total_auto_picked += 1
+                if dim_type == "DIAMETER":
+                    picked_diams.append((nom, ax_v))
+                elif dim_type == "LINEAR":
+                    picked_linears.append((nom, ax_v))
+                elif dim_type == "ANGULAR":
+                    picked_angulars.append((role_u, nom))
+
+        for entry in scored_entries:
+            it = entry["it"]
+            h = entry["habit"]
+            auto_checked = entry["auto_checked"]
+            matched_prior = entry["matched_prior"]
             enriched = dict(it)
             enriched["habit"] = h
             enriched["default_selected"] = auto_checked
             enriched["selection_reason"] = {
                 "auto_selected": auto_checked,
-                "score": posterior,
-                "source": src_tag,
-                "badge": badge,
-                "detail": " · ".join(detail_parts) or "核心幾何優先度兜底",
-                "historical_presence_rate": round(p_hist, 3) if matched_prior else None,
+                "score": entry["posterior"],
+                "source": entry["src_tag"],
+                "badge": entry["badge"],
+                "detail": " · ".join(entry["detail_parts"]) or "核心幾何優先度兜底",
+                "historical_presence_rate": round(entry["p_hist"], 3) if matched_prior else None,
             }
             if h and h.get("preferred_view") in (it.get("supported_views") or []):
                 enriched["preferred_view"] = h["preferred_view"]
@@ -562,7 +844,6 @@ class V3EngineService:
             "step_length", "step_height", "wall_thickness", "plate_thickness",
             "hole_pcd", "hole_pitch",
         }
-        tier_c_rel_cap = 0.08 if drawing_sim >= 0.80 else 0.22
 
         part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
         p_ax_raw = (analysis.get("classification") or {}).get("primary_axis")
@@ -573,7 +854,8 @@ class V3EngineService:
         )
         _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
 
-        candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
+        exact_candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
+        tier_c_pool: list[tuple[float, float, int, int, int, int]] = []
         for ci, c in enumerate(dedup_cases):
             c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
             c_role = str(c.get("feature_role") or "")
@@ -584,6 +866,10 @@ class V3EngineService:
                 is_linear_chamfer_pair = (c_dt == "LINEAR" and i_dt == "CHAMFER")
                 if c_dt != i_dt and not is_linear_chamfer_pair:
                     continue
+                raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
+                # P0-1: Never auto-match onto oblique non-orthogonal (>~20°) planar walls/spans
+                if _is_oblique_planar_span(it, raw_it_g):
+                    continue
                 i_role = str(it.get("measurement_role") or "").upper()
                 i_nom = float(it.get("nominal_value") or 0.0)
                 i_prio = int(it.get("priority") or 50)
@@ -591,77 +877,104 @@ class V3EngineService:
                 role_compat = (not is_linear_chamfer_pair) and (c_role in target_roles)
                 role_rank = target_roles.index(c_role) if role_compat else 99
                 nom_err = abs(c_nom - i_nom)
+                ref_nom = max(0.05, min(i_nom, c_nom))
                 rel_err = nom_err / max(1.0, i_nom)
 
                 # Guard: never map axial overall_height to a radial hole coordinate (e.g. 4.35 height -> 4.33 radial hole!)
                 if c_role == "overall_height" and i_role == "DATUM_HOLE_COORD":
                     continue
-                # Guard: on circular rotational parts (impellers/casings/shafts), never map axial height/depth
-                # roles onto radial/oblique in-plane planar spans or redundant rectangular X/Y envelopes.
+                # P0-3 & P0-4: Axis-agnostic rotational guards (works identically for X, Y, and Z primary axes!)
                 if _is_rot_family:
-                    if part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and i_role in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y"):
+                    if part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
+                        it, raw_it_g, p_ax_vec
+                    ):
+                        continue
+                    # Distinguish radial ring wall thickness (ANNULAR_WALL_THICKNESS) vs axial step/plate thickness
+                    if i_role == "ANNULAR_WALL_THICKNESS" and c_role in (
+                        "hole_depth", "step_height", "overall_height", "plate_thickness"
+                    ):
                         continue
                     if c_role in ("hole_depth", "step_height", "overall_height") and i_role == "PLANAR_WALL_THICKNESS":
-                        raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
-                        it_ax = raw_it_g.get("axis_dir") or it.get("axis_dir")
-                        if p_ax_vec and it_ax and len(it_ax) == 3:
+                        it_ax = _intent_axis_vec(it, raw_it_g)
+                        if p_ax_vec and it_ax:
                             dot_pa = abs(
-                                float(it_ax[0]) * p_ax_vec[0]
-                                + float(it_ax[1]) * p_ax_vec[1]
-                                + float(it_ax[2]) * p_ax_vec[2]
+                                it_ax[0] * p_ax_vec[0]
+                                + it_ax[1] * p_ax_vec[1]
+                                + it_ax[2] * p_ax_vec[2]
                             )
                             if dot_pa < 0.65:
                                 continue
                         elif str(raw_it_g.get("preferred_view") or it.get("preferred_view") or "").lower() in ("front", "back"):
                             continue
-                # Tier 0: ultra-tight compatible role + exact nominal (<= 0.04mm or 1.0%, or <= 0.5° for angular)
+
+                # P0-4: Relative-error-capped tolerance bands so sub-millimeter dims NEVER drift 20%~199%!
+                tier0_tol = max(min(0.04, max(0.015, ref_nom * 0.04)), i_nom * 0.01)
+                tier1_tol = max(min(0.12, max(0.03, ref_nom * 0.05)), i_nom * 0.015)
+                tier2_tol = max(min(0.35, max(0.04, ref_nom * 0.05)), i_nom * 0.025)
+                chamfer_tol = min(0.08, max(0.02, ref_nom * 0.05))
+                if i_role == "ANNULAR_WALL_THICKNESS":
+                    # Radial annular ring wall requires tight exact match (never fuzzy-steal axial wall/step!)
+                    radial_wall_tol = min(0.06, max(0.02, ref_nom * 0.04))
+                    tier1_tol = min(tier1_tol, radial_wall_tol)
+                    tier2_tol = min(tier2_tol, radial_wall_tol)
+                radial_wall_pen = 0.008 if i_role == "ANNULAR_WALL_THICKNESS" else 0.0
+
+                # Tier 0: ultra-tight compatible role + exact nominal (or <= 0.6° for angular)
                 ang_exact = (c_dt == "ANGULAR" and nom_err <= 0.6)
-                if (role_compat and nom_err <= max(0.04, i_nom * 0.01)) or ang_exact:
-                    candidates.append((0, rel_err + 0.004 * role_rank, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸"))
-                # Tier 1: exact nominal match (<= 0.12mm or 1.5%) on same dim_type (or linear->chamfer <= 0.08mm)
-                elif (not is_linear_chamfer_pair and nom_err <= max(0.12, i_nom * 0.015)) or (
-                    is_linear_chamfer_pair and nom_err <= 0.08
+                if (role_compat and nom_err <= tier0_tol) or ang_exact:
+                    exact_candidates.append(
+                        (0, rel_err + 0.004 * role_rank + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
+                    )
+                # Tier 1: exact nominal match (relative-error-capped on small dims!)
+                elif (not is_linear_chamfer_pair and c_nom > 0.05 and nom_err <= tier1_tol) or (
+                    is_linear_chamfer_pair and c_nom > 0.05 and nom_err <= chamfer_tol
                 ):
                     i_is_inner = any(k in i_role for k in ("INNER", "HOLE", "BORE"))
                     side_pen = 0.0 if (c_dt != "DIAMETER" or c_is_inner == i_is_inner) else 0.04
-                    candidates.append((1, rel_err + side_pen, role_rank, -i_prio, ci, ii, "TIER_B_NOMINAL", "精準尺寸對應"))
-                # Tier 2: near-exact compatible role + nominal (<= 0.35mm or 2.5%)
-                elif role_compat and nom_err <= max(0.35, i_nom * 0.025):
-                    candidates.append((2, rel_err + 0.005 * role_rank, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸"))
-                # Tier 3: proportional role transfer for scaled/variant drawings (strictly guarded on high-sim twins)
-                elif role_compat and role_rank <= 1 and c_role in _TIER_C_ROLES and nom_err <= max(0.25, i_nom * tier_c_rel_cap):
-                    candidates.append((3, rel_err + 0.02 * role_rank, role_rank, -i_prio, ci, ii, "TIER_C_ROLE_TRANSFER", "同類特徵遷移"))
+                    exact_candidates.append(
+                        (1, rel_err + side_pen + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_B_NOMINAL", "精準尺寸對應")
+                    )
+                # Tier 2: near-exact compatible role + nominal (relative-error-capped <= 5% on small dims)
+                elif role_compat and c_nom > 0.05 and nom_err <= tier2_tol:
+                    exact_candidates.append(
+                        (2, rel_err + 0.005 * role_rank + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
+                    )
+                # Tier 3 pool: evaluated after exact hits determine true drawing fidelity (twin vs scaled sibling)
+                elif (
+                    role_compat
+                    and role_rank <= 1
+                    and c_role in _TIER_C_ROLES
+                    and c_nom > 0.05
+                    and i_role != "ANNULAR_WALL_THICKNESS"
+                ):
+                    tier_c_pool.append((nom_err, ref_nom, role_rank, -i_prio, ci, ii))
 
-        candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+        exact_candidates.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
 
         used_cases: set[int] = set()
         used_intents: set[int] = set()
         used_diam_nominals: set[float] = set()
         used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []
         matched_items: list[dict[str, Any]] = []
-        for _t_ord, _err, _rr, _np, ci, ii, tier_code, tier_label in candidates:
+
+        def _try_bind_candidate(ci: int, ii: int, tier_code: str, tier_label: str) -> bool:
             if ci in used_cases or ii in used_intents:
-                continue
+                return False
             it = verified_intents[ii]
             i_dt_u = str(it.get("dim_type") or "").upper()
             i_nom_r = round(float(it.get("nominal_value") or 0.0), 2)
             # Never duplicate identical coaxial diameter nominals (e.g. two Ø21.60 / Ø51.40 / Ø57.80 rings)
             if i_dt_u == "DIAMETER" and any(abs(i_nom_r - ud) <= 0.05 for ud in used_diam_nominals):
-                continue
+                return False
             # Never duplicate identical same-axis linear spans (e.g. 5.00×2, 1.20×2, 2.00×2 or triple 79.2/79.3/79.8)
             raw_it_chk = raw_intents_by_id.get(str(it["intent_id"]), it)
-            ax_chk = raw_it_chk.get("axis_dir") or it.get("axis_dir")
-            ax_tup = (float(ax_chk[0]), float(ax_chk[1]), float(ax_chk[2])) if (ax_chk and len(ax_chk) == 3) else None
+            ax_tup = _intent_axis_vec(it, raw_it_chk)
             if i_dt_u == "LINEAR" and ax_tup is not None:
-                is_same_ax_dup = False
                 for prev_ax, prev_nom in used_linear_axis_noms:
                     if prev_ax is not None:
                         dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
                         if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= max(0.06, i_nom_r * 0.01):
-                            is_same_ax_dup = True
-                            break
-                if is_same_ax_dup:
-                    continue
+                            return False
             used_cases.add(ci)
             used_intents.add(ii)
             if i_dt_u == "DIAMETER":
@@ -709,6 +1022,37 @@ class V3EngineService:
                 "tolerance_config": tol_cfg,
                 "tolerance_str": tol_str,
             })
+            return True
+
+        for _t_ord, _err, _rr, _np, ci, ii, tier_code, tier_label in exact_candidates:
+            _try_bind_candidate(ci, ii, tier_code, tier_label)
+
+        # P0-4: Determine whether this company drawing is a high-fidelity twin (>=0.85 similarity OR
+        # >=8 exact nominal hits covering >=35% of the drawing's cases) before running TIER_C role transfer.
+        exact_hits_ab = len(matched_items)
+        is_high_fidelity_twin = (
+            drawing_sim >= 0.85
+            or (exact_hits_ab >= 8 and (exact_hits_ab / max(len(dedup_cases), 1)) >= 0.35)
+        )
+        if is_high_fidelity_twin:
+            tier_c_rel_cap = 0.03
+        elif drawing_sim >= 0.80:
+            tier_c_rel_cap = 0.06
+        else:
+            tier_c_rel_cap = 0.15
+
+        tier_c_candidates: list[tuple[float, int, int, int, int]] = []
+        for nom_err, ref_nom, role_rank, neg_prio, ci, ii in tier_c_pool:
+            if ci in used_cases or ii in used_intents:
+                continue
+            tier3_tol = max(0.04, ref_nom * tier_c_rel_cap)
+            if nom_err <= tier3_tol:
+                i_nom_c = float(verified_intents[ii].get("nominal_value") or 1.0)
+                rel_c = nom_err / max(1.0, i_nom_c)
+                tier_c_candidates.append((rel_c + 0.02 * role_rank, role_rank, neg_prio, ci, ii))
+        tier_c_candidates.sort(key=lambda x: (x[0], x[1], x[2]))
+        for _err, _rr, _np, ci, ii in tier_c_candidates:
+            _try_bind_candidate(ci, ii, "TIER_C_ROLE_TRANSFER", "同類特徵遷移")
 
         # Build Top-5 Similar-Drawing Size-Bucketed Consensus Bank (prevents single-drawing None gaps
         # and prevents tiny bearing-hole tolerances from leaking onto large structural bores / hole pitches!)
@@ -887,6 +1231,10 @@ class V3EngineService:
             donor_override = None
 
             if not item["has_explicit_tol"]:
+                # P0-4: On high-similarity / high-fidelity twin drawings, NEVER overwrite the original
+                # drawing's explicit choice of General Tolerance ("NONE") on exact/nominal matches!
+                if is_high_fidelity_twin and item["match_tier"] in ("TIER_A_EXACT", "TIER_B_NOMINAL"):
+                    continue
                 donor_override = _pick_sibling_exact_tol(i_dt_m, t_roles_m, i_nom_m)
                 if donor_override is None:
                     donor_override = _pick_consensus_case(
@@ -916,11 +1264,17 @@ class V3EngineService:
             mr_s = str(it_obj.get("measurement_role") or "").upper()
             i_dt_s = str(it_obj.get("dim_type") or "LINEAR").upper()
             i_nom_s = round(float(it_obj.get("nominal_value") or 0.0), 2)
+            raw_it_s = raw_intents_by_id.get(str(it_obj["intent_id"]), it_obj)
+            # P0-1 & P0-3 guards on core supplements
+            if _is_oblique_planar_span(it_obj, raw_it_s):
+                return False
+            if _is_rot_family and part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
+                it_obj, raw_it_s, p_ax_vec
+            ):
+                return False
             if i_dt_s == "DIAMETER" and any(abs(i_nom_s - ud) <= max(0.08, i_nom_s * 0.015) for ud in used_diam_nominals):
                 return False
-            raw_it_s = raw_intents_by_id.get(str(it_obj["intent_id"]), it_obj)
-            ax_s = raw_it_s.get("axis_dir") or it_obj.get("axis_dir")
-            ax_t = (float(ax_s[0]), float(ax_s[1]), float(ax_s[2])) if (ax_s and len(ax_s) == 3) else None
+            ax_t = _intent_axis_vec(it_obj, raw_it_s)
             if i_dt_s == "LINEAR" and ax_t is not None:
                 for prev_ax, prev_nom in used_linear_axis_noms:
                     if prev_ax is not None:
@@ -983,11 +1337,12 @@ class V3EngineService:
             return True
 
         # Universal Mandatory Envelope Guarantee (runs for EVERY blind/variant model regardless of drawing_sim!):
-        # Ensures primary W x H x D (for plates/housings) or true blade-tip OD + axial height (for impellers)
+        # Ensures primary W x H x D (for plates/housings) or true blade-tip OD + axial height (for impellers, X/Y/Z axis-agnostic)
         # are NEVER silently dropped just because the matched sibling had a slightly different outer size!
         part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
+        axial_overall_role = _axial_overall_role_for_axis(p_ax_vec)
         if part_fam_cur == "IMPELLER_BLADE":
-            mandatory_roles = {"REVOLVED_ENVELOPE_OD", "OVERALL_DEPTH_Z", "ANNULAR_OVERALL_HEIGHT"}
+            mandatory_roles = {"REVOLVED_ENVELOPE_OD", axial_overall_role, "ANNULAR_OVERALL_HEIGHT"}
         elif part_fam_cur == "SHAFT":
             mandatory_roles = {"SHAFT_OVERALL_LENGTH"}
         else:
@@ -1001,33 +1356,36 @@ class V3EngineService:
                 _append_core_supplement(ii, it, tier_lbl="主包絡保底")
 
         # Cross-Model Semantic Core Supplement (S2):
-        # When applying a sibling (sim < 0.80) OR a sparse source drawing (< 12 matched items, e.g. 10-dim cover),
+        # When applying a sibling (not high-fidelity twin and sim < 0.80) OR a sparse source drawing (< 12 matched items),
         # supplement the new 3D part's OWN primary structural features (mounting holes, main bore, plate thickness)!
-        if drawing_sim < 0.80 or len(matched_items) < 12:
+        if (not is_high_fidelity_twin and drawing_sim < 0.80) or len(matched_items) < 12:
             core_roles = {
                 "OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z",
                 "PLANAR_WALL_THICKNESS", "ANNULAR_OUTER_DIAMETER", "ANNULAR_INNER_DIAMETER",
-                "REVOLVED_ENVELOPE_OD", "HOLE_PATTERN_DIAMETER", "HOLE_PATTERN_PITCH",
-                "HOLE_PATTERN_PCD", "HOLE_PATTERN_ANGLE",
+                "REVOLVED_ENVELOPE_OD", "PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER",
+                "HOLE_PATTERN_PITCH", "HOLE_PATTERN_PCD", "HOLE_PATTERN_ANGLE",
             }
-            if part_fam_cur in ("IMPELLER_BLADE", "SHAFT"):
-                core_roles.discard("OVERALL_WIDTH_X")
-                core_roles.discard("OVERALL_HEIGHT_Y")
             supp_added = 0
             supp_wall_added = 0
-            supp_cap = 8 if drawing_sim < 0.80 else 6
+            supp_cap = 8 if (not is_high_fidelity_twin and drawing_sim < 0.80) else 6
             for ii, it in enumerate(verified_intents):
                 if ii in used_intents or supp_added >= supp_cap:
                     continue
                 mr = str(it.get("measurement_role") or "").upper()
                 if mr not in core_roles:
                     continue
+                raw_it_w = raw_intents_by_id.get(str(it["intent_id"]), it)
+                if _is_oblique_planar_span(it, raw_it_w):
+                    continue
+                if _is_rot_family and part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
+                    it, raw_it_w, p_ax_vec
+                ):
+                    continue
                 if mr == "PLANAR_WALL_THICKNESS":
                     if _is_rot_family:
-                        raw_it_w = raw_intents_by_id.get(str(it["intent_id"]), it)
-                        w_ax = raw_it_w.get("axis_dir") or it.get("axis_dir")
-                        if p_ax_vec and w_ax and len(w_ax) == 3:
-                            if abs(float(w_ax[0]) * p_ax_vec[0] + float(w_ax[1]) * p_ax_vec[1] + float(w_ax[2]) * p_ax_vec[2]) < 0.65:
+                        w_ax = _intent_axis_vec(it, raw_it_w)
+                        if p_ax_vec and w_ax:
+                            if abs(w_ax[0] * p_ax_vec[0] + w_ax[1] * p_ax_vec[1] + w_ax[2] * p_ax_vec[2]) < 0.65:
                                 continue
                     if supp_wall_added >= 1:
                         continue
