@@ -91,10 +91,14 @@ def get_v3_service() -> V3EngineService:
         if _v3_service is None:
             fallback_runs = REPO_ROOT / "auto_2d_drawing" / "output" / "_v3_aag_runs"
             fallback_runs.mkdir(parents=True, exist_ok=True)
+            personal_db_env = os.environ.get("CAD_V3_PERSONAL_DB", "").strip()
+            personal_db = Path(personal_db_env) if personal_db_env else DEFAULT_PERSONAL_DB
+            hist_db_env = os.environ.get("CAD_V3_HISTORICAL_DB", "").strip()
+            hist_db = Path(hist_db_env) if hist_db_env else DEFAULT_V3_HIST_DB
             svc = V3EngineService(
                 fallback_runs,
-                personal_db_path=DEFAULT_PERSONAL_DB,
-                historical_db_path=DEFAULT_V3_HIST_DB,
+                personal_db_path=personal_db,
+                historical_db_path=hist_db,
             )
             globals()["_v3_service"] = svc
         return _v3_service
@@ -567,6 +571,25 @@ def _resolve_reference_dxf_path(dxf_path_str: str, drawing_ref: str) -> Optional
             p = Path(raw)
             if p.is_dir() and p not in search_roots:
                 search_roots.append(p)
+    try:
+        svc = get_v3_service()
+        hstore = svc.tolerance._get_v3_hist_store()
+        if hstore is not None:
+            hist_dir = hstore.db_path.parent
+            cfg_file = hist_dir / "kb_ingest_config.json"
+            if cfg_file.is_file():
+                import json as _json
+                cfg_data = _json.loads(cfg_file.read_text(encoding="utf-8"))
+                arc = str(cfg_data.get("dxf_archive_folder") or "").strip()
+                if arc:
+                    arc_p = Path(arc)
+                    if arc_p.is_dir() and arc_p not in search_roots:
+                        search_roots.append(arc_p)
+            default_hist_ref = hist_dir / "dxf_reference"
+            if default_hist_ref.is_dir() and default_hist_ref not in search_roots:
+                search_roots.append(default_hist_ref)
+    except Exception:
+        pass
     default_docker_ref = Path("/data/company-reference")
     if default_docker_ref.is_dir() and default_docker_ref not in search_roots:
         search_roots.append(default_docker_ref)

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type MouseEvent } from 'react';
 import axios from 'axios';
-import { Activity, ArchiveRestore, ArrowLeft, Cpu, Gauge, LayoutDashboard, Menu, Network, Power, Settings, ShieldCheck, Tags, Users, X } from 'lucide-react';
+import { Activity, ArchiveRestore, ArrowLeft, Cpu, Database, Gauge, LayoutDashboard, Menu, Network, Power, Settings, ShieldCheck, Tags, Users, X } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, type AuthUser } from './AccountPortal';
 import { accountSections, adminActivePath, adminGroups } from './adminNavigation';
 import { auditActionLabels, requestInfo } from './AuditRequestDetails';
@@ -13,8 +13,9 @@ const Workforce = lazy(() => import('./AdminWorkforceDashboard'));
 const Stress = lazy(() => import('./AdminStressTestPage'));
 const Graph = lazy(() => import('./AdminApiGraphPage'));
 const Replay = lazy(() => import('./AdminOperationReplayPage'));
+const KnowledgeBase = lazy(() => import('./AdminKnowledgeBasePage'));
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
-const icons: Record<string, typeof Users> = { overview: LayoutDashboard, users: Users, presence: Activity, resources: Cpu, control: Power, stress: Gauge, tags: Tags, trash: ArchiveRestore, logs: Activity, settings: Settings, graph: Network };
+const icons: Record<string, typeof Users> = { overview: LayoutDashboard, users: Users, presence: Activity, resources: Cpu, control: Power, stress: Gauge, database: Database, tags: Tags, trash: ArchiveRestore, logs: Activity, settings: Settings, graph: Network };
 
 export default function AdminCenter() {
   const [path, setPath] = useState(window.location.pathname.replace(/\/$/, '') || '/admin');
@@ -81,6 +82,7 @@ export default function AdminCenter() {
   else if (path === '/admin/system') content = <System mode="monitor" />;
   else if (path === '/admin/service-control') content = <System mode="control" />;
   else if (path === '/admin/stress-test') content = <Stress />;
+  else if (path === '/admin/knowledge-base') content = <KnowledgeBase />;
   else if (path === '/admin/api-graph') content = <Graph />;
   else if (path.startsWith('/admin/operations/')) content = <Replay key={path} />;
   else content = <div className="admin-page"><h1>找不到此管理頁</h1><a href="/admin">返回管理總覽</a></div>;

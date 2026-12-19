@@ -15,6 +15,7 @@ export const adminGroups = [
     { path: '/admin/stress-test', label: 'CAD 壓力測試', icon: 'stress' },
   ] },
   { label: '資料與紀錄', items: [
+    { path: '/admin/knowledge-base', label: '公司圖庫與批次匯入', icon: 'database' },
     { path: '/admin/tags', label: '推薦標籤', icon: 'tags' },
     { path: '/admin/trash', label: '全域回收桶', icon: 'trash' },
     { path: '/admin/logs', label: '系統紀錄', icon: 'logs' },

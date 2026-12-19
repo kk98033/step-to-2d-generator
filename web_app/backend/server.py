@@ -51,6 +51,7 @@ from web_app.backend.v3_aag_api import (
     get_v3_active_jobs_snapshot,
     router as v3_aag_router,
 )
+from web_app.backend.v3_kb_admin_api import router as v3_kb_admin_router
 
 app = FastAPI(
     title="FORCECON STEP-to-2D API",
@@ -80,6 +81,7 @@ app.add_middleware(AuthenticationMiddleware)
 app.include_router(account_router)
 app.include_router(case_library_router)
 app.include_router(v3_aag_router)
+app.include_router(v3_kb_admin_router)
 
 @app.middleware("http")
 async def add_no_cache_header(request, call_next):
@@ -5454,6 +5456,10 @@ if os.path.exists(FRONTEND_DIR):
 
     @app.get("/admin/system", include_in_schema=False)
     def admin_system_page():
+        return FileResponse(os.path.join(FRONTEND_DIR, "index.html"), media_type="text/html")
+
+    @app.get("/admin/knowledge-base", include_in_schema=False)
+    def admin_knowledge_base_page():
         return FileResponse(os.path.join(FRONTEND_DIR, "index.html"), media_type="text/html")
 
     @app.get("/admin/operations/{operation_id}", include_in_schema=False)

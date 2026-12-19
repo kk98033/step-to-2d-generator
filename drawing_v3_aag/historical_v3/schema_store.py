@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -116,10 +118,38 @@ class HistoricalToleranceStoreV3:
                     auto_2d_medium_cases INTEGER,
                     summary_json TEXT
                 );
+
+                CREATE TABLE IF NOT EXISTS corpus_schemes (
+                    scheme_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT DEFAULT '',
+                    is_default INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS import_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    batch_name TEXT NOT NULL,
+                    scheme_id TEXT NOT NULL DEFAULT 'COMPANY_MAIN',
+                    source_folder TEXT DEFAULT '',
+                    imported_by TEXT DEFAULT '',
+                    imported_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'COMPLETED',
+                    total_files INTEGER DEFAULT 0,
+                    ingested_drawings INTEGER DEFAULT 0,
+                    core_drawings INTEGER DEFAULT 0,
+                    quarantined_drawings INTEGER DEFAULT 0,
+                    skipped_duplicates INTEGER DEFAULT 0,
+                    failed_files INTEGER DEFAULT 0,
+                    total_cases INTEGER DEFAULT 0,
+                    eligible_cases INTEGER DEFAULT 0,
+                    notes TEXT DEFAULT '',
+                    summary_json TEXT DEFAULT '{}'
+                );
                 """
             )
 
-            # Safe schema evolution for existing DB files created before drawing_domain was added
+            # Safe schema evolution for existing DB files
             d_cols = {r[1] for r in conn.execute("PRAGMA table_info(drawings)").fetchall()}
             if "drawing_domain" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN drawing_domain TEXT DEFAULT 'UNKNOWN'")
@@ -127,9 +157,32 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE drawings ADD COLUMN drawing_domain_reason TEXT DEFAULT ''")
             if "process_callouts_json" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN process_callouts_json TEXT DEFAULT '[]'")
+            if "batch_id" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
+            if "scheme_id" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN scheme_id TEXT DEFAULT 'COMPANY_MAIN'")
+            if "admin_disabled" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN admin_disabled INTEGER DEFAULT 0")
+            if "file_sha256" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN file_sha256 TEXT DEFAULT ''")
+
             tc_cols = {r[1] for r in conn.execute("PRAGMA table_info(tolerance_cases)").fetchall()}
             if "drawing_domain" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN drawing_domain TEXT DEFAULT 'UNKNOWN'")
+            if "batch_id" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
+            if "scheme_id" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN scheme_id TEXT DEFAULT 'COMPANY_MAIN'")
+
+            # Ensure default scheme exists
+            now_iso = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO corpus_schemes (scheme_id, name, description, is_default, created_at)
+                VALUES ('COMPANY_MAIN', '公司通用圖庫（預設）', '全公司共用之歷史 2D/3D 標註與公差推薦大庫', 1, ?)
+                """,
+                (now_iso,),
+            )
 
             conn.execute("DROP INDEX IF EXISTS idx_tc_role_nom")
             conn.execute(
@@ -140,6 +193,9 @@ class HistoricalToleranceStoreV3:
             )
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_tc_drawing ON tolerance_cases(drawing_file)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_drawings_batch ON drawings(batch_id, scheme_id)"
             )
 
     def clear_all(self) -> None:
@@ -157,8 +213,9 @@ class HistoricalToleranceStoreV3:
                     title_raw, drawing_domain, drawing_domain_reason,
                     part_family, part_family_confidence, material_raw,
                     material_process, drawn_by, has_cpk_notes, view_count,
-                    dim_count, notes_excerpt, process_callouts_json, extracted_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    dim_count, notes_excerpt, process_callouts_json, extracted_at,
+                    batch_id, scheme_id, admin_disabled, file_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     drawing["drawing_file"],
@@ -180,6 +237,10 @@ class HistoricalToleranceStoreV3:
                     drawing.get("notes_excerpt", "")[:500],
                     json.dumps(drawing.get("process_callouts") or [], ensure_ascii=False),
                     now,
+                    str(drawing.get("batch_id") or "INITIAL_CORPUS"),
+                    str(drawing.get("scheme_id") or "COMPANY_MAIN"),
+                    1 if drawing.get("admin_disabled") else 0,
+                    str(drawing.get("file_sha256") or ""),
                 ),
             )
 
@@ -221,6 +282,8 @@ class HistoricalToleranceStoreV3:
                     json.dumps(c.get("evidence", []), ensure_ascii=False),
                     json.dumps(c.get("aag_match") or {}, ensure_ascii=False),
                     json.dumps(c.get("geometry_2d") or {}, ensure_ascii=False),
+                    str(c.get("batch_id") or "INITIAL_CORPUS"),
+                    str(c.get("scheme_id") or "COMPANY_MAIN"),
                 )
             )
         with self._connect() as conn:
@@ -233,8 +296,8 @@ class HistoricalToleranceStoreV3:
                     lower_dev, tol_span, tol_source, is_explicit_tol, drawing_domain,
                     part_family, material_process, feature_role, feature_subtype, view_type,
                     evidence_tier, confidence, retrieval_eligible, evidence_json,
-                    aag_match_json, geometry_2d_json
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    aag_match_json, geometry_2d_json, batch_id, scheme_id
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 rows,
             )
@@ -276,7 +339,11 @@ class HistoricalToleranceStoreV3:
         limit: int = 120,
     ) -> List[Dict[str, Any]]:
         """Fast indexed query for V3 tolerance recommendations (strictly CORE_MECHANICAL)."""
-        clauses = ["tc.retrieval_eligible = 1", "tc.drawing_domain = 'CORE_MECHANICAL'"]
+        clauses = [
+            "tc.retrieval_eligible = 1",
+            "tc.drawing_domain = 'CORE_MECHANICAL'",
+            "COALESCE(d.admin_disabled, 0) = 0",
+        ]
         params: List[Any] = []
         if not include_medium:
             clauses.append("tc.evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH')")
@@ -577,7 +644,7 @@ class HistoricalToleranceStoreV3:
                 SELECT drawing_file, title_raw, part_family, material_raw, material_process,
                        drawn_by, has_cpk_notes, dim_count, extracted_at
                 FROM drawings
-                WHERE drawing_domain = 'CORE_MECHANICAL' AND dim_count > 0
+                WHERE drawing_domain = 'CORE_MECHANICAL' AND dim_count > 0 AND COALESCE(admin_disabled, 0) = 0
                 """
             ).fetchall()
             c_rows = conn.execute(
@@ -810,3 +877,300 @@ class HistoricalToleranceStoreV3:
 
         scored.sort(key=lambda x: (-x["similarity"], -x["matched_diameters_count"], -x["verified_3d_count"], x["part_name"]))
         return scored[:limit]
+
+    # ------------------------------------------------------------------
+    # Admin Knowledge-Base Management (Schemes, Import Batches, QA)
+    # ------------------------------------------------------------------
+
+    def list_schemes(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    s.scheme_id, s.name, s.description, s.is_default, s.created_at,
+                    COUNT(DISTINCT d.drawing_file) AS drawing_count,
+                    SUM(CASE WHEN d.drawing_domain = 'CORE_MECHANICAL' AND COALESCE(d.admin_disabled, 0) = 0 THEN 1 ELSE 0 END) AS core_count
+                FROM corpus_schemes s
+                LEFT JOIN drawings d ON COALESCE(d.scheme_id, 'COMPANY_MAIN') = s.scheme_id
+                GROUP BY s.scheme_id
+                ORDER BY s.is_default DESC, s.created_at ASC
+                """
+            ).fetchall()
+        return [
+            {
+                "scheme_id": r["scheme_id"],
+                "name": r["name"],
+                "description": r["description"] or "",
+                "is_default": bool(r["is_default"]),
+                "created_at": r["created_at"],
+                "drawing_count": int(r["drawing_count"] or 0),
+                "core_count": int(r["core_count"] or 0),
+            }
+            for r in rows
+        ]
+
+    def create_scheme(self, name: str, description: str = "") -> Dict[str, Any]:
+        clean = str(name or "").strip()
+        if not clean:
+            raise ValueError("Scheme name is required")
+        slug = re.sub(r"[^A-Za-z0-9]+", "_", clean).strip("_").upper()[:24]
+        scheme_id = f"SCHEME_{slug}_{uuid.uuid4().hex[:6].upper()}" if slug else f"SCHEME_{uuid.uuid4().hex[:8].upper()}"
+        now = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO corpus_schemes (scheme_id, name, description, is_default, created_at) VALUES (?, ?, ?, 0, ?)",
+                (scheme_id, clean, str(description or "").strip(), now),
+            )
+        return {
+            "scheme_id": scheme_id,
+            "name": clean,
+            "description": str(description or "").strip(),
+            "is_default": False,
+            "created_at": now,
+            "drawing_count": 0,
+            "core_count": 0,
+        }
+
+    def existing_drawing_keys(self) -> Tuple[set[str], set[str]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT drawing_file, file_sha256 FROM drawings").fetchall()
+        files = {str(r["drawing_file"]).lower() for r in rows if r["drawing_file"]}
+        stems = {Path(str(r["drawing_file"])).stem.lower() for r in rows if r["drawing_file"]}
+        hashes = {str(r["file_sha256"]).lower() for r in rows if r["file_sha256"]}
+        return (files | stems, hashes)
+
+    def create_batch(
+        self,
+        *,
+        batch_name: str,
+        scheme_id: str = "COMPANY_MAIN",
+        source_folder: str = "",
+        imported_by: str = "",
+        total_files: int = 0,
+        notes: str = "",
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        batch_id = f"batch_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        iso = now.isoformat()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO import_batches (
+                    batch_id, batch_name, scheme_id, source_folder, imported_by,
+                    imported_at, status, total_files, notes
+                ) VALUES (?, ?, ?, ?, ?, ?, 'RUNNING', ?, ?)
+                """,
+                (batch_id, batch_name.strip() or batch_id, scheme_id or "COMPANY_MAIN", source_folder, imported_by, iso, int(total_files), notes),
+            )
+        return {"batch_id": batch_id, "batch_name": batch_name.strip() or batch_id, "scheme_id": scheme_id, "imported_at": iso, "status": "RUNNING"}
+
+    def update_batch(self, batch_id: str, **fields: Any) -> None:
+        allowed = {
+            "status", "total_files", "ingested_drawings", "core_drawings",
+            "quarantined_drawings", "skipped_duplicates", "failed_files",
+            "total_cases", "eligible_cases", "notes", "summary_json",
+        }
+        updates = []
+        params: List[Any] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            if k == "summary_json" and not isinstance(v, str):
+                v = json.dumps(v, ensure_ascii=False)
+            updates.append(f"{k} = ?")
+            params.append(v)
+        if not updates:
+            return
+        params.append(batch_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE import_batches SET {', '.join(updates)} WHERE batch_id = ?", params)
+
+    def list_batches(self) -> List[Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    b.*,
+                    COALESCE(s.name, b.scheme_id) AS scheme_name,
+                    (SELECT COUNT(*) FROM drawings d WHERE d.batch_id = b.batch_id) AS live_drawings,
+                    (SELECT COUNT(*) FROM tolerance_cases tc WHERE tc.batch_id = b.batch_id AND tc.retrieval_eligible = 1) AS live_eligible_cases
+                FROM import_batches b
+                LEFT JOIN corpus_schemes s ON s.scheme_id = b.scheme_id
+                ORDER BY b.imported_at DESC
+                """
+            ).fetchall()
+            init_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN drawing_domain = 'CORE_MECHANICAL' THEN 1 ELSE 0 END) AS core_cnt,
+                    MIN(extracted_at) AS first_at,
+                    MAX(extracted_at) AS last_at
+                FROM drawings
+                WHERE COALESCE(batch_id, 'INITIAL_CORPUS') = 'INITIAL_CORPUS'
+                """
+            ).fetchone()
+            init_cases = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_cases,
+                    SUM(CASE WHEN retrieval_eligible = 1 THEN 1 ELSE 0 END) AS elig_cases
+                FROM tolerance_cases
+                WHERE COALESCE(batch_id, 'INITIAL_CORPUS') = 'INITIAL_CORPUS'
+                """
+            ).fetchone()
+
+        result: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["summary"] = json.loads(d.pop("summary_json", "{}") or "{}")
+            except Exception:
+                d["summary"] = {}
+            result.append(d)
+
+        if init_row and int(init_row["total"] or 0) > 0:
+            total_init = int(init_row["total"] or 0)
+            core_init = int(init_row["core_cnt"] or 0)
+            result.append(
+                {
+                    "batch_id": "INITIAL_CORPUS",
+                    "batch_name": "初始建置公司歷史圖庫（3,090 張基準庫）",
+                    "scheme_id": "COMPANY_MAIN",
+                    "scheme_name": "公司通用圖庫（預設）",
+                    "source_folder": "初始離線建置（力致基準庫 + ODA 全量匯入）",
+                    "imported_by": "SYSTEM",
+                    "imported_at": str(init_row["last_at"] or init_row["first_at"] or ""),
+                    "status": "COMPLETED",
+                    "total_files": total_init,
+                    "ingested_drawings": total_init,
+                    "core_drawings": core_init,
+                    "quarantined_drawings": max(0, total_init - core_init),
+                    "skipped_duplicates": 0,
+                    "failed_files": 0,
+                    "total_cases": int((init_cases["total_cases"] if init_cases else 0) or 0),
+                    "eligible_cases": int((init_cases["elig_cases"] if init_cases else 0) or 0),
+                    "live_drawings": total_init,
+                    "live_eligible_cases": int((init_cases["elig_cases"] if init_cases else 0) or 0),
+                    "notes": "系統初始掛載之歷史圖面基準庫（不建議整批撤回，可針對單張圖隔離或管理）",
+                    "summary": {},
+                }
+            )
+        return result
+
+    def rollback_batch(self, batch_id: str) -> Dict[str, Any]:
+        if not batch_id or batch_id == "INITIAL_CORPUS":
+            raise ValueError("無法整批撤回初始基準圖庫（INITIAL_CORPUS），如需調整請針對單張圖面隔離或刪除")
+        with self._connect() as conn:
+            d_cnt = conn.execute("SELECT COUNT(*) FROM drawings WHERE batch_id = ?", (batch_id,)).fetchone()[0]
+            c_cnt = conn.execute("SELECT COUNT(*) FROM tolerance_cases WHERE batch_id = ?", (batch_id,)).fetchone()[0]
+            conn.execute("DELETE FROM tolerance_cases WHERE batch_id = ?", (batch_id,))
+            conn.execute("DELETE FROM drawings WHERE batch_id = ?", (batch_id,))
+            conn.execute(
+                "UPDATE import_batches SET status = 'ROLLED_BACK', notes = COALESCE(notes, '') || ' [已由管理員撤回]' WHERE batch_id = ?",
+                (batch_id,),
+            )
+        return {"batch_id": batch_id, "deleted_drawings": int(d_cnt), "deleted_cases": int(c_cnt)}
+
+    def list_drawings(
+        self,
+        *,
+        batch_id: Optional[str] = None,
+        scheme_id: Optional[str] = None,
+        domain: Optional[str] = None,
+        part_family: Optional[str] = None,
+        search: Optional[str] = None,
+        limit: int = 80,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if batch_id:
+            clauses.append("COALESCE(d.batch_id, 'INITIAL_CORPUS') = ?")
+            params.append(batch_id)
+        if scheme_id:
+            clauses.append("COALESCE(d.scheme_id, 'COMPANY_MAIN') = ?")
+            params.append(scheme_id)
+        if domain:
+            if domain == "QUARANTINED":
+                clauses.append("(d.drawing_domain != 'CORE_MECHANICAL' OR COALESCE(d.admin_disabled, 0) = 1)")
+            else:
+                clauses.append("d.drawing_domain = ?")
+                params.append(domain)
+        if part_family:
+            clauses.append("d.part_family = ?")
+            params.append(part_family)
+        if search:
+            like = f"%{search.strip()}%"
+            clauses.append("(d.drawing_file LIKE ? OR d.part_number LIKE ? OR d.title_raw LIKE ? OR d.material_raw LIKE ?)")
+            params.extend([like, like, like, like])
+
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._connect() as conn:
+            total = int(conn.execute(f"SELECT COUNT(*) FROM drawings d {where}", params).fetchone()[0])
+            rows = conn.execute(
+                f"""
+                SELECT
+                    d.drawing_file, d.part_number, d.title_raw, d.drawing_domain,
+                    d.drawing_domain_reason, d.part_family, d.material_raw, d.material_process,
+                    d.drawn_by, d.dim_count, d.extracted_at,
+                    COALESCE(d.batch_id, 'INITIAL_CORPUS') AS batch_id,
+                    COALESCE(d.scheme_id, 'COMPANY_MAIN') AS scheme_id,
+                    COALESCE(d.admin_disabled, 0) AS admin_disabled,
+                    COALESCE(s.name, COALESCE(d.scheme_id, 'COMPANY_MAIN')) AS scheme_name,
+                    (SELECT COUNT(*) FROM tolerance_cases tc WHERE tc.drawing_file = d.drawing_file) AS total_cases,
+                    (SELECT COUNT(*) FROM tolerance_cases tc WHERE tc.drawing_file = d.drawing_file AND tc.retrieval_eligible = 1) AS eligible_cases
+                FROM drawings d
+                LEFT JOIN corpus_schemes s ON s.scheme_id = COALESCE(d.scheme_id, 'COMPANY_MAIN')
+                {where}
+                ORDER BY d.extracted_at DESC, d.drawing_file ASC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, int(limit), int(offset)],
+            ).fetchall()
+        return {
+            "total": total,
+            "limit": int(limit),
+            "offset": int(offset),
+            "items": [dict(r) for r in rows],
+        }
+
+    def set_drawing_enabled(self, drawing_file: str, enabled: bool) -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT drawing_file, drawing_domain FROM drawings WHERE drawing_file = ?", (drawing_file,)).fetchone()
+            if not row:
+                raise KeyError(f"Drawing not found: {drawing_file}")
+            disabled_val = 0 if enabled else 1
+            conn.execute("UPDATE drawings SET admin_disabled = ? WHERE drawing_file = ?", (disabled_val, drawing_file))
+            if not enabled:
+                conn.execute("UPDATE tolerance_cases SET retrieval_eligible = 0 WHERE drawing_file = ?", (drawing_file,))
+            elif row["drawing_domain"] == "CORE_MECHANICAL":
+                conn.execute(
+                    """
+                    UPDATE tolerance_cases
+                    SET retrieval_eligible = 1
+                    WHERE drawing_file = ?
+                      AND is_explicit_tol = 1
+                      AND is_reference = 0
+                      AND COALESCE(tol_mode, 'NONE') != 'NONE'
+                      AND confidence >= 0.45
+                    """,
+                    (drawing_file,),
+                )
+            elig = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM tolerance_cases WHERE drawing_file = ? AND retrieval_eligible = 1",
+                    (drawing_file,),
+                ).fetchone()[0]
+            )
+        return {"drawing_file": drawing_file, "enabled": enabled, "eligible_cases": elig}
+
+    def delete_drawing(self, drawing_file: str) -> Dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute("SELECT drawing_file FROM drawings WHERE drawing_file = ?", (drawing_file,)).fetchone()
+            if not row:
+                raise KeyError(f"Drawing not found: {drawing_file}")
+            c_cnt = int(conn.execute("SELECT COUNT(*) FROM tolerance_cases WHERE drawing_file = ?", (drawing_file,)).fetchone()[0])
+            conn.execute("DELETE FROM tolerance_cases WHERE drawing_file = ?", (drawing_file,))
+            conn.execute("DELETE FROM drawings WHERE drawing_file = ?", (drawing_file,))
+        return {"drawing_file": drawing_file, "deleted_cases": c_cnt}
