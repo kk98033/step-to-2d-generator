@@ -84,6 +84,8 @@ export interface V3DimensionIntent {
   face_ids: string[];
   preferred_view: string;
   supported_views: string[];
+  available_views?: string[];
+  default_views?: string[];
   default_side: string;
   display_geometry: Record<string, unknown>;
   priority: number;
@@ -142,8 +144,10 @@ export interface V3SimilarDrawing {
     nominal_value?: number;
     tolerance_str?: string;
     is_critical_cpk?: boolean;
+    cpk_symbol?: string | null;
     evidence_tier?: string;
     view?: string;
+    views?: string[];
     side?: string;
     fit_function?: string;
     tolerance_config?: V3ToleranceConfig;
@@ -242,6 +246,34 @@ export interface V3RecommendResponse {
   };
 }
 
+export interface V3ReferenceViewTopology {
+  views: string[];
+  has_front?: boolean;
+  has_back?: boolean;
+  has_top?: boolean;
+  has_bottom?: boolean;
+  has_left?: boolean;
+  has_right?: boolean;
+  has_section?: boolean;
+  is_all_faces_housing?: boolean;
+  view_count?: number;
+}
+
+export interface V3GeneralToleranceRow {
+  range_label: string;
+  tol_label: string;
+  tol_mm?: number;
+}
+
+export interface V3ProcessCalloutItem {
+  text: string;
+  view_type?: string;
+  x?: number;
+  y?: number;
+  leader_tip?: number[] | null;
+  layer?: string;
+}
+
 export interface V3CompanyMatchedItem {
   intent_id: string;
   intent_name: string;
@@ -253,11 +285,13 @@ export interface V3CompanyMatchedItem {
   match_tier?: number;
   match_label?: string;
   preferred_view?: string;
+  source_view_type?: string;
   default_side?: string;
   has_explicit_tol?: boolean;
   is_reference?: boolean;
   is_critical_cpk?: boolean;
   cpk_marker?: string;
+  cpk_symbol?: string | null;
   evidence_tier?: string;
   tolerance_config?: V3ToleranceConfig;
   tolerance_str?: string;
@@ -272,10 +306,14 @@ export interface V3ApplyCompanyDrawingResponse {
   material_raw?: string;
   material_process_ui?: string;
   drawn_by?: string;
-  process_callouts?: string[];
+  process_callouts?: Array<string | V3ProcessCalloutItem>;
+  reference_view_topology?: V3ReferenceViewTopology;
+  recommended_views?: string[];
+  general_tolerance_table?: V3GeneralToleranceRow[];
   matched_count: number;
   unmatched_count: number;
   matched_items: V3CompanyMatchedItem[];
+  matched?: V3CompanyMatchedItem[];
   unmatched_cases?: Array<{
     source_case_id?: string;
     source_role?: string;
@@ -290,6 +328,8 @@ export interface V3ApplyCompanyDrawingResponse {
   }>;
 }
 
+export type V3CompanyDrawingApplyResponse = V3ApplyCompanyDrawingResponse;
+
 export interface V3RenderResult {
   success: boolean;
   engine_id: string;
@@ -302,8 +342,14 @@ export interface V3RenderResult {
     svg?: string;
     pdf?: string;
     png?: string;
+    png_dark?: string;
+    png_light?: string;
   };
+  png_dark_url?: string;
+  png_light_url?: string;
+  render_theme?: 'dark' | 'light';
   views: string[];
+  rendered_views?: string[];
   paper_scale: number;
   paper_scale_label?: string;
   layout_strategy?: string;
@@ -328,6 +374,8 @@ export interface V3RenderResult {
     circle_arc_entity_count: number;
   };
 }
+
+export type V3RenderResponse = V3RenderResult;
 
 export interface V3CustomerItem {
   customer_id: string;
@@ -506,15 +554,23 @@ export async function renderV3Drawing(payload: {
   selections: Array<{
     intent_id: string;
     view?: string;
+    views?: string[];
     side?: string;
     fit_function?: string;
     tolerance_config?: V3ToleranceConfig;
+    cpk_symbol?: string | null;
+    is_critical_cpk?: boolean;
     intent?: V3DimensionIntent;
   }>;
   customer_id?: string | null;
   material_process?: string;
   drawing_notes?: string[];
   include_section?: boolean;
+  enabled_views?: string[];
+  render_theme?: 'dark' | 'light';
+  reference_drawing_file?: string | null;
+  general_tolerance_table?: V3GeneralToleranceRow[] | null;
+  approved_process_callouts?: Array<{ text: string; view_type?: string }> | null;
   simplified_views?: boolean;
   archive_to_personal?: boolean;
 }): Promise<V3RenderResult> {

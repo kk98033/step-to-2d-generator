@@ -28,6 +28,7 @@ import {
   generateV4EngineeringNotes,
   generateV4Parametric2DSheet,
   getV3ReferenceDrawingUrl,
+  type V3ProcessCalloutItem,
   type V3SimilarDrawing,
   type V4DerivedMaterialItem,
   type V4DerivedMaterialStatus,
@@ -40,6 +41,20 @@ import {
   type V4ParametricShapeType,
   type V4DerivedMaterialsResponse,
 } from './v3AagApi';
+
+export function getProcessCalloutKey(item: V3ProcessCalloutItem, index: number): string {
+  return `${index}::${item.view_type || ''}::${item.text}`;
+}
+
+const CALLOUT_VIEW_LABELS: Record<string, string> = {
+  front: '正視',
+  back: '背視',
+  top: '俯視',
+  bottom: '仰視',
+  left: '左視',
+  right: '右視',
+  section: '剖面',
+};
 
 export interface V4NotesAndDerivedPanelProps {
   modelId: string;
@@ -59,6 +74,16 @@ export interface V4NotesAndDerivedPanelProps {
     url: string;
   }) => void;
   onToast?: (msg: string) => void;
+  activeSection?: 'notes' | 'derived' | 'both';
+  onSummaryChange?: (summary: {
+    includedNotes: number;
+    pendingNotes: number;
+    derivedCount: number;
+  }) => void;
+  referenceProcessCallouts?: V3ProcessCalloutItem[];
+  approvedProcessCalloutKeys?: Set<string>;
+  onToggleProcessCallout?: (key: string) => void;
+  onSetAllProcessCallouts?: (approveAll: boolean) => void;
 }
 
 interface CustomNoteEntry {
@@ -364,6 +389,12 @@ export function V4NotesAndDerivedPanel({
   onApplyDrawingNotes,
   onOpenDrawingPreview,
   onToast,
+  activeSection = 'both',
+  onSummaryChange,
+  referenceProcessCallouts = [],
+  approvedProcessCalloutKeys,
+  onToggleProcessCallout,
+  onSetAllProcessCallouts,
 }: V4NotesAndDerivedPanelProps) {
   const [expanded, setExpanded] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'notes' | 'derived'>('notes');
@@ -673,6 +704,43 @@ export function V4NotesAndDerivedPanel({
   const totalDerivedCount =
     (derivedData?.items?.length || 0) + generatedSheets.length;
 
+  const pendingNotesCount = useMemo(() => {
+    let pending = 0;
+    for (const tier of ['L2', 'L4'] as const) {
+      const list = notesData?.tiers?.[tier] || [];
+      for (const n of list) {
+        const isConf = confirmedIds.has(n.note_id) || n.confirmation_status === 'CONFIRMED';
+        if (!isConf) pending += 1;
+      }
+    }
+    return pending;
+  }, [notesData, confirmedIds]);
+
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  onSummaryChangeRef.current = onSummaryChange;
+
+  useEffect(() => {
+    if (!onSummaryChangeRef.current) return;
+    onSummaryChangeRef.current({
+      includedNotes: computedReadyNotes.list.length,
+      pendingNotes: pendingNotesCount,
+      derivedCount: totalDerivedCount,
+    });
+  }, [computedReadyNotes.list.length, pendingNotesCount, totalDerivedCount]);
+
+  const isSingleSection = activeSection === 'notes' || activeSection === 'derived';
+  const showNotesSection =
+    activeSection === 'notes' || (activeSection === 'both' && expanded && activeTab === 'notes');
+  const showDerivedSection =
+    activeSection === 'derived' || (activeSection === 'both' && expanded && activeTab === 'derived');
+
+  const approvedCalloutsCount = useMemo(() => {
+    if (!approvedProcessCalloutKeys || referenceProcessCallouts.length === 0) return 0;
+    return referenceProcessCallouts.filter((c, idx) =>
+      approvedProcessCalloutKeys.has(getProcessCalloutKey(c, idx)),
+    ).length;
+  }, [referenceProcessCallouts, approvedProcessCalloutKeys]);
+
   const openSheetGenerator = (item: V4DerivedMaterialItem | null) => {
     setSheetSourceItem(item);
     setSheetForm(defaultSheetForm(item));
@@ -837,156 +905,213 @@ export function V4NotesAndDerivedPanel({
   return (
     <div
       style={{
-        borderTop: '1px solid #262626',
+        borderTop: isSingleSection ? 'none' : '1px solid #262626',
         background: '#141414',
         display: 'flex',
         flexDirection: 'column',
       }}
     >
-      {/* Collapsible Workbench Section Header */}
-      <div
-        style={{
-          padding: '8px 12px',
-          background: '#171717',
-          borderBottom: expanded ? '1px solid #262626' : 'none',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 8,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => setExpanded((v) => !v)}
+      {/* Collapsible Workbench Section Header (only when activeSection === 'both') */}
+      {!isSingleSection ? (
+        <div
           style={{
-            background: 'none',
-            border: 'none',
-            padding: 0,
-            color: '#f5f5f5',
+            padding: '8px 12px',
+            background: '#171717',
+            borderBottom: expanded ? '1px solid #262626' : 'none',
             display: 'flex',
             alignItems: 'center',
-            gap: 6,
-            cursor: 'pointer',
-            fontSize: 12,
-            fontWeight: 600,
+            justifyContent: 'space-between',
+            gap: 8,
           }}
         >
-          {expanded ? <ChevronDown size={14} color="#a3a3a3" /> : <ChevronRight size={14} color="#a3a3a3" />}
-          <FileText size={13} color="#2563eb" />
-          <span>V4 工程註記與衍生圖包</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            style={{
+              background: 'none',
+              border: 'none',
+              padding: 0,
+              color: '#f5f5f5',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              cursor: 'pointer',
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {expanded ? <ChevronDown size={14} color="#a3a3a3" /> : <ChevronRight size={14} color="#a3a3a3" />}
+            <FileText size={13} color="#2563eb" />
+            <span>V4 工程註記與衍生圖包</span>
+          </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-          <span
-            style={{
-              fontSize: 10,
-              padding: '2px 6px',
-              borderRadius: 3,
-              background: appliedDrawingNotes.length > 0 ? '#14291f' : '#262626',
-              border: `1px solid ${appliedDrawingNotes.length > 0 ? '#16a34a' : '#404040'}`,
-              color: appliedDrawingNotes.length > 0 ? '#86efac' : '#a3a3a3',
-              fontWeight: 600,
-            }}
-          >
-            已套用註記 {appliedDrawingNotes.length}
-          </span>
-          <span
-            style={{
-              fontSize: 10,
-              padding: '2px 6px',
-              borderRadius: 3,
-              background: '#172554',
-              border: '1px solid #2563eb',
-              color: '#93c5fd',
-              fontWeight: 600,
-            }}
-          >
-            衍生料件 {totalDerivedCount}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+            <span
+              style={{
+                fontSize: 10,
+                padding: '2px 6px',
+                borderRadius: 3,
+                background: appliedDrawingNotes.length > 0 ? '#14291f' : '#262626',
+                border: `1px solid ${appliedDrawingNotes.length > 0 ? '#16a34a' : '#404040'}`,
+                color: appliedDrawingNotes.length > 0 ? '#86efac' : '#a3a3a3',
+                fontWeight: 600,
+              }}
+            >
+              已套用註記 {appliedDrawingNotes.length}
+            </span>
+            <span
+              style={{
+                fontSize: 10,
+                padding: '2px 6px',
+                borderRadius: 3,
+                background: '#172554',
+                border: '1px solid #2563eb',
+                color: '#93c5fd',
+                fontWeight: 600,
+              }}
+            >
+              衍生料件 {totalDerivedCount}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                loadNotes();
+                loadDerived();
+              }}
+              disabled={loadingNotes || loadingDerived}
+              title="重新同步工程註記與衍生材料"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '3px 5px',
+                background: '#262626',
+                border: '1px solid #404040',
+                borderRadius: 3,
+                color: '#d4d4d4',
+                cursor: loadingNotes || loadingDerived ? 'not-allowed' : 'pointer',
+              }}
+            >
+              <RefreshCw size={11} className={loadingNotes || loadingDerived ? 'animate-spin' : ''} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          style={{
+            padding: '7px 12px',
+            background: '#171717',
+            borderBottom: '1px solid #262626',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, fontWeight: 600, color: '#f5f5f5' }}>
+            {activeSection === 'notes' ? (
+              <>
+                <FileText size={13} color="#2563eb" />
+                <span>四層溯源工程註記審核 (L1-L4)</span>
+              </>
+            ) : (
+              <>
+                <Package size={13} color="#2563eb" />
+                <span>BOM 衍生材料與參數化 2D 圖包</span>
+              </>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => {
-              loadNotes();
-              loadDerived();
+              if (activeSection === 'notes') loadNotes();
+              else loadDerived();
             }}
-            disabled={loadingNotes || loadingDerived}
-            title="重新同步工程註記與衍生材料"
+            disabled={activeSection === 'notes' ? loadingNotes : loadingDerived}
+            title={activeSection === 'notes' ? '重新載入工程註記' : '重新載入衍生材料'}
             style={{
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              padding: '3px 5px',
+              gap: 4,
+              padding: '3px 7px',
               background: '#262626',
               border: '1px solid #404040',
               borderRadius: 3,
               color: '#d4d4d4',
-              cursor: loadingNotes || loadingDerived ? 'not-allowed' : 'pointer',
+              fontSize: 10,
+              cursor: (activeSection === 'notes' ? loadingNotes : loadingDerived) ? 'not-allowed' : 'pointer',
             }}
           >
-            <RefreshCw size={11} className={loadingNotes || loadingDerived ? 'animate-spin' : ''} />
+            <RefreshCw
+              size={11}
+              className={(activeSection === 'notes' ? loadingNotes : loadingDerived) ? 'animate-spin' : ''}
+            />
+            <span>同步</span>
           </button>
         </div>
-      </div>
+      )}
 
-      {expanded && (
+      {(isSingleSection || expanded) && (
         <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {/* Tab Bar */}
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              background: '#171717',
-              borderBottom: '1px solid #262626',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setActiveTab('notes')}
+          {/* Internal Tab Bar (only in standalone 'both' mode) */}
+          {!isSingleSection && (
+            <div
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                padding: '8px 10px',
-                border: 'none',
-                borderBottom: activeTab === 'notes' ? '2px solid #2563eb' : '2px solid transparent',
-                background: activeTab === 'notes' ? '#1f1f1f' : '#171717',
-                color: activeTab === 'notes' ? '#ffffff' : '#a3a3a3',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                background: '#171717',
+                borderBottom: '1px solid #262626',
               }}
             >
-              <FileText size={13} color={activeTab === 'notes' ? '#2563eb' : '#737373'} />
-              <span>工程註記（四層溯源審核）</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('derived')}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-                padding: '8px 10px',
-                border: 'none',
-                borderBottom: activeTab === 'derived' ? '2px solid #2563eb' : '2px solid transparent',
-                background: activeTab === 'derived' ? '#1f1f1f' : '#171717',
-                color: activeTab === 'derived' ? '#ffffff' : '#a3a3a3',
-                fontSize: 11,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <Package size={13} color={activeTab === 'derived' ? '#2563eb' : '#737373'} />
-              <span>衍生材料與非 3D 關聯圖包</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('notes')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  padding: '8px 10px',
+                  border: 'none',
+                  borderBottom: activeTab === 'notes' ? '2px solid #2563eb' : '2px solid transparent',
+                  background: activeTab === 'notes' ? '#1f1f1f' : '#171717',
+                  color: activeTab === 'notes' ? '#ffffff' : '#a3a3a3',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <FileText size={13} color={activeTab === 'notes' ? '#2563eb' : '#737373'} />
+                <span>工程註記（四層溯源審核）</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('derived')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  padding: '8px 10px',
+                  border: 'none',
+                  borderBottom: activeTab === 'derived' ? '2px solid #2563eb' : '2px solid transparent',
+                  background: activeTab === 'derived' ? '#1f1f1f' : '#171717',
+                  color: activeTab === 'derived' ? '#ffffff' : '#a3a3a3',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <Package size={13} color={activeTab === 'derived' ? '#2563eb' : '#737373'} />
+                <span>衍生材料與非 3D 關聯圖包</span>
+              </button>
+            </div>
+          )}
 
           {/* ============================================================== */}
           {/* TAB 1: 4-TIER ENGINEERING NOTES EDITOR                         */}
           {/* ============================================================== */}
-          {activeTab === 'notes' && (
+          {showNotesSection && (
             <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 9 }}>
               {/* Material Grade Selector + Reference Drawing Context */}
               <div
@@ -1079,6 +1204,151 @@ export function V4NotesAndDerivedPanel({
                   </div>
                 )}
               </div>
+
+              {/* Approved Local Process Callouts Checklist (from Applied Reference Drawing) */}
+              {referenceProcessCallouts.length > 0 && (
+                <div
+                  style={{
+                    background: '#171717',
+                    border: '1px solid #262626',
+                    borderLeft: '3px solid #2563eb',
+                    borderRadius: 4,
+                    padding: '8px 9px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <CheckCircle2 size={13} color="#2563eb" />
+                      <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5' }}>
+                        參考原圖局部製程標註（待核准納入）
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          borderRadius: 3,
+                          background: approvedCalloutsCount > 0 ? '#14291f' : '#262626',
+                          border: `1px solid ${approvedCalloutsCount > 0 ? '#16a34a' : '#404040'}`,
+                          color: approvedCalloutsCount > 0 ? '#86efac' : '#a3a3a3',
+                          fontWeight: 600,
+                        }}
+                      >
+                        已核准 {approvedCalloutsCount} / {referenceProcessCallouts.length}
+                      </span>
+                    </div>
+                    {onSetAllProcessCallouts && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => onSetAllProcessCallouts(true)}
+                          style={{
+                            padding: '2px 7px',
+                            background: '#262626',
+                            border: '1px solid #404040',
+                            borderRadius: 3,
+                            color: '#d4d4d4',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          全選核准
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSetAllProcessCallouts(false)}
+                          style={{
+                            padding: '2px 7px',
+                            background: '#262626',
+                            border: '1px solid #404040',
+                            borderRadius: 3,
+                            color: '#a3a3a3',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          全部取消
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.4 }}>
+                    勾選確認適用於本件之局部製程提示，出圖時將連同已核准註記傳送至繪圖核心。
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {referenceProcessCallouts.map((callout, idx) => {
+                      const key = getProcessCalloutKey(callout, idx);
+                      const checked = Boolean(approvedProcessCalloutKeys?.has(key));
+                      const viewTag = callout.view_type
+                        ? CALLOUT_VIEW_LABELS[callout.view_type.toLowerCase()] || callout.view_type.toUpperCase()
+                        : null;
+                      return (
+                        <label
+                          key={key}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 7,
+                            padding: '5px 7px',
+                            background: checked ? '#172033' : '#1f1f1f',
+                            border: `1px solid ${checked ? '#2563eb' : '#333333'}`,
+                            borderRadius: 3,
+                            cursor: onToggleProcessCallout ? 'pointer' : 'default',
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => onToggleProcessCallout?.(key)}
+                            style={{ accentColor: '#2563eb', marginTop: 2, flexShrink: 0, cursor: 'pointer' }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            <span style={{ fontSize: 11, color: '#f5f5f5', lineHeight: 1.4, wordBreak: 'break-word' }}>
+                              {callout.text}
+                            </span>
+                            {(viewTag || callout.layer) && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                {viewTag && (
+                                  <span
+                                    style={{
+                                      fontSize: 9,
+                                      padding: '1px 5px',
+                                      borderRadius: 2,
+                                      background: '#172554',
+                                      border: '1px solid #2563eb',
+                                      color: '#93c5fd',
+                                      fontWeight: 600,
+                                    }}
+                                  >
+                                    視向：{viewTag}
+                                  </span>
+                                )}
+                                {callout.layer && (
+                                  <span
+                                    style={{
+                                      fontSize: 9,
+                                      padding: '1px 5px',
+                                      borderRadius: 2,
+                                      background: '#262626',
+                                      border: '1px solid #404040',
+                                      color: '#a3a3a3',
+                                      fontFamily: 'monospace',
+                                    }}
+                                  >
+                                    {callout.layer}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {notesError && (
                 <div
@@ -1570,7 +1840,7 @@ export function V4NotesAndDerivedPanel({
           {/* ============================================================== */}
           {/* TAB 2: 4-STATUS DERIVED MATERIALS & PARAMETRIC 2D SHEETS       */}
           {/* ============================================================== */}
-          {activeTab === 'derived' && (
+          {showDerivedSection && (
             <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 9 }}>
               {/* Top Governance & Action Bar */}
               <div
