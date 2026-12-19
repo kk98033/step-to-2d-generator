@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import {
@@ -503,57 +504,56 @@ export default function AdminKnowledgeBasePage() {
   const progressPct = job && job.total > 0 ? Math.min(100, Math.round((job.current / job.total) * 100)) : 0;
 
   if (loading) {
-    return <div className="admin-page" role="status">正在載入公司圖庫管理中心…</div>;
+    return <div className="admin-page" role="status">{t("正在載入公司圖庫管理中心…")}</div>;
   }
 
   return (
     <div className="admin-page">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1>公司圖庫與批次匯入管理</h1>
+          <h1>{t("公司圖庫與批次匯入管理")}</h1>
           <p className="admin-description">
-            設定伺服器待匯入資料夾，將業主新上傳之 2D 圖面（.dxf / .dwg）與選配 .stp 經 V3 特徵演算法自動解析、分域檢疫並納入公司參考資料庫。
-            匯入批次僅供管理員稽核追蹤與一鍵撤回；工程師推薦時系統會跨批次依零件大類自動檢索最佳公差與標註規則。
+            {t("設定伺服器待匯入資料夾，將業主新上傳之 2D 圖面（.dxf / .dwg）與選配 .stp 經 V3 特徵演算法自動解析、分域檢疫並納入公司參考資料庫。 匯入批次僅供管理員稽核追蹤與一鍵撤回；工程師推薦時系統會跨批次依零件大類自動檢索最佳公差與標註規則。")}
           </p>
         </div>
         <button type="button" style={btnSecondary} onClick={() => { void loadOverview(false); void loadBatches(); if (tab === 'drawings') void loadDrawings(); }}>
-          <RefreshCw size={14} />重新整理
+          <RefreshCw size={14} />{t("重新整理")}
         </button>
       </div>
 
       {error && (
         <div style={{ padding: '10px 14px', border: '1px solid #991b1b', background: '#2a1215', color: '#fca5a5', borderRadius: 4, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
           <AlertTriangle size={16} />
-          <span>{error}</span>
+          <span>{t(error)}</span>
         </div>
       )}
       {notice && (
         <div style={{ padding: '10px 14px', border: '1px solid #166534', background: '#0f291a', color: '#86efac', borderRadius: 4, fontSize: 13, display: 'flex', alignItems: 'center', gap: 8 }}>
           <CheckCircle2 size={16} />
-          <span>{notice}</span>
+          <span>{t(notice)}</span>
         </div>
       )}
 
       {/* Top KPI Summary Cards */}
       <div className="admin-metrics">
         <div className="admin-card">
-          <span>公司圖庫總圖面數</span>
+          <span>{t("公司圖庫總圖面數")}</span>
           <strong>{(stats?.total_drawings ?? 0).toLocaleString()}</strong>
         </div>
         <div className="admin-card">
-          <span>核心機械件（參與推薦）</span>
+          <span>{t("核心機械件（參與推薦）")}</span>
           <strong style={{ color: '#60a5fa' }}>{coreCount.toLocaleString()}</strong>
         </div>
         <div className="admin-card">
-          <span>自動檢疫／已隔離</span>
+          <span>{t("自動檢疫／已隔離")}</span>
           <strong style={{ color: '#fbbf24' }}>{quarantinedCount.toLocaleString()}</strong>
         </div>
         <div className="admin-card">
-          <span>可檢索公差案例數</span>
+          <span>{t("可檢索公差案例數")}</span>
           <strong style={{ color: '#4ade80' }}>{(stats?.eligible_cases ?? 0).toLocaleString()}</strong>
         </div>
         <div className="admin-card">
-          <span>資料庫方案 / 匯入批次</span>
+          <span>{t("資料庫方案 / 匯入批次")}</span>
           <strong>{schemes.length} / {batches.length}</strong>
         </div>
       </div>
@@ -586,7 +586,7 @@ export default function AdminKnowledgeBasePage() {
               }}
             >
               <Icon size={15} />
-              {label}
+              {t(label)}
             </button>
           );
         })}
@@ -600,7 +600,7 @@ export default function AdminKnowledgeBasePage() {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 8 }}>
               <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
                 <FolderOpen size={16} color="#60a5fa" />
-                伺服器收件匣與轉檔設定
+                {t("伺服器收件匣與轉檔設定")}
               </h2>
               {config?.oda_status && (
                 <span
@@ -613,7 +613,7 @@ export default function AdminKnowledgeBasePage() {
                     color: config.oda_status.available ? '#86efac' : '#fbbf24',
                   }}
                 >
-                  {config.oda_status.available ? 'ODAFileConverter 已就緒（支援 .dwg + .dxf）' : 'DXF 直讀模式（未偵測到 ODAFileConverter）'}
+                  {config.oda_status.available ? t("ODAFileConverter 已就緒（支援 .dwg + .dxf）") : t("DXF 直讀模式（未偵測到 ODAFileConverter）")}
                 </span>
               )}
             </div>
@@ -621,7 +621,7 @@ export default function AdminKnowledgeBasePage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  業主資料上傳收件匣路徑（Inbox Folder）
+                  {t("業主資料上傳收件匣路徑（Inbox Folder）")}
                 </label>
                 <input
                   type="text"
@@ -633,7 +633,7 @@ export default function AdminKnowledgeBasePage() {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  原圖 DXF 歸檔路徑（供網頁「預覽原圖」溯源）
+                  {t("原圖 DXF 歸檔路徑（供網頁「預覽原圖」溯源）")}
                 </label>
                 <input
                   type="text"
@@ -645,13 +645,13 @@ export default function AdminKnowledgeBasePage() {
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  ODAFileConverter 執行檔路徑（選填，自動偵測空白即可）
+                  {t("ODAFileConverter 執行檔路徑（選填，自動偵測空白即可）")}
                 </label>
                 <input
                   type="text"
                   value={odaInput}
                   onChange={e => setOdaInput(e.target.value)}
-                  placeholder="留空則自動偵測系統或 ~/drawbridge-tools/ODAFileConverter"
+                  placeholder={t("留空則自動偵測系統或 ~/drawbridge-tools/ODAFileConverter")}
                   style={inputStyle}
                 />
               </div>
@@ -659,16 +659,16 @@ export default function AdminKnowledgeBasePage() {
 
             {config?.oda_status?.message && (
               <p style={{ margin: '10px 0 0', fontSize: 12, color: '#a3a3a3' }}>
-                {config.oda_status.message}
+                {t(config.oda_status.message)}
               </p>
             )}
 
             <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <button type="button" style={btnSecondary} onClick={handleSaveConfig} disabled={savingConfig}>
-                <Save size={14} />{savingConfig ? '儲存中…' : '儲存資料夾設定'}
+                <Save size={14} />{savingConfig ? t("儲存中…") : t("儲存資料夾設定")}
               </button>
               <button type="button" style={btnPrimary} onClick={handleScan} disabled={scanning}>
-                <FolderSearch size={14} />{scanning ? '掃描中…' : '掃描收件匣待匯入檔案'}
+                <FolderSearch size={14} />{scanning ? t("掃描中…") : t("掃描收件匣待匯入檔案")}
               </button>
             </div>
           </div>
@@ -677,32 +677,32 @@ export default function AdminKnowledgeBasePage() {
           <div className="admin-card">
             <h2 style={{ margin: '0 0 14px', display: 'flex', alignItems: 'center', gap: 8 }}>
               <Play size={16} color="#60a5fa" />
-              批次匯入與 V3 特徵解析設定
+              {t("批次匯入與 V3 特徵解析設定")}
             </h2>
 
             {scanResult && (
               <div style={{ marginBottom: 16 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 12 }}>
                   <div style={{ background: '#111111', border: '1px solid #333', borderRadius: 4, padding: 12 }}>
-                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>待匯入新 .dxf</div>
+                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>{t("待匯入新 .dxf")}</div>
                     <div style={{ fontSize: 22, fontWeight: 700, color: '#60a5fa', marginTop: 4 }}>{scanResult.new_dxf_count}</div>
                   </div>
                   <div style={{ background: '#111111', border: '1px solid #333', borderRadius: 4, padding: 12 }}>
-                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>待匯入新 .dwg</div>
+                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>{t("待匯入新 .dwg")}</div>
                     <div style={{ fontSize: 22, fontWeight: 700, color: scanResult.oda_status?.available ? '#4ade80' : '#fbbf24', marginTop: 4 }}>{scanResult.new_dwg_count}</div>
                   </div>
                   <div style={{ background: '#111111', border: '1px solid #333', borderRadius: 4, padding: 12 }}>
-                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>已存在於圖庫（重複）</div>
+                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>{t("已存在於圖庫（重複）")}</div>
                     <div style={{ fontSize: 22, fontWeight: 700, color: '#a3a3a3', marginTop: 4 }}>{scanResult.already_ingested_count}</div>
                   </div>
                   <div style={{ background: '#111111', border: '1px solid #333', borderRadius: 4, padding: 12 }}>
-                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>配對 .stp 3D 模型</div>
+                    <div style={{ fontSize: 11, color: '#a3a3a3' }}>{t("配對 .stp 3D 模型")}</div>
                     <div style={{ fontSize: 22, fontWeight: 700, color: '#e5e5e5', marginTop: 4 }}>{scanResult.paired_step_count}</div>
                   </div>
                 </div>
 
                 {scanResult.message && (
-                  <div className="admin-notice" style={{ marginBottom: 12 }}>{scanResult.message}</div>
+                  <div className="admin-notice" style={{ marginBottom: 12 }}>{t(scanResult.message)}</div>
                 )}
 
                 {scanResult.files.length > 0 && (
@@ -710,11 +710,11 @@ export default function AdminKnowledgeBasePage() {
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
                       <thead>
                         <tr style={{ background: '#1f1f1f', color: '#a3a3a3', textAlign: 'left' }}>
-                          <th style={{ padding: '7px 10px' }}>相對路徑</th>
-                          <th style={{ padding: '7px 10px' }}>識別圖號</th>
-                          <th style={{ padding: '7px 10px' }}>格式</th>
-                          <th style={{ padding: '7px 10px' }}>配對 STEP</th>
-                          <th style={{ padding: '7px 10px' }}>掃描狀態</th>
+                          <th style={{ padding: '7px 10px' }}>{t("相對路徑")}</th>
+                          <th style={{ padding: '7px 10px' }}>{t("識別圖號")}</th>
+                          <th style={{ padding: '7px 10px' }}>{t("格式")}</th>
+                          <th style={{ padding: '7px 10px' }}>{t("配對 STEP")}</th>
+                          <th style={{ padding: '7px 10px' }}>{t("掃描狀態")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -724,12 +724,12 @@ export default function AdminKnowledgeBasePage() {
                             <td style={{ padding: '6px 10px', fontFamily: 'monospace', color: '#93c5fd' }}>{f.drawing_code}</td>
                             <td style={{ padding: '6px 10px', textTransform: 'uppercase' }}>{f.ext}</td>
                             <td style={{ padding: '6px 10px', color: f.has_paired_step ? '#4ade80' : '#737373' }}>
-                              {f.has_paired_step ? '有 (.stp)' : '無'}
+                              {f.has_paired_step ? t("有 (.stp)") : t("無")}
                             </td>
                             <td style={{ padding: '6px 10px' }}>
-                              {f.status === 'READY' && <span style={{ color: '#4ade80' }}>可匯入</span>}
-                              {f.status === 'ALREADY_IMPORTED' && <span style={{ color: '#a3a3a3' }}>已匯入（略過）</span>}
-                              {f.status === 'NEEDS_ODA' && <span style={{ color: '#fbbf24' }}>需安裝 ODA 轉檔</span>}
+                              {f.status === 'READY' && <span style={{ color: '#4ade80' }}>{t("可匯入")}</span>}
+                              {f.status === 'ALREADY_IMPORTED' && <span style={{ color: '#a3a3a3' }}>{t("已匯入（略過）")}</span>}
+                              {f.status === 'NEEDS_ODA' && <span style={{ color: '#fbbf24' }}>{t("需安裝 ODA 轉檔")}</span>}
                             </td>
                           </tr>
                         ))}
@@ -743,7 +743,7 @@ export default function AdminKnowledgeBasePage() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  匯入目標資料庫方案（Scheme）
+                  {t("匯入目標資料庫方案（Scheme）")}
                 </label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <select
@@ -753,7 +753,7 @@ export default function AdminKnowledgeBasePage() {
                   >
                     {schemes.map(s => (
                       <option key={s.scheme_id} value={s.scheme_id}>
-                        {s.name}（{s.core_count} 核心圖）
+                        {s.name}（{s.core_count} {t("核心圖）")}
                       </option>
                     ))}
                   </select>
@@ -761,35 +761,35 @@ export default function AdminKnowledgeBasePage() {
                     type="button"
                     style={{ ...btnSecondary, whiteSpace: 'nowrap', padding: '0 10px' }}
                     onClick={() => setShowNewScheme(v => !v)}
-                    title="新增資料庫方案"
+                    title={t("新增資料庫方案")}
                   >
-                    <Plus size={14} />新增方案
+                    <Plus size={14} />{t("新增方案")}
                   </button>
                 </div>
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  本次匯入批次名稱（供日後稽核與撤回）
+                  {t("本次匯入批次名稱（供日後稽核與撤回）")}
                 </label>
                 <input
                   type="text"
                   value={batchName}
                   onChange={e => setBatchName(e.target.value)}
-                  placeholder="例如：2026Q4_力致新機種鼓風機圖庫"
+                  placeholder={t("例如：2026Q4_力致新機種鼓風機圖庫")}
                   style={inputStyle}
                 />
               </div>
 
               <div>
                 <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 6 }}>
-                  備註（選填）
+                  {t("備註（選填）")}
                 </label>
                 <input
                   type="text"
                   value={batchNotes}
                   onChange={e => setBatchNotes(e.target.value)}
-                  placeholder="來源部門、機種系列或說明"
+                  placeholder={t("來源部門、機種系列或說明")}
                   style={inputStyle}
                 />
               </div>
@@ -798,29 +798,29 @@ export default function AdminKnowledgeBasePage() {
             {showNewScheme && (
               <div style={{ marginTop: 12, padding: 12, border: '1px solid #3f3f46', borderRadius: 4, background: '#111111', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div style={{ flex: '1 1 200px' }}>
-                  <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 4 }}>新方案名稱</label>
+                  <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 4 }}>{t("新方案名稱")}</label>
                   <input
                     type="text"
                     value={newSchemeName}
                     onChange={e => setNewSchemeName(e.target.value)}
-                    placeholder="例如：客戶A專案專用庫"
+                    placeholder={t("例如：客戶A專案專用庫")}
                     style={inputStyle}
                   />
                 </div>
                 <div style={{ flex: '2 1 260px' }}>
-                  <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 4 }}>方案說明（選填）</label>
+                  <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 4 }}>{t("方案說明（選填）")}</label>
                   <input
                     type="text"
                     value={newSchemeDesc}
                     onChange={e => setNewSchemeDesc(e.target.value)}
-                    placeholder="此方案用途說明"
+                    placeholder={t("此方案用途說明")}
                     style={inputStyle}
                   />
                 </div>
                 <button type="button" style={btnPrimary} onClick={handleCreateScheme} disabled={creatingScheme}>
-                  {creatingScheme ? '建立中…' : '確認建立'}
+                  {creatingScheme ? t("建立中…") : t("確認建立")}
                 </button>
-                <button type="button" style={btnSecondary} onClick={() => setShowNewScheme(false)}>取消</button>
+                <button type="button" style={btnSecondary} onClick={() => setShowNewScheme(false)}>{t("取消")}</button>
               </div>
             )}
 
@@ -831,7 +831,7 @@ export default function AdminKnowledgeBasePage() {
                   checked={skipDuplicates}
                   onChange={e => setSkipDuplicates(e.target.checked)}
                 />
-                自動略過資料庫中已存在的重複圖號（推薦開啟，避免重複解析）
+                {t("自動略過資料庫中已存在的重複圖號（推薦開啟，避免重複解析）")}
               </label>
 
               <button
@@ -841,7 +841,7 @@ export default function AdminKnowledgeBasePage() {
                 disabled={isRunning || startingIngest}
               >
                 <Play size={14} />
-                {isRunning ? '批次匯入執行中…' : startingIngest ? '正在啟動…' : '開始批次匯入並分析'}
+                {isRunning ? t("批次匯入執行中…") : startingIngest ? t("正在啟動…") : t("開始批次匯入並分析")}
               </button>
             </div>
           </div>
@@ -851,7 +851,7 @@ export default function AdminKnowledgeBasePage() {
             <div className="admin-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <h2 style={{ margin: 0, fontSize: 14 }}>
-                  背景匯入作業進度：{job.status === 'running' ? '執行中' : job.status === 'completed' ? '已完成' : '發生錯誤'}
+                  {t("背景匯入作業進度：")}{job.status === 'running' ? t("執行中") : job.status === 'completed' ? t("已完成") : t("發生錯誤")}
                 </h2>
                 <span style={{ fontSize: 12, color: '#a3a3a3' }}>
                   {job.current} / {job.total}（{progressPct}%）
@@ -867,7 +867,7 @@ export default function AdminKnowledgeBasePage() {
                   }}
                 />
               </div>
-              <div style={{ fontSize: 13, color: '#e5e5e5', marginBottom: 10 }}>{job.message}</div>
+              <div style={{ fontSize: 13, color: '#e5e5e5', marginBottom: 10 }}>{t(job.message)}</div>
               {job.logs && job.logs.length > 0 && (
                 <pre
                   style={{
@@ -895,26 +895,26 @@ export default function AdminKnowledgeBasePage() {
       {tab === 'batches' && (
         <div className="admin-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-            <h2 style={{ margin: 0 }}>歷史匯入批次紀錄（管理員稽核與撤回）</h2>
+            <h2 style={{ margin: 0 }}>{t("歷史匯入批次紀錄（管理員稽核與撤回）")}</h2>
             <button type="button" style={btnSmall} onClick={() => void loadBatches()} disabled={loadingBatches}>
-              <RefreshCw size={13} />重新整理
+              <RefreshCw size={13} />{t("重新整理")}
             </button>
           </div>
           <p className="admin-description" style={{ marginBottom: 14 }}>
-            每次透過資料夾批次匯入都會建立一筆獨立批次紀錄。若某批匯入的檔案品質有誤或夾雜大量非標準圖面，可點選「檢視此批圖面」核查，或一鍵「撤回整批」完整回滾該批次匯入的圖面與公差案例。
+            {t("每次透過資料夾批次匯入都會建立一筆獨立批次紀錄。若某批匯入的檔案品質有誤或夾雜大量非標準圖面，可點選「檢視此批圖面」核查，或一鍵「撤回整批」完整回滾該批次匯入的圖面與公差案例。")}
           </p>
 
           <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
               <thead>
                 <tr style={{ background: '#202020', color: '#a3a3a3', textAlign: 'left' }}>
-                  <th style={{ padding: '9px 10px' }}>批次名稱 / 編號</th>
-                  <th style={{ padding: '9px 10px' }}>匯入時間</th>
-                  <th style={{ padding: '9px 10px' }}>目標方案</th>
-                  <th style={{ padding: '9px 10px' }}>核心 / 隔離 / 失敗</th>
-                  <th style={{ padding: '9px 10px' }}>有效公差數</th>
-                  <th style={{ padding: '9px 10px' }}>狀態</th>
-                  <th style={{ padding: '9px 10px', textAlign: 'right' }}>管理操作</th>
+                  <th style={{ padding: '9px 10px' }}>{t("批次名稱 / 編號")}</th>
+                  <th style={{ padding: '9px 10px' }}>{t("匯入時間")}</th>
+                  <th style={{ padding: '9px 10px' }}>{t("目標方案")}</th>
+                  <th style={{ padding: '9px 10px' }}>{t("核心 / 隔離 / 失敗")}</th>
+                  <th style={{ padding: '9px 10px' }}>{t("有效公差數")}</th>
+                  <th style={{ padding: '9px 10px' }}>{t("狀態")}</th>
+                  <th style={{ padding: '9px 10px', textAlign: 'right' }}>{t("管理操作")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -941,7 +941,7 @@ export default function AdminKnowledgeBasePage() {
                         <span style={{ color: '#fbbf24' }}>{b.quarantined_drawings}</span>
                         {' / '}
                         <span style={{ color: b.failed_files > 0 ? '#f87171' : '#737373' }}>{b.failed_files}</span>
-                        <div style={{ fontSize: 11, color: '#737373' }}>現存 {b.live_drawings} 張</div>
+                        <div style={{ fontSize: 11, color: '#737373' }}>{t("現存")} {b.live_drawings} {t("張")}</div>
                       </td>
                       <td style={{ padding: '10px', fontWeight: 600, color: '#4ade80' }}>
                         {(b.live_eligible_cases ?? b.eligible_cases ?? 0).toLocaleString()}
@@ -956,7 +956,7 @@ export default function AdminKnowledgeBasePage() {
                             border: `1px solid ${rolledBack ? '#404040' : b.status === 'COMPLETED' ? '#166534' : '#92400e'}`,
                           }}
                         >
-                          {b.status === 'COMPLETED' ? '已完成' : b.status === 'ROLLED_BACK' ? '已撤回' : b.status}
+                          {b.status === 'COMPLETED' ? t("已完成") : b.status === 'ROLLED_BACK' ? t("已撤回") : b.status}
                         </span>
                       </td>
                       <td style={{ padding: '10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -970,16 +970,16 @@ export default function AdminKnowledgeBasePage() {
                               setTab('drawings');
                             }}
                           >
-                            <Eye size={13} />檢視此批圖面
+                            <Eye size={13} />{t("檢視此批圖面")}
                           </button>
                           <button
                             type="button"
                             style={{ ...btnDanger, opacity: isInit || rolledBack ? 0.4 : 1, cursor: isInit || rolledBack ? 'not-allowed' : 'pointer' }}
                             disabled={isInit || rolledBack || rollingBackId === b.batch_id}
-                            title={isInit ? '初始基準圖庫不可整批撤回，請改用單張隔離' : '撤回此批次匯入之所有圖面與公差案例'}
+                            title={isInit ? t("初始基準圖庫不可整批撤回，請改用單張隔離") : t("撤回此批次匯入之所有圖面與公差案例")}
                             onClick={() => void handleRollbackBatch(b)}
                           >
-                            <RotateCcw size={13} />{rollingBackId === b.batch_id ? '撤回中…' : '撤回整批'}
+                            <RotateCcw size={13} />{rollingBackId === b.batch_id ? t("撤回中…") : t("撤回整批")}
                           </button>
                         </div>
                       </td>
@@ -1001,7 +1001,7 @@ export default function AdminKnowledgeBasePage() {
               onChange={e => { setFilterBatchId(e.target.value); setPageOffset(0); }}
               style={inputStyle}
             >
-              <option value="">全部匯入批次</option>
+              <option value="">{t("全部匯入批次")}</option>
               {batches.map(b => (
                 <option key={b.batch_id} value={b.batch_id}>{b.batch_name}</option>
               ))}
@@ -1012,7 +1012,7 @@ export default function AdminKnowledgeBasePage() {
               onChange={e => { setFilterSchemeId(e.target.value); setPageOffset(0); }}
               style={inputStyle}
             >
-              <option value="">全部資料庫方案</option>
+              <option value="">{t("全部資料庫方案")}</option>
               {schemes.map(s => (
                 <option key={s.scheme_id} value={s.scheme_id}>{s.name}</option>
               ))}
@@ -1023,9 +1023,9 @@ export default function AdminKnowledgeBasePage() {
               onChange={e => { setFilterDomain(e.target.value); setPageOffset(0); }}
               style={inputStyle}
             >
-              <option value="">全部狀態（含隔離）</option>
-              <option value="CORE_MECHANICAL">核心機械件（參與推薦）</option>
-              <option value="QUARANTINED">已檢疫 / 管理員停用</option>
+              <option value="">{t("全部狀態（含隔離）")}</option>
+              <option value="CORE_MECHANICAL">{t("核心機械件（參與推薦）")}</option>
+              <option value="QUARANTINED">{t("已檢疫 / 管理員停用")}</option>
             </select>
 
             <select
@@ -1033,7 +1033,7 @@ export default function AdminKnowledgeBasePage() {
               onChange={e => { setFilterFamily(e.target.value); setPageOffset(0); }}
               style={inputStyle}
             >
-              <option value="">全部零件大類</option>
+              <option value="">{t("全部零件大類")}</option>
               {familyOptions.map(f => (
                 <option key={f} value={f}>{f}</option>
               ))}
@@ -1044,17 +1044,17 @@ export default function AdminKnowledgeBasePage() {
                 type="text"
                 value={filterQuery}
                 onChange={e => { setFilterQuery(e.target.value); setPageOffset(0); }}
-                placeholder="搜尋圖號 / 標題 / 材質…"
+                placeholder={t("搜尋圖號 / 標題 / 材質…")}
                 style={inputStyle}
               />
-              <button type="button" style={btnSmall} onClick={() => void loadDrawings()} title="立即查詢">
+              <button type="button" style={btnSmall} onClick={() => void loadDrawings()} title={t("立即查詢")}>
                 <Search size={14} />
               </button>
             </div>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, fontSize: 12, color: '#a3a3a3' }}>
-            <span>符合條件共 {drawingsTotal.toLocaleString()} 張圖面（顯示第 {drawingsTotal === 0 ? 0 : pageOffset + 1} – {Math.min(drawingsTotal, pageOffset + pageLimit)} 筆）</span>
+            <span>{t("符合條件共")} {drawingsTotal.toLocaleString()} {t("張圖面（顯示第")} {drawingsTotal === 0 ? 0 : pageOffset + 1} – {Math.min(drawingsTotal, pageOffset + pageLimit)} {t("筆）")}</span>
             {(filterBatchId || filterSchemeId || filterDomain || filterFamily || filterQuery) && (
               <button
                 type="button"
@@ -1068,7 +1068,7 @@ export default function AdminKnowledgeBasePage() {
                   setPageOffset(0);
                 }}
               >
-                清除篩選
+                {t("清除篩選")}
               </button>
             )}
           </div>
@@ -1077,20 +1077,20 @@ export default function AdminKnowledgeBasePage() {
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
               <thead>
                 <tr style={{ background: '#202020', color: '#a3a3a3', textAlign: 'left' }}>
-                  <th style={{ padding: '8px 10px' }}>圖面檔名 / 標題</th>
-                  <th style={{ padding: '8px 10px' }}>零件大類</th>
-                  <th style={{ padding: '8px 10px' }}>材質</th>
-                  <th style={{ padding: '8px 10px' }}>狀態</th>
-                  <th style={{ padding: '8px 10px' }}>有效 / 總案例</th>
-                  <th style={{ padding: '8px 10px' }}>方案 / 批次</th>
-                  <th style={{ padding: '8px 10px', textAlign: 'right' }}>操作</th>
+                  <th style={{ padding: '8px 10px' }}>{t("圖面檔名 / 標題")}</th>
+                  <th style={{ padding: '8px 10px' }}>{t("零件大類")}</th>
+                  <th style={{ padding: '8px 10px' }}>{t("材質")}</th>
+                  <th style={{ padding: '8px 10px' }}>{t("狀態")}</th>
+                  <th style={{ padding: '8px 10px' }}>{t("有效 / 總案例")}</th>
+                  <th style={{ padding: '8px 10px' }}>{t("方案 / 批次")}</th>
+                  <th style={{ padding: '8px 10px', textAlign: 'right' }}>{t("操作")}</th>
                 </tr>
               </thead>
               <tbody>
                 {loadingDrawings ? (
-                  <tr><td colSpan={7} style={{ padding: 24, textAlign: 'center', color: '#a3a3a3' }}>載入中…</td></tr>
+                  <tr><td colSpan={7} style={{ padding: 24, textAlign: 'center', color: '#a3a3a3' }}>{t("載入中…")}</td></tr>
                 ) : drawings.length === 0 ? (
-                  <tr><td colSpan={7} style={{ padding: 24, textAlign: 'center', color: '#737373' }}>找不到符合條件的圖面資料</td></tr>
+                  <tr><td colSpan={7} style={{ padding: 24, textAlign: 'center', color: '#737373' }}>{t("找不到符合條件的圖面資料")}</td></tr>
                 ) : drawings.map(row => {
                   const isDisabled = Boolean(row.admin_disabled);
                   const isCore = row.drawing_domain === 'CORE_MECHANICAL' && !isDisabled;
@@ -1098,21 +1098,21 @@ export default function AdminKnowledgeBasePage() {
                     <tr key={row.drawing_file} style={{ borderTop: '1px solid #262626' }}>
                       <td style={{ padding: '8px 10px' }}>
                         <div style={{ fontWeight: 600, fontFamily: 'monospace', color: '#e5e5e5' }}>{row.drawing_file}</div>
-                        {row.title_raw && <div style={{ fontSize: 11, color: '#858585' }}>{row.title_raw}</div>}
+                        {row.title_raw && <div style={{ fontSize: 11, color: '#858585' }}>{t(row.title_raw)}</div>}
                       </td>
                       <td style={{ padding: '8px 10px', color: '#93c5fd' }}>{row.part_family}</td>
                       <td style={{ padding: '8px 10px', color: '#d4d4d4' }}>{row.material_raw || row.material_process || '—'}</td>
                       <td style={{ padding: '8px 10px' }}>
                         {isCore ? (
                           <span style={{ padding: '2px 7px', borderRadius: 3, background: '#0f291a', border: '1px solid #166534', color: '#86efac' }}>
-                            參與推薦
+                            {t("參與推薦")}
                           </span>
                         ) : (
                           <span
                             style={{ padding: '2px 7px', borderRadius: 3, background: '#21180d', border: '1px solid #92400e', color: '#fbbf24' }}
-                            title={row.drawing_domain_reason || (isDisabled ? '管理員手動隔離' : row.drawing_domain)}
+                            title={t(row.drawing_domain_reason) || (isDisabled ? t("管理員手動隔離") : row.drawing_domain)}
                           >
-                            {isDisabled ? '管理員已隔離' : `自動檢疫 (${row.drawing_domain})`}
+                            {isDisabled ? t("管理員已隔離") : t("自動檢疫 ({0})", [row.drawing_domain])}
                           </span>
                         )}
                       </td>
@@ -1126,19 +1126,19 @@ export default function AdminKnowledgeBasePage() {
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', gap: 5 }}>
-                          <button type="button" style={btnSmall} onClick={() => openPreview(row)} title="預覽原始 2D 圖面">
-                            <Eye size={13} />原圖
+                          <button type="button" style={btnSmall} onClick={() => openPreview(row)} title={t("預覽原始 2D 圖面")}>
+                            <Eye size={13} />{t("原圖")}
                           </button>
                           <button
                             type="button"
                             style={btnSmall}
                             onClick={() => void handleToggleDrawing(row)}
-                            title={isDisabled ? '重新啟用此圖面參與推薦' : '隔離此圖面（暫不參與推薦）'}
+                            title={isDisabled ? t("重新啟用此圖面參與推薦") : t("隔離此圖面（暫不參與推薦）")}
                           >
                             {isDisabled ? <ShieldCheck size={13} color="#4ade80" /> : <ShieldBan size={13} color="#fbbf24" />}
-                            {isDisabled ? '啟用' : '隔離'}
+                            {isDisabled ? t("啟用") : t("隔離")}
                           </button>
-                          <button type="button" style={btnDanger} onClick={() => void handleDeleteDrawing(row)} title="永久刪除此圖面">
+                          <button type="button" style={btnDanger} onClick={() => void handleDeleteDrawing(row)} title={t("永久刪除此圖面")}>
                             <Trash2 size={13} />
                           </button>
                         </div>
@@ -1158,7 +1158,7 @@ export default function AdminKnowledgeBasePage() {
                 disabled={pageOffset === 0}
                 onClick={() => setPageOffset(Math.max(0, pageOffset - pageLimit))}
               >
-                上一頁
+                {t("上一頁")}
               </button>
               <button
                 type="button"
@@ -1166,7 +1166,7 @@ export default function AdminKnowledgeBasePage() {
                 disabled={pageOffset + pageLimit >= drawingsTotal}
                 onClick={() => setPageOffset(pageOffset + pageLimit)}
               >
-                下一頁
+                {t("下一頁")}
               </button>
             </div>
           )}
@@ -1201,21 +1201,21 @@ export default function AdminKnowledgeBasePage() {
             <div>
               <strong style={{ color: '#e5e5e5', fontFamily: 'monospace' }}>{previewDrawing.drawing_file}</strong>
               <span style={{ marginLeft: 12, fontSize: 12, color: '#a3a3a3' }}>
-                {previewDrawing.part_family} · {previewDrawing.material_raw || previewDrawing.material_process} · 有效公差 {previewDrawing.eligible_cases} 筆
+                {previewDrawing.part_family} · {previewDrawing.material_raw || previewDrawing.material_process} {t("· 有效公差")} {previewDrawing.eligible_cases} {t("筆")}
               </span>
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <button type="button" style={btnSmall} onClick={() => setPreviewZoom(z => Math.min(5, +(z + 0.35).toFixed(2)))}>
-                <ZoomIn size={14} />放大
+                <ZoomIn size={14} />{t("放大")}
               </button>
               <button type="button" style={btnSmall} onClick={() => setPreviewZoom(z => Math.max(0.4, +(z - 0.35).toFixed(2)))}>
-                <ZoomOut size={14} />縮小
+                <ZoomOut size={14} />{t("縮小")}
               </button>
               <button type="button" style={btnSmall} onClick={() => { setPreviewZoom(1); setPreviewPan({ x: 0, y: 0 }); }}>
-                重設視角
+                {t("重設視角")}
               </button>
               <button type="button" style={btnSmall} onClick={() => setPreviewDrawing(null)}>
-                <X size={14} />關閉
+                <X size={14} />{t("關閉")}
               </button>
             </div>
           </div>
@@ -1254,10 +1254,9 @@ export default function AdminKnowledgeBasePage() {
             {previewError ? (
               <div style={{ textAlign: 'center', color: '#a3a3a3', maxWidth: 460, padding: 24 }}>
                 <AlertTriangle size={28} color="#fbbf24" style={{ marginBottom: 10 }} />
-                <div style={{ fontSize: 14, color: '#e5e5e5', marginBottom: 6 }}>此伺服器尚未掛載該圖面的原始 DXF 歸檔檔</div>
+                <div style={{ fontSize: 14, color: '#e5e5e5', marginBottom: 6 }}>{t("此伺服器尚未掛載該圖面的原始 DXF 歸檔檔")}</div>
                 <div style={{ fontSize: 12, lineHeight: 1.6 }}>
-                  公差與特徵結構資料已完整存在於 V3 SQLite 知識庫中，可正常提供推薦；
-                  若需線上「預覽原圖」，請將對應 DXF 歸檔至「原圖 DXF 歸檔路徑」中。
+                  {t("公差與特徵結構資料已完整存在於 V3 SQLite 知識庫中，可正常提供推薦； 若需線上「預覽原圖」，請將對應 DXF 歸檔至「原圖 DXF 歸檔路徑」中。")}
                 </div>
               </div>
             ) : (

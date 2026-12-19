@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import axios from 'axios';
 import {
@@ -97,15 +98,15 @@ function runTimestamp(run: StressRun) {
 
 function MetricCard({ icon, label, value, detail }: { icon: ReactNode; label: string; value: string; detail?: string }) {
   return <div style={{ ...panel, minWidth: 165, flex: '1 1 165px' }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: '#a3a3a3', fontSize: 11 }}>{icon}{label}</div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: '#a3a3a3', fontSize: 11 }}>{icon}{t(label)}</div>
     <div style={{ color: '#f5f5f5', fontSize: 23, fontWeight: 700, marginTop: 8 }}>{value}</div>
-    {detail && <div style={{ ...muted, marginTop: 5 }}>{detail}</div>}
+    {detail && <div style={{ ...muted, marginTop: 5 }}>{t(detail)}</div>}
   </div>;
 }
 
 function ReportField({ label, value, warn = false }: { label: string; value: string; warn?: boolean }) {
   return <div style={{ background: '#111', border: `1px solid ${warn ? '#92400e' : '#292929'}`, borderRadius: 4, padding: 11 }}>
-    <div style={muted}>{label}</div>
+    <div style={muted}>{t(label)}</div>
     <div style={{ color: warn ? '#fbbf24' : '#e5e5e5', fontSize: 14, fontWeight: 600, marginTop: 6, wordBreak: 'break-word' }}>{value}</div>
   </div>;
 }
@@ -136,11 +137,11 @@ function CapacityCharts({ assessments }: { assessments: any[] }) {
   const x = (index: number) => points.length <= 1 ? 50 : 8 + index * 84 / (points.length - 1);
   const line = (field: 'cpu' | 'memory') => points.map(item => `${x(item.index)},${92 - Math.min(100, item[field]) * 0.82}`).join(' ');
   const axisLabels = <div style={{ display: 'grid', gridTemplateColumns: `repeat(${points.length}, minmax(28px, 1fr))`, gap: 2, margin: '5px 4% 0', overflowX: 'auto' }}>
-    {points.map(item => <span key={`${item.workload}-${item.level}`} title={`${item.workload} level ${item.level}`} style={{ color: item.passed ? '#a3a3a3' : '#fca5a5', fontSize: 10, textAlign: 'center', whiteSpace: 'nowrap' }}>{item.shortLabel}</span>)}
+    {points.map(item => <span key={`${item.workload}-${item.level}`} title={`${item.workload} level ${item.level}`} style={{ color: item.passed ? '#a3a3a3' : '#fca5a5', fontSize: 10, textAlign: 'center', whiteSpace: 'nowrap' }}>{t(item.shortLabel)}</span>)}
   </div>;
   return <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 12, marginBottom: 16 }}>
     <div style={{ background: '#101010', border: '1px solid #292929', padding: 12 }}>
-      <div style={{ ...muted, marginBottom: 8 }}>吞吐量與容量關係（jobs/s）</div>
+      <div style={{ ...muted, marginBottom: 8 }}>{t("吞吐量與容量關係（jobs/s）")}</div>
       <svg viewBox="0 0 100 94" preserveAspectRatio="none" style={{ width: '100%', height: 160, display: 'block' }}>
         {[25, 50, 75].map(y => <line key={y} x1="5" x2="96" y1={y} y2={y} stroke="#292929" strokeWidth="0.5" />)}
         {points.map(item => {
@@ -150,19 +151,19 @@ function CapacityCharts({ assessments }: { assessments: any[] }) {
           </g>;
         })}
       </svg>
-      {axisLabels}
-      <div style={muted}>藍色為 PASS，紅色為 FAIL；分／標／混代表分析、標註、混合工作池。</div>
+      {t(axisLabels)}
+      <div style={muted}>{t("藍色為 PASS，紅色為 FAIL；分／標／混代表分析、標註、混合工作池。")}</div>
     </div>
     <div style={{ background: '#101010', border: '1px solid #292929', padding: 12 }}>
-      <div style={{ ...muted, marginBottom: 8 }}>資源峰值與容量關係</div>
+      <div style={{ ...muted, marginBottom: 8 }}>{t("資源峰值與容量關係")}</div>
       <svg viewBox="0 0 100 94" preserveAspectRatio="none" style={{ width: '100%', height: 160, display: 'block' }}>
         {[25, 50, 75].map(y => <line key={y} x1="5" x2="96" y1={92 - y * 0.82} y2={92 - y * 0.82} stroke="#292929" strokeWidth="0.5" />)}
         <line x1="5" x2="96" y1={92 - 85 * 0.82} y2={92 - 85 * 0.82} stroke="#f59e0b" strokeWidth="0.7" strokeDasharray="2 2" />
         <polyline points={line('cpu')} fill="none" stroke="#60a5fa" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
         <polyline points={line('memory')} fill="none" stroke="#34d399" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
       </svg>
-      {axisLabels}
-      <div style={{ ...muted, display: 'flex', gap: 16 }}><span style={{ color: '#60a5fa' }}>CPU</span><span style={{ color: '#34d399' }}>記憶體</span><span style={{ color: '#f59e0b' }}>85% 參考線（CPU 滿載不判失敗）</span></div>
+      {t(axisLabels)}
+      <div style={{ ...muted, display: 'flex', gap: 16 }}><span style={{ color: '#60a5fa' }}>CPU</span><span style={{ color: '#34d399' }}>{t("記憶體")}</span><span style={{ color: '#f59e0b' }}>{t("85% 參考線（CPU 滿載不判失敗）")}</span></div>
     </div>
   </div>;
 }
@@ -470,19 +471,19 @@ export default function AdminStressTestPage() {
     });
   }, [capacityPlanning, recommendation, reportResults]);
 
-  if (checking) return <div style={centerStyle}>正在確認管理員權限…</div>;
+  if (checking) return <div style={centerStyle}>{t("正在確認管理員權限…")}</div>;
   if (!user) return <LoginPage onLogin={setUser} />;
-  if (user.role !== 'ADMIN') return <div style={centerStyle}><div><h2>權限不足</h2><p>此頁面僅供系統管理員使用。</p><a href="/" style={buttonStyle}>返回主系統</a></div></div>;
+  if (user.role !== 'ADMIN') return <div style={centerStyle}><div><h2>{t("權限不足")}</h2><p>{t("此頁面僅供系統管理員使用。")}</p><a href="/" style={buttonStyle}>{t("返回主系統")}</a></div></div>;
 
   return <div style={{ minHeight: '100%', background: '#101010', color: '#e5e5e5' }}>
     <header style={{ height: 58, position: 'sticky', top: 0, zIndex: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 18px', background: '#171717', borderBottom: '1px solid #303030' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <Gauge size={20} color="#60a5fa" />
-        <strong>CAD 容量壓力測試中心</strong>
-        <span style={muted}>管理員專用 · 隔離 Worker · 不寫入案例庫</span>
+        <strong>{t("CAD 容量壓力測試中心")}</strong>
+        <span style={muted}>{t("管理員專用 · 隔離 Worker · 不寫入案例庫")}</span>
       </div>
       <div style={{ display: 'flex', gap: 8 }}>
-        <button onClick={() => load().catch(reason => setError(apiErrorMessage(reason, '重新整理失敗')))} style={{ ...buttonStyle, background: '#262626' }}><RefreshCw size={15} />重新整理</button>
+        <button onClick={() => load().catch(reason => setError(apiErrorMessage(reason, '重新整理失敗')))} style={{ ...buttonStyle, background: '#262626' }}><RefreshCw size={15} />{t("重新整理")}</button>
       </div>
     </header>
 
@@ -492,31 +493,31 @@ export default function AdminStressTestPage() {
         <section style={{ ...panel, borderColor: '#2563eb', background: '#141923' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
             <ShieldCheck size={18} color="#60a5fa" />
-            <h3 style={{ margin: 0, fontSize: 15, color: '#f5f5f5' }}>一鍵自動檢測本機安全上限</h3>
+            <h3 style={{ margin: 0, fontSize: 15, color: '#f5f5f5' }}>{t("一鍵自動檢測本機安全上限")}</h3>
           </div>
           <p style={{ ...muted, margin: '0 0 12px', lineHeight: 1.55, color: '#cbd5e1' }}>
-            自動使用最新 <strong style={{ color: '#93c5fd' }}>V3 AAG 引擎</strong>，從 1 人起逐步升壓探測本台主機的 CPU、記憶體與 API 反應時間，遇到安全紅線即自動煞車，直接告訴您最穩定的同時分析與出圖設定。
+            {t("自動使用最新")} <strong style={{ color: '#93c5fd' }}>{t("V3 AAG 引擎")}</strong>{t("，從 1 人起逐步升壓探測本台主機的 CPU、記憶體與 API 反應時間，遇到安全紅線即自動煞車，直接告訴您最穩定的同時分析與出圖設定。")}
           </p>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 12 }}>
             <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '8px 10px' }}>
-              <div style={{ fontSize: 10, color: '#a3a3a3' }}>本機硬體規格</div>
+              <div style={{ fontSize: 10, color: '#a3a3a3' }}>{t("本機硬體規格")}</div>
               <div style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5', marginTop: 3 }}>
-                {hostProfile ? `${hostProfile.cpu_count} 核心 · ${formatBytes(hostProfile.memory_total_bytes)}` : '讀取中…'}
+                {hostProfile ? t("{0} 核心 · {1}", [hostProfile.cpu_count, formatBytes(hostProfile.memory_total_bytes)]) : t("讀取中…")}
               </div>
             </div>
             <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '8px 10px' }}>
-              <div style={{ fontSize: 10, color: '#a3a3a3' }}>目前正式併發上限</div>
+              <div style={{ fontSize: 10, color: '#a3a3a3' }}>{t("目前正式併發上限")}</div>
               <div style={{ fontSize: 12, fontWeight: 600, color: '#86efac', marginTop: 3 }}>
-                分析 {concurrency.analysis_max_concurrency} 人 · 出圖 {concurrency.annotation_max_concurrency} 人
+                {t("分析")} {concurrency.analysis_max_concurrency} {t("人 · 出圖")} {concurrency.annotation_max_concurrency} {t("人")}
               </div>
             </div>
           </div>
 
           {hostProfile?.default_fixture_name && (
             <div style={{ fontSize: 11, color: '#a3a3a3', marginBottom: 12 }}>
-              自動選用代表模型：<strong style={{ color: '#e5e5e5' }}>{hostProfile.default_fixture_name}</strong>
-              {' · '}探測上限 {hostProfile.recommended_probe_ceiling} 併發
+              {t("自動選用代表模型：")}<strong style={{ color: '#e5e5e5' }}>{hostProfile.default_fixture_name}</strong>
+              {' · '}{t("探測上限")} {hostProfile.recommended_probe_ceiling} {t("併發")}
             </div>
           )}
 
@@ -536,14 +537,14 @@ export default function AdminStressTestPage() {
               }}
             >
               <Zap size={16} />
-              <span>一鍵自動檢測本機安全容量（V3 AAG）</span>
+              <span>{t("一鍵自動檢測本機安全容量（V3 AAG）")}</span>
             </button>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ background: '#171717', border: '1px solid #2563eb', borderRadius: 4, padding: '8px 10px', fontSize: 12, color: '#bfdbfe' }}>
                 <div style={{ fontWeight: 600 }}>{phasePlainText(current?.phase)}</div>
                 <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 3 }}>
-                  目前測試 {current?.level || 0} 併發（第 {current?.round || 0} 輪）· Active Worker {current?.active_workers || 0}
+                  {t("目前測試")} {current?.level || 0} {t("併發（第")} {current?.round || 0} {t("輪）· Active Worker")} {current?.active_workers || 0}
                 </div>
               </div>
               <button
@@ -551,7 +552,7 @@ export default function AdminStressTestPage() {
                 style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#7f1d1d', borderColor: '#991b1b' }}
               >
                 <Square size={15} />
-                <span>安全停止後續測試</span>
+                <span>{t("安全停止後續測試")}</span>
               </button>
             </div>
           )}
@@ -578,54 +579,54 @@ export default function AdminStressTestPage() {
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <Sliders size={15} color="#a3a3a3" />
-              <span>進階手動測試設定</span>
+              <span>{t("進階手動測試設定")}</span>
             </span>
             {showAdvanced ? <ChevronDown size={16} color="#a3a3a3" /> : <ChevronRight size={16} color="#a3a3a3" />}
           </button>
 
           {showAdvanced && (
             <div style={{ marginTop: 14 }}>
-              <label style={labelStyle}>STEP 測試模型
+              <label style={labelStyle}>{t("STEP 測試模型")}
                 <select value={fixtureId} onChange={event => setFixtureId(event.target.value)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-                  {!fixtures.length && <option value="">找不到可用的 STEP 模型</option>}
-                  {fixtures.map(fixture => <option key={fixture.id} value={fixture.id}>{fixture.name} · {fixture.source === 'system_model' ? '系統原始模型' : fixture.source === 'uploaded' ? '使用者上傳' : '拆件模型'} · {formatBytes(fixture.bytes)} · {fixture.size_class}</option>)}
+                  {!fixtures.length && <option value="">{t("找不到可用的 STEP 模型")}</option>}
+                  {fixtures.map(fixture => <option key={fixture.id} value={fixture.id}>{fixture.name} · {fixture.source === 'system_model' ? t("系統原始模型") : fixture.source === 'uploaded' ? t("使用者上傳") : t("拆件模型")} · {formatBytes(fixture.bytes)} · {fixture.size_class}</option>)}
                 </select>
               </label>
-              {!fixtures.length && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: -4, marginBottom: 12 }}>模型目錄目前沒有可供壓測的 .stp／.step 檔案，請先上傳模型或重新整理。</div>}
+              {!fixtures.length && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: -4, marginBottom: 12 }}>{t("模型目錄目前沒有可供壓測的 .stp／.step 檔案，請先上傳模型或重新整理。")}</div>}
               {selectedFixture && <div style={{ ...muted, marginTop: -4, marginBottom: 12, wordBreak: 'break-all' }}>{selectedFixture.relative_path}</div>}
-              <label style={labelStyle}>繪圖引擎
+              <label style={labelStyle}>{t("繪圖引擎")}
                 <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-                  <option value="v3_aag">V3 AAG 引擎（最新版 · 建議）</option>
-                  <option value="experimental_v026">V2 實驗繪圖引擎 [Archive]</option>
-                  <option value="legacy_smart">V1 舊版繪圖引擎 [Archive]</option>
+                  <option value="v3_aag">{t("V3 AAG 引擎（最新版 · 建議）")}</option>
+                  <option value="experimental_v026">{t("V2 實驗繪圖引擎 [Archive]")}</option>
+                  <option value="legacy_smart">{t("V1 舊版繪圖引擎 [Archive]")}</option>
                 </select>
               </label>
-              <label style={labelStyle}>測試模式
+              <label style={labelStyle}>{t("測試模式")}
                 <select value={testMode} onChange={event => setTestMode(event.target.value as typeof testMode)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-                  <option value="auto_dual_capacity">自動決定分析 / 出圖容量（含混合驗證）</option>
-                  <option value="annotation_capacity">只測出圖繪製容量</option>
+                  <option value="auto_dual_capacity">{t("自動決定分析 / 出圖容量（含混合驗證）")}</option>
+                  <option value="annotation_capacity">{t("只測出圖繪製容量")}</option>
                 </select>
               </label>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <label style={labelStyle}>{testMode === 'auto_dual_capacity' ? '每池探測上限' : '最高同時人數'}
+                <label style={labelStyle}>{testMode === 'auto_dual_capacity' ? t("每池探測上限") : t("最高同時人數")}
                   <input type="number" min={1} max={probeMaxConcurrency} value={maxConcurrency} onChange={event => setMaxConcurrency(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
                 </label>
-                <label style={labelStyle}>每階層輪數
+                <label style={labelStyle}>{t("每階層輪數")}
                   <input type="number" min={1} max={5} value={rounds} onChange={event => setRounds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
                 </label>
               </div>
-              <div style={{ ...muted, marginTop: -3, marginBottom: 10 }}>探測上限 {probeMaxConcurrency}；正式服務硬上限 {concurrency.hard_limit} 與探測範圍分開。</div>
-              <label style={labelStyle}>單輪逾時秒數
+              <div style={{ ...muted, marginTop: -3, marginBottom: 10 }}>{t("探測上限")} {probeMaxConcurrency}{t("；正式服務硬上限")} {concurrency.hard_limit} {t("與探測範圍分開。")}</div>
+              <label style={labelStyle}>{t("單輪逾時秒數")}
                 <input type="number" min={30} max={3600} value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
               </label>
               <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', color: '#d4d4d4', fontSize: 12, margin: '12px 0' }}>
                 <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} disabled={running} />
-                <span>獨占重型工作模式<br /><span style={muted}>暫停其他人新增分析與標註，登入與查看結果不受影響。</span></span>
+                <span>{t("獨占重型工作模式")}<br /><span style={muted}>{t("暫停其他人新增分析與標註，登入與查看結果不受影響。")}</span></span>
               </label>
               {!running && (
                 <button onClick={start} disabled={busy || !fixtureId} style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#262626', borderColor: '#404040' }}>
                   <Play size={15} />
-                  <span>以自訂參數執行壓測</span>
+                  <span>{t("以自訂參數執行壓測")}</span>
                 </button>
               )}
             </div>
@@ -633,7 +634,7 @@ export default function AdminStressTestPage() {
         </section>
 
         <section style={panel}>
-          <h3 style={{ margin: '0 0 12px', fontSize: 15, display: 'flex', gap: 7, alignItems: 'center' }}><History size={16} />歷史報告</h3>
+          <h3 style={{ margin: '0 0 12px', fontSize: 15, display: 'flex', gap: 7, alignItems: 'center' }}><History size={16} />{t("歷史報告")}</h3>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 310, overflowY: 'auto' }}>
             {history.map(run => <div key={run.run_id} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 34px', border: `1px solid ${current?.run_id === run.run_id ? '#2563eb' : '#333'}`, background: '#202020', borderRadius: 4 }}>
               <button onClick={() => openHistory(run.run_id)} style={{ minWidth: 0, textAlign: 'left', border: 0, background: 'transparent', color: '#ddd', padding: 9, cursor: 'pointer' }}>
@@ -641,36 +642,36 @@ export default function AdminStressTestPage() {
                 <div style={{ ...muted, marginTop: 4 }}>{run.status} · {engineDisplayName(run.engine)} · {run.fixture_name}</div>
                 <div style={{ color: '#737373', fontSize: 10, marginTop: 3 }}>{run.run_id}</div>
               </button>
-              <button onClick={() => deleteHistory(run)} disabled={busy || ['starting', 'running', 'stopping'].includes(run.status)} title="刪除這筆報告" aria-label={`刪除 ${run.run_id}`} style={{ border: 0, borderLeft: '1px solid #333', background: 'transparent', color: '#a3a3a3', cursor: 'pointer', display: 'grid', placeItems: 'center' }}><Trash2 size={15} /></button>
+              <button onClick={() => deleteHistory(run)} disabled={busy || ['starting', 'running', 'stopping'].includes(run.status)} title={t("刪除這筆報告")} aria-label={t("刪除 {0}", [run.run_id])} style={{ border: 0, borderLeft: '1px solid #333', background: 'transparent', color: '#a3a3a3', cursor: 'pointer', display: 'grid', placeItems: 'center' }}><Trash2 size={15} /></button>
             </div>)}
-            {!history.length && <div style={muted}>尚無壓力測試紀錄。</div>}
+            {!history.length && <div style={muted}>{t("尚無壓力測試紀錄。")}</div>}
           </div>
         </section>
       </aside>
 
       <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {error && <div style={{ ...panel, borderColor: '#7f1d1d', color: '#fecaca', display: 'flex', gap: 8 }}><AlertTriangle size={17} />{error}</div>}
-        {current?.error && <div style={{ ...panel, borderColor: '#7f1d1d', color: '#fecaca', display: 'flex', gap: 8 }}><AlertTriangle size={17} />{current.error}</div>}
+        {error && <div style={{ ...panel, borderColor: '#7f1d1d', color: '#fecaca', display: 'flex', gap: 8 }}><AlertTriangle size={17} />{t(error)}</div>}
+        {current?.error && <div style={{ ...panel, borderColor: '#7f1d1d', color: '#fecaca', display: 'flex', gap: 8 }}><AlertTriangle size={17} />{t(current.error)}</div>}
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <MetricCard icon={<Users size={15} />} label="目前測試階層" value={current ? `${current.level || 0} / ${current.max_concurrency || 0}` : '—'} detail={`Active workers ${current?.active_workers || 0}`} />
+          <MetricCard icon={<Users size={15} />} label={t("目前測試階層")} value={current ? `${current.level || 0} / ${current.max_concurrency || 0}` : '—'} detail={`Active workers ${current?.active_workers || 0}`} />
           <MetricCard icon={<Cpu size={15} />} label="CPU" value={current?.latest_resources ? `${liveCpu.toFixed(1)}%` : '—'} detail="系統整體使用率" />
-          <MetricCard icon={<MemoryStick size={15} />} label="記憶體" value={current?.latest_resources ? `${liveMemory.toFixed(1)}%` : '—'} detail={current?.latest_resources ? `可用 ${formatBytes(current.latest_resources.memory_available_bytes)}` : undefined} />
+          <MetricCard icon={<MemoryStick size={15} />} label={t("記憶體")} value={current?.latest_resources ? `${liveMemory.toFixed(1)}%` : '—'} detail={current?.latest_resources ? `可用 ${formatBytes(current.latest_resources.memory_available_bytes)}` : undefined} />
           <MetricCard icon={<Activity size={15} />} label="API Health" value={current?.latest_health ? (current.latest_health.ok ? '正常' : '失敗') : '—'} detail={current?.latest_health ? `${Number(current.latest_health.latency_seconds || 0).toFixed(3)} 秒` : undefined} />
-          <MetricCard icon={<Database size={15} />} label="目前容量設定" value={`${concurrency.analysis_max_concurrency} / ${concurrency.annotation_max_concurrency}`} detail={`分析 / 標註，硬上限 ${concurrency.hard_limit}`} />
+          <MetricCard icon={<Database size={15} />} label={t("目前容量設定")} value={`${concurrency.analysis_max_concurrency} / ${concurrency.annotation_max_concurrency}`} detail={`分析 / 標註，硬上限 ${concurrency.hard_limit}`} />
         </div>
 
         <section style={{ ...panel, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
-          <div><div style={{ ...muted, marginBottom: 7 }}>CPU 時序</div><Sparkline samples={samples} field="cpu_percent" color="#60a5fa" /></div>
-          <div><div style={{ ...muted, marginBottom: 7 }}>記憶體時序</div><Sparkline samples={samples} field="memory_percent" color="#34d399" /></div>
+          <div><div style={{ ...muted, marginBottom: 7 }}>{t("CPU 時序")}</div><Sparkline samples={samples} field="cpu_percent" color="#60a5fa" /></div>
+          <div><div style={{ ...muted, marginBottom: 7 }}>{t("記憶體時序")}</div><Sparkline samples={samples} field="memory_percent" color="#34d399" /></div>
         </section>
 
         <section style={panel}>
-          <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>即時執行紀錄</h3>
+          <h3 style={{ margin: '0 0 10px', fontSize: 15 }}>{t("即時執行紀錄")}</h3>
           <div style={{ maxHeight: 210, overflowY: 'auto', background: '#101010', border: '1px solid #292929', borderRadius: 4, padding: 10, fontFamily: 'Consolas, monospace', fontSize: 11, lineHeight: 1.65 }}>
             {(current?.events || []).map((event, index) => <div key={`${event.at}-${index}`} style={{ color: event.event.includes('FAIL') || event.event.includes('ABORT') || event.event.includes('EXIT') ? '#fca5a5' : '#d4d4d4' }}>
-              <span style={{ color: '#737373' }}>{new Date(event.at).toLocaleTimeString('zh-TW', { timeZone: TAIPEI_TIME_ZONE, hour12: false })}</span>{' '}<span style={{ color: '#60a5fa' }}>[{event.event}]</span>{' '}{event.message}
+              <span style={{ color: '#737373' }}>{new Date(event.at).toLocaleTimeString('zh-TW', { timeZone: TAIPEI_TIME_ZONE, hour12: false })}</span>{' '}<span style={{ color: '#60a5fa' }}>[{event.event}]</span>{' '}{t(event.message)}
             </div>)}
-            {!current?.events?.length && <div style={muted}>{current?.message || '尚無執行紀錄。'}</div>}
+            {!current?.events?.length && <div style={muted}>{t(current?.message) || t("尚無執行紀錄。")}</div>}
           </div>
         </section>
 
@@ -679,46 +680,46 @@ export default function AdminStressTestPage() {
             <div style={{ flex: '1 1 360px' }}>
               <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8, fontSize: 16, color: '#f5f5f5' }}>
                 <CheckCircle2 size={18} color="#34d399" />
-                <span>本機安全設定建議（{engineDisplayName(report?.engine || current?.engine)}）</span>
+                <span>{t("本機安全設定建議（")}{engineDisplayName(report?.engine || current?.engine)}）</span>
               </h3>
               <p style={{ color: '#cbd5e1', fontSize: 12, marginTop: 8, lineHeight: 1.6 }}>
-                這台電腦最安全的正式排隊設定如下：超過以下上限的工程師請求會自動進入排隊佇列依序執行，確保系統不當機、記憶體不爆掉。
+                {t("這台電腦最安全的正式排隊設定如下：超過以下上限的工程師請求會自動進入排隊佇列依序執行，確保系統不當機、記憶體不爆掉。")}
               </p>
               <div style={{ marginTop: 12, display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
                 {recommendation.recommended_analysis_concurrency !== undefined ? (
                   <>
                     <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
-                      <div style={muted}>建議同時分析上限</div>
-                      <strong style={{ fontSize: 26, color: '#60a5fa' }}>{recommendation.recommended_analysis_concurrency} 人</strong>
+                      <div style={muted}>{t("建議同時分析上限")}</div>
+                      <strong style={{ fontSize: 26, color: '#60a5fa' }}>{recommendation.recommended_analysis_concurrency} {t("人")}</strong>
                     </div>
                     <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
-                      <div style={muted}>建議同時出圖上限</div>
-                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_annotation_concurrency} 人</strong>
+                      <div style={muted}>{t("建議同時出圖上限")}</div>
+                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_annotation_concurrency} {t("人")}</strong>
                     </div>
                     <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
-                      <div style={muted}>雙池混合負載驗證</div>
+                      <div style={muted}>{t("雙池混合負載驗證")}</div>
                       <strong style={{ fontSize: 20, color: recommendation.mixed_verified ? '#34d399' : '#fbbf24' }}>
-                        {recommendation.mixed_verified ? 'PASS 通過' : '未通過'}
+                        {recommendation.mixed_verified ? t("PASS 通過") : t("未通過")}
                       </strong>
                     </div>
                   </>
                 ) : (
                   <>
                     <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
-                      <div style={muted}>已驗證最高併發</div>
-                      <strong style={{ fontSize: 26, color: '#e5e5e5' }}>{recommendation.verified_active_heavy_user_ceiling} 人</strong>
+                      <div style={muted}>{t("已驗證最高併發")}</div>
+                      <strong style={{ fontSize: 26, color: '#e5e5e5' }}>{recommendation.verified_active_heavy_user_ceiling} {t("人")}</strong>
                     </div>
                     <div style={{ background: '#171717', border: '1px solid #262626', borderRadius: 4, padding: '10px 12px' }}>
-                      <div style={muted}>建議同時出圖上限</div>
-                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_active_heavy_users} 人</strong>
+                      <div style={muted}>{t("建議同時出圖上限")}</div>
+                      <strong style={{ fontSize: 26, color: '#34d399' }}>{recommendation.recommended_active_heavy_users} {t("人")}</strong>
                     </div>
                   </>
                 )}
               </div>
               <div style={{ color: recommendation.capacity_boundary_found ? '#86efac' : '#fbbf24', fontSize: 12, marginTop: 10 }}>
                 {recommendation.capacity_boundary_found
-                  ? '已精準測得本機資源邊界，建議直接點擊右側按鈕套用安全設定。'
-                  : `本次探測範圍內皆順利通過，已確認至少可穩定承載 ${recommendation.verified_active_heavy_user_ceiling} 個同時重型作業。`}
+                  ? t("已精準測得本機資源邊界，建議直接點擊右側按鈕套用安全設定。")
+                  : t("本次探測範圍內皆順利通過，已確認至少可穩定承載 {0} 個同時重型作業。", [recommendation.verified_active_heavy_user_ceiling])}
               </div>
               <p style={{ ...muted, maxWidth: 700, marginTop: 6 }}>{recommendation.note}</p>
             </div>
@@ -726,85 +727,85 @@ export default function AdminStressTestPage() {
               <button
                 onClick={() => applyRecommendation('recommendation')}
                 disabled={busy || current?.status !== 'completed' || !application?.recommendation?.available}
-                title={application?.recommendation?.reason}
+                title={t(application?.recommendation?.reason)}
                 style={{ ...buttonStyle, justifyContent: 'center', padding: '10px 14px', fontSize: 13, fontWeight: 700, background: '#166534', borderColor: '#15803d' }}
               >
                 <Gauge size={16} />
-                <span>一鍵套用安全建議設定</span>
+                <span>{t("一鍵套用安全建議設定")}</span>
               </button>
               <button
                 onClick={() => applyRecommendation('verified_peak')}
                 disabled={busy || current?.status !== 'completed' || !application?.verified_peak?.available}
-                title={application?.verified_peak?.reason}
+                title={t(application?.verified_peak?.reason)}
                 style={{ ...buttonStyle, justifyContent: 'center', background: '#2563eb', borderColor: '#2563eb' }}
               >
                 <Gauge size={15} />
-                <span>改套用已驗證最高上限</span>
+                <span>{t("改套用已驗證最高上限")}</span>
               </button>
               <div style={{ display: 'flex', gap: 6 }}>
                 <button onClick={restoreSettings} disabled={busy} style={{ ...buttonStyle, flex: 1, justifyContent: 'center', background: '#262626' }}>
                   <RotateCcw size={14} />
-                  <span>還原設定</span>
+                  <span>{t("還原設定")}</span>
                 </button>
                 {current?.report_json_url && <a href={current.report_json_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={14} />JSON</a>}
                 {current?.report_markdown_url && <a href={current.report_markdown_url} target="_blank" rel="noreferrer" style={{ ...buttonStyle, textDecoration: 'none', background: '#262626' }}><Download size={14} />MD</a>}
               </div>
               <div style={{ color: '#fbbf24', fontSize: 11, lineHeight: 1.5 }}>
                 {application?.verified_peak?.available
-                  ? `最高已驗證組合：${application.verified_peak.analysis_max_concurrency == null ? '' : `分析 ${application.verified_peak.analysis_max_concurrency}、`}出圖 ${application.verified_peak.annotation_max_concurrency}（套用後立即生效，免重啟）。`
-                  : application?.verified_peak?.reason || '正在檢查報告是否具備完整資源採樣與通過紀錄。'}
+                  ? t("最高已驗證組合：{0}出圖 {1}（套用後立即生效，免重啟）。", [application.verified_peak.analysis_max_concurrency == null ? '' : `分析 ${application.verified_peak.analysis_max_concurrency}、`, application.verified_peak.annotation_max_concurrency])
+                  : t(application?.verified_peak?.reason) || t("正在檢查報告是否具備完整資源採樣與通過紀錄。")}
               </div>
             </div>
           </div>
         </section>}
 
         {report && <section style={panel}>
-          <h3 style={{ margin: '0 0 14px', fontSize: 16 }}>格式化壓力測試報告</h3>
+          <h3 style={{ margin: '0 0 14px', fontSize: 16 }}>{t("格式化壓力測試報告")}</h3>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 16 }}>
-            <ReportField label="報告編號" value={String(report.run_id || current?.run_id || '—')} />
-            <ReportField label="測試狀態" value={String(report.status || current?.status || '—').toUpperCase()} />
-            <ReportField label="測試模式" value={report.test_mode === 'auto_dual_capacity' ? '分析／標註自動校準' : '標註容量階梯'} />
-            <ReportField label="模型" value={String(report.fixture?.name || current?.fixture_name || '—')} />
-            <ReportField label="繪圖引擎" value={engineDisplayName(String(report.engine || current?.engine || ''))} />
-            <ReportField label="候選特徵" value={`${Number(report.candidate_rule_count || 0)} 項`} />
-            <ReportField label="產生時間（台北）" value={report.generated_at ? localDateTime(report.generated_at) : '—'} />
-            <ReportField label="測試輪次" value={`${reportResults.length} 輪`} />
+            <ReportField label={t("報告編號")} value={String(report.run_id || current?.run_id || '—')} />
+            <ReportField label={t("測試狀態")} value={String(report.status || current?.status || '—').toUpperCase()} />
+            <ReportField label={t("測試模式")} value={report.test_mode === 'auto_dual_capacity' ? '分析／標註自動校準' : '標註容量階梯'} />
+            <ReportField label={t("模型")} value={String(report.fixture?.name || current?.fixture_name || '—')} />
+            <ReportField label={t("繪圖引擎")} value={engineDisplayName(String(report.engine || current?.engine || ''))} />
+            <ReportField label={t("候選特徵")} value={`${Number(report.candidate_rule_count || 0)} 項`} />
+            <ReportField label={t("產生時間（台北）")} value={report.generated_at ? localDateTime(report.generated_at) : '—'} />
+            <ReportField label={t("測試輪次")} value={`${reportResults.length} 輪`} />
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 16 }}>
-            <ReportField label="CPU 最高峰值" value={`${reportCpuPeak.toFixed(1)}%`} warn={reportCpuPeak >= 85} />
-            <ReportField label="記憶體最高峰值" value={`${reportMemoryPeak.toFixed(1)}%`} warn={reportMemoryPeak >= 90} />
-            <ReportField label="最低 API 可用率" value={`${reportMinAvailability.toFixed(1)}%`} warn={reportMinAvailability < 99.5} />
-            <ReportField label="Worker 失敗" value={`${reportFailures.length} 個`} warn={reportFailures.length > 0} />
+            <ReportField label={t("CPU 最高峰值")} value={`${reportCpuPeak.toFixed(1)}%`} warn={reportCpuPeak >= 85} />
+            <ReportField label={t("記憶體最高峰值")} value={`${reportMemoryPeak.toFixed(1)}%`} warn={reportMemoryPeak >= 90} />
+            <ReportField label={t("最低 API 可用率")} value={`${reportMinAvailability.toFixed(1)}%`} warn={reportMinAvailability < 99.5} />
+            <ReportField label={t("Worker 失敗")} value={`${reportFailures.length} 個`} warn={reportFailures.length > 0} />
           </div>
           <div style={{ border: '1px solid #1e3a5f', background: '#101923', padding: 13, marginBottom: 16 }}>
-            <strong style={{ color: '#bfdbfe', fontSize: 13 }}>容量數字的正確解讀</strong>
+            <strong style={{ color: '#bfdbfe', fontSize: 13 }}>{t("容量數字的正確解讀")}</strong>
             <p style={{ ...muted, margin: '8px 0 10px', lineHeight: 1.6 }}>
-              這份報告測量的是「這台主機、這個 STEP 模型、這個引擎」可同時執行的真實 CAD Worker，不是登入網站的總人數。瀏覽、查詢結果與閒置使用者不會占用這個容量；提交模型分析或標註時才會進入對應工作池。
+              {t("這份報告測量的是「這台主機、這個 STEP 模型、這個引擎」可同時執行的真實 CAD Worker，不是登入網站的總人數。瀏覽、查詢結果與閒置使用者不會占用這個容量；提交模型分析或標註時才會進入對應工作池。")}
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-              <ReportField label="本機建議同時重型 CAD 使用者" value={`${Number(capacityPlanning?.recommended_simultaneous_heavy_users || capacityRows.reduce((sum: number, row: any) => sum + row.slots, 0))} 人`} />
-              <ReportField label="個別工作池已驗證上限合計" value={`${Number(capacityPlanning?.verified_individual_pool_ceiling_total || recommendation?.verified_active_heavy_user_ceiling || 0)} 人`} warn />
+              <ReportField label={t("本機建議同時重型 CAD 使用者")} value={`${Number(capacityPlanning?.recommended_simultaneous_heavy_users || capacityRows.reduce((sum: number, row: any) => sum + row.slots, 0))} 人`} />
+              <ReportField label={t("個別工作池已驗證上限合計")} value={`${Number(capacityPlanning?.verified_individual_pool_ceiling_total || recommendation?.verified_active_heavy_user_ceiling || 0)} 人`} warn />
             </div>
             {capacityRows.map((row: any) => <div key={row.workload} style={{ marginTop: 10 }}>
-              <div style={{ color: '#e5e5e5', fontSize: 12, marginBottom: 6 }}><strong>{row.label}</strong>：建議同時 {row.slots} 個重型作業{row.verifiedCeiling ? `，個別驗證上限 ${row.verifiedCeiling}` : ''}，實測單件平均 {row.averageSeconds ? formatDuration(row.averageSeconds) : '無法估計'}。</div>
+              <div style={{ color: '#e5e5e5', fontSize: 12, marginBottom: 6 }}><strong>{t(row.label)}</strong>{t("：建議同時")} {row.slots} {t("個重型作業")}{row.verifiedCeiling ? t("，個別驗證上限 {0}", [row.verifiedCeiling]) : ''}{t("，實測單件平均")} {row.averageSeconds ? formatDuration(row.averageSeconds) : t("無法估計")}。</div>
               <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-                <thead><tr>{['同時送件', '立即執行', '初始排隊', '平均等待', 'P95 等待', '最後一人開始', '整批清空'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
+                <thead><tr>{['同時送件', '立即執行', '初始排隊', '平均等待', 'P95 等待', '最後一人開始', '整批清空'].map(label => <th key={label} style={thStyle}>{t(label)}</th>)}</tr></thead>
                 <tbody>{row.scenarios.map((scenario: any) => <tr key={scenario.submitted_users}>
-                  <td style={tdStyle}>{scenario.submitted_users} 人</td><td style={tdStyle}>{scenario.active_immediately}</td><td style={tdStyle}>{scenario.queued_initially}</td>
+                  <td style={tdStyle}>{scenario.submitted_users} {t("人")}</td><td style={tdStyle}>{scenario.active_immediately}</td><td style={tdStyle}>{scenario.queued_initially}</td>
                   <td style={tdStyle}>{formatDuration(scenario.average_wait_seconds)}</td><td style={tdStyle}>{formatDuration(scenario.p95_wait_seconds)}</td>
                   <td style={tdStyle}>{formatDuration(scenario.last_user_starts_after_seconds)}</td><td style={tdStyle}>{formatDuration(scenario.estimated_queue_drain_seconds)}</td>
                 </tr>)}</tbody>
               </table></div>
             </div>)}
-            <div style={{ ...muted, marginTop: 10 }}>排隊時間是以本次同模型輪次耗時估算；不同模型複雜度、網路與其他主機負載會改變實際等待時間。</div>
+            <div style={{ ...muted, marginTop: 10 }}>{t("排隊時間是以本次同模型輪次耗時估算；不同模型複雜度、網路與其他主機負載會改變實際等待時間。")}</div>
           </div>
           <CapacityCharts assessments={assessments} />
           {reportResults.length > 0 && <div style={{ overflowX: 'auto' }}>
-            <h4 style={{ margin: '0 0 9px', fontSize: 13 }}>每輪執行明細</h4>
+            <h4 style={{ margin: '0 0 9px', fontSize: 13 }}>{t("每輪執行明細")}</h4>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead><tr>{['工作池', '階層', '輪次', '分析 / 標註', '成功 / 失敗', '耗時', '吞吐量', 'CPU', '記憶體', 'API'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
+              <thead><tr>{['工作池', '階層', '輪次', '分析 / 標註', '成功 / 失敗', '耗時', '吞吐量', 'CPU', '記憶體', 'API'].map(label => <th key={label} style={thStyle}>{t(label)}</th>)}</tr></thead>
               <tbody>{reportResults.map((item, index) => <tr key={`${item.workload}-${item.level}-${item.round}-${index}`}>
-                <td style={tdStyle}>{item.workload === 'analysis' ? '分析' : item.workload === 'mixed' ? '混合' : '標註'}</td>
+                <td style={tdStyle}>{item.workload === 'analysis' ? t("分析") : item.workload === 'mixed' ? t("混合") : t("標註")}</td>
                 <td style={tdStyle}>{item.level}</td><td style={tdStyle}>{item.round}</td>
                 <td style={tdStyle}>{item.analysis_workers || 0} / {item.annotation_workers || 0}</td>
                 <td style={{ ...tdStyle, color: item.failures ? '#f87171' : '#34d399' }}>{item.successes} / {item.failures}</td>
@@ -817,17 +818,17 @@ export default function AdminStressTestPage() {
             </table>
           </div>}
           {reportFailures.length > 0 && <div style={{ marginTop: 14, border: '1px solid #7f1d1d', background: '#211313', padding: 12 }}>
-            <strong style={{ color: '#fca5a5' }}>Worker 失敗明細</strong>
-            {reportFailures.map((worker: any, index: number) => <div key={index} style={{ color: '#fecaca', fontSize: 12, marginTop: 7 }}>{worker.workload} Worker {worker.worker}: {worker.error_type || worker.status} — {worker.error || '沒有錯誤內容'}</div>)}
+            <strong style={{ color: '#fca5a5' }}>{t("Worker 失敗明細")}</strong>
+            {reportFailures.map((worker: any, index: number) => <div key={index} style={{ color: '#fecaca', fontSize: 12, marginTop: 7 }}>{worker.workload} Worker {worker.worker}: {t(worker.error_type) || worker.status} — {t(worker.error) || t("沒有錯誤內容")}</div>)}
           </div>}
         </section>}
 
         <section style={{ ...panel, overflowX: 'auto' }}>
-          <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>容量階梯結果</h3>
+          <h3 style={{ margin: '0 0 12px', fontSize: 15 }}>{t("容量階梯結果")}</h3>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-            <thead><tr>{['工作池', '人數', '結果', '吞吐量', 'CPU 峰值', '記憶體峰值', 'API 可用率', 'Health p95', '原因'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
+            <thead><tr>{['工作池', '人數', '結果', '吞吐量', 'CPU 峰值', '記憶體峰值', 'API 可用率', 'Health p95', '原因'].map(label => <th key={label} style={thStyle}>{t(label)}</th>)}</tr></thead>
             <tbody>{assessments.map(item => <tr key={`${item.workload || 'annotation'}-${item.level}`}>
-              <td style={tdStyle}>{item.workload === 'analysis' ? '分析' : item.workload === 'mixed' ? '混合' : '標註'}</td>
+              <td style={tdStyle}>{item.workload === 'analysis' ? t("分析") : item.workload === 'mixed' ? t("混合") : t("標註")}</td>
               <td style={tdStyle}>{item.level}</td>
               <td style={{ ...tdStyle, color: item.passed ? '#34d399' : '#f87171', fontWeight: 700 }}>{item.passed ? 'PASS' : 'FAIL'}</td>
               <td style={tdStyle}>{Number(item.average_throughput_jobs_per_second || 0).toFixed(3)} jobs/s</td>
@@ -838,7 +839,7 @@ export default function AdminStressTestPage() {
               <td style={tdStyle}>{(item.reasons || []).join(', ') || '—'}</td>
             </tr>)}</tbody>
           </table>
-          {!assessments.length && <div style={{ ...muted, padding: '18px 0' }}>{running ? `正在執行第 ${current?.level || 0} 階層，第 ${current?.round || 0} 輪…` : '選擇測試紀錄或開始新的容量測試。'}</div>}
+          {!assessments.length && <div style={{ ...muted, padding: '18px 0' }}>{running ? t("正在執行第 {0} 階層，第 {1} 輪…", [current?.level || 0, current?.round || 0]) : t("選擇測試紀錄或開始新的容量測試。")}</div>}
         </section>
       </div>
     </main>

@@ -2289,7 +2289,7 @@
       "raw_url": "${API_BASE}/api/auth/config",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 55,
+        "line": 59,
         "symbol": "LoginPage"
       }
     },
@@ -2300,7 +2300,7 @@
       "raw_url": "${API_BASE}/api/auth/login",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 68,
+        "line": 72,
         "symbol": "submit"
       }
     },
@@ -2311,7 +2311,7 @@
       "raw_url": "${API_BASE}/api/engineer/preferences",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 129,
+        "line": 137,
         "symbol": "load"
       }
     },
@@ -2322,7 +2322,7 @@
       "raw_url": "${API_BASE}/api/engineer/artifacts",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 130,
+        "line": 138,
         "symbol": "load"
       }
     },
@@ -2333,7 +2333,7 @@
       "raw_url": "${API_BASE}/api/engineer/tolerance-cases",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 131,
+        "line": 139,
         "symbol": "load"
       }
     },
@@ -2344,7 +2344,7 @@
       "raw_url": "${API_BASE}/api/engineer/trash",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 132,
+        "line": 140,
         "symbol": "load"
       }
     },
@@ -2355,7 +2355,7 @@
       "raw_url": "${API_BASE}/api/engineer/preferences",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 147,
+        "line": 155,
         "symbol": "savePreferences"
       }
     },
@@ -2366,7 +2366,7 @@
       "raw_url": "${API_BASE}/api/engineer/preferences",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 153,
+        "line": 161,
         "symbol": "resetPreferences"
       }
     },
@@ -2377,7 +2377,7 @@
       "raw_url": "${API_BASE}/api/engineer/tolerance-cases/${id}",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 159,
+        "line": 167,
         "symbol": "deleteCase"
       }
     },
@@ -2388,7 +2388,7 @@
       "raw_url": "${API_BASE}/api/engineer/artifacts/${id}",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 163,
+        "line": 171,
         "symbol": "deleteArtifact"
       }
     },
@@ -2399,7 +2399,7 @@
       "raw_url": "${API_BASE}/api/engineer/trash/${id}/restore",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 166,
+        "line": 174,
         "symbol": "restore"
       }
     },
@@ -2410,7 +2410,7 @@
       "raw_url": "${API_BASE}/api/auth/password",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 175,
+        "line": 183,
         "symbol": "changePassword"
       }
     },
@@ -2421,7 +2421,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 45,
+        "line": 46,
         "symbol": "load"
       }
     },
@@ -2432,7 +2432,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 46,
+        "line": 47,
         "symbol": "load"
       }
     },
@@ -2443,7 +2443,7 @@
       "raw_url": "${API_BASE}/api/admin/trash",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 47,
+        "line": 48,
         "symbol": "load"
       }
     },
@@ -2454,7 +2454,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 48,
+        "line": 49,
         "symbol": "load"
       }
     },
@@ -2465,7 +2465,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 49,
+        "line": 50,
         "symbol": "load"
       }
     },
@@ -2476,7 +2476,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 50,
+        "line": 51,
         "symbol": "load"
       }
     },
@@ -2487,7 +2487,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 69,
+        "line": 70,
         "symbol": "load"
       }
     },
@@ -2498,7 +2498,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 79,
+        "line": 80,
         "symbol": "loadLogs"
       }
     },
@@ -2509,7 +2509,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 80,
+        "line": 81,
         "symbol": "loadLogs"
       }
     },
@@ -2520,7 +2520,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs/${operationId}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 132,
+        "line": 133,
         "symbol": "openOperationLog"
       }
     },
@@ -2531,7 +2531,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 141,
+        "line": 142,
         "symbol": "createAccount"
       }
     },
@@ -2542,7 +2542,7 @@
       "raw_url": "${API_BASE}/api/admin/users/import",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 154,
+        "line": 155,
         "symbol": "importAccounts"
       }
     },
@@ -2553,7 +2553,7 @@
       "raw_url": "${API_BASE}/api/admin/users/import/resolve-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 176,
+        "line": 177,
         "symbol": "resolveImportDomains"
       }
     },
@@ -2564,7 +2564,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}/reset-password",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 197,
+        "line": 198,
         "symbol": "resetPassword"
       }
     },
@@ -2575,7 +2575,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 208,
+        "line": 209,
         "symbol": "toggleUser"
       }
     },
@@ -2586,7 +2586,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 217,
+        "line": 218,
         "symbol": "deleteUser"
       }
     },
@@ -2597,7 +2597,7 @@
       "raw_url": "${API_BASE}/api/admin/users/bulk-delete",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 236,
+        "line": 237,
         "symbol": "deleteSelectedUsers"
       }
     },
@@ -2608,7 +2608,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 246,
+        "line": 247,
         "symbol": "createTag"
       }
     },
@@ -2619,7 +2619,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags/${tag.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 257,
+        "line": 258,
         "symbol": "toggleTag"
       }
     },
@@ -2630,7 +2630,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}/restore",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 265,
+        "line": 266,
         "symbol": "restoreTrash"
       }
     },
@@ -2641,7 +2641,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 270,
+        "line": 271,
         "symbol": "purgeTrash"
       }
     },
@@ -2652,7 +2652,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 275,
+        "line": 276,
         "symbol": "saveRetention"
       }
     },
@@ -2663,7 +2663,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 287,
+        "line": 288,
         "symbol": "saveCadConcurrency"
       }
     },
@@ -2674,7 +2674,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 299,
+        "line": 300,
         "symbol": "addDomain"
       }
     },
@@ -2685,7 +2685,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 306,
+        "line": 307,
         "symbol": "saveDomain"
       }
     },
@@ -2696,7 +2696,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 312,
+        "line": 313,
         "symbol": "deleteDomain"
       }
     },
@@ -2707,7 +2707,7 @@
       "raw_url": "${API_BASE}/api/admin/system-api-graph",
       "source": {
         "file": "web_app/frontend/src/AdminApiGraphPage.tsx",
-        "line": 132,
+        "line": 133,
         "symbol": "loadGraph"
       }
     },
@@ -2718,7 +2718,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminApiGraphPage.tsx",
-        "line": 143,
+        "line": 144,
         "symbol": "loadGraph"
       }
     },
@@ -2729,7 +2729,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 33,
+        "line": 36,
         "symbol": "AdminCenter"
       }
     },
@@ -2740,7 +2740,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 49,
+        "line": 52,
         "symbol": "refresh"
       }
     },
@@ -2751,7 +2751,7 @@
       "raw_url": "${API_BASE}/api/admin/workforce",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 50,
+        "line": 53,
         "symbol": "refresh"
       }
     },
@@ -2762,7 +2762,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=12",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 115,
+        "line": 118,
         "symbol": "load"
       }
     },
@@ -2773,7 +2773,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/overview",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 276,
+        "line": 277,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2784,7 +2784,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 297,
+        "line": 298,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2795,7 +2795,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 315,
+        "line": 316,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2806,7 +2806,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest/status",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 350,
+        "line": 351,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2817,7 +2817,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/config",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 364,
+        "line": 365,
         "symbol": "handleSaveConfig"
       }
     },
@@ -2828,7 +2828,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/schemes",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 386,
+        "line": 387,
         "symbol": "handleCreateScheme"
       }
     },
@@ -2839,7 +2839,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/scan",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 409,
+        "line": 410,
         "symbol": "handleScan"
       }
     },
@@ -2850,7 +2850,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 430,
+        "line": 431,
         "symbol": "handleStartIngest"
       }
     },
@@ -2861,7 +2861,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches/${encodeURIComponent(batch.batch_id)}/rollback",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 455,
+        "line": 456,
         "symbol": "handleRollbackBatch"
       }
     },
@@ -2872,7 +2872,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 469,
+        "line": 470,
         "symbol": "handleToggleDrawing"
       }
     },
@@ -2883,7 +2883,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 484,
+        "line": 485,
         "symbol": "handleDeleteDrawing"
       }
     },
@@ -2894,7 +2894,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs/${encodeURIComponent(operationId)}/reproduction",
       "source": {
         "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 83,
+        "line": 84,
         "symbol": "load"
       }
     },
@@ -2905,7 +2905,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 92,
+        "line": 93,
         "symbol": "load"
       }
     },
@@ -2916,7 +2916,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/${job.job_id}",
       "source": {
         "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 102,
+        "line": 103,
         "symbol": "load"
       }
     },
@@ -2927,7 +2927,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs/${encodeURIComponent(operationId)}/replay",
       "source": {
         "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 128,
+        "line": 129,
         "symbol": "startReplay"
       }
     },
@@ -2938,7 +2938,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/config",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 224,
+        "line": 225,
         "symbol": "load"
       }
     },
@@ -2949,7 +2949,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 225,
+        "line": 226,
         "symbol": "load"
       }
     },
@@ -2960,7 +2960,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${preferredId}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 248,
+        "line": 249,
         "symbol": "load"
       }
     },
@@ -2971,7 +2971,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 256,
+        "line": 257,
         "symbol": "load"
       }
     },
@@ -2982,7 +2982,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 271,
+        "line": 272,
         "symbol": "load"
       }
     },
@@ -2993,7 +2993,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/auto-safe",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 300,
+        "line": 301,
         "symbol": "startAutoSafe"
       }
     },
@@ -3004,7 +3004,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 326,
+        "line": 327,
         "symbol": "start"
       }
     },
@@ -3015,7 +3015,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/stop",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 346,
+        "line": 347,
         "symbol": "stop"
       }
     },
@@ -3026,7 +3026,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/apply-recommendation",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 359,
+        "line": 360,
         "symbol": "applyRecommendation"
       }
     },
@@ -3037,7 +3037,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/restore-settings",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 373,
+        "line": 374,
         "symbol": "restoreSettings"
       }
     },
@@ -3048,7 +3048,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${runId}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 387,
+        "line": 388,
         "symbol": "openHistory"
       }
     },
@@ -3059,7 +3059,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${run.run_id}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 400,
+        "line": 401,
         "symbol": "deleteHistory"
       }
     },
@@ -3070,7 +3070,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 84,
+        "line": 85,
         "symbol": "load"
       }
     },
@@ -3081,7 +3081,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 97,
+        "line": 98,
         "symbol": "load"
       }
     },
@@ -3092,7 +3092,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/maintenance",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 111,
+        "line": 112,
         "symbol": "setMaintenance"
       }
     },
@@ -3103,7 +3103,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/restart",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 121,
+        "line": 122,
         "symbol": "restartBackend"
       }
     },
@@ -3114,7 +3114,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime/restart",
       "source": {
         "file": "web_app/frontend/src/AdminSystemPage.tsx",
-        "line": 133,
+        "line": 134,
         "symbol": "restartBackend"
       }
     },
@@ -3125,7 +3125,7 @@
       "raw_url": "${API_BASE}/api/admin/workforce",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 77,
+        "line": 78,
         "symbol": "loadWorkforce"
       }
     },
@@ -3136,7 +3136,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 82,
+        "line": 83,
         "symbol": "loadLogs"
       }
     },
@@ -3147,7 +3147,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 83,
+        "line": 84,
         "symbol": "loadLogs"
       }
     },
@@ -3158,7 +3158,7 @@
       "raw_url": "${API_BASE}/api/annotation/history/${encodeURIComponent(modelId)}/${encodeURIComponent(selectedPart)}?engine=${candidateEngine}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 904,
+        "line": 906,
         "symbol": "restoreDrawingDraft"
       }
     },
@@ -3169,7 +3169,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 922,
+        "line": 924,
         "symbol": "restore"
       }
     },
@@ -3180,7 +3180,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/${annotationJobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 947,
+        "line": 949,
         "symbol": "poll"
       }
     },
@@ -3191,7 +3191,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 989,
+        "line": 991,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -3202,7 +3202,7 @@
       "raw_url": "${API_BASE}/api/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1037,
+        "line": 1039,
         "symbol": "restore"
       }
     },
@@ -3213,7 +3213,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(saved.modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1053,
+        "line": 1055,
         "symbol": "restore"
       }
     },
@@ -3224,7 +3224,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1083,
+        "line": 1085,
         "symbol": "restore"
       }
     },
@@ -3235,7 +3235,7 @@
       "raw_url": "${API_BASE}/api/tolerance/stats",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1094,
+        "line": 1096,
         "symbol": "restore"
       }
     },
@@ -3246,7 +3246,7 @@
       "raw_url": "${API_BASE}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1102,
+        "line": 1104,
         "symbol": "restore"
       }
     },
@@ -3257,7 +3257,7 @@
       "raw_url": "${API_BASE}/api/features/${modelId}/${selectedPart}${forceRefresh ? '?refresh=true' : ''}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1198,
+        "line": 1200,
         "symbol": "restore"
       }
     },
@@ -3268,7 +3268,7 @@
       "raw_url": "${API_BASE}/api/annotation/candidate-rules/${modelId}/${selectedPart}?engine=${candidateEngine}${refreshParam}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1273,
+        "line": 1275,
         "symbol": "restore"
       }
     },
@@ -3279,7 +3279,7 @@
       "raw_url": "${API_BASE}/api/models/${modelId}/reanalyze",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1376,
+        "line": 1378,
         "symbol": "reanalyzeWholeModel"
       }
     },
@@ -3290,7 +3290,7 @@
       "raw_url": "${API_BASE}/api/health",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1580,
+        "line": 1582,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3301,7 +3301,7 @@
       "raw_url": "${API_BASE}/api/tolerance/experimental/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1600,
+        "line": 1602,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3312,7 +3312,7 @@
       "raw_url": "${API_BASE}/api/tolerance/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1601,
+        "line": 1603,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3323,7 +3323,7 @@
       "raw_url": "${API_BASE}/api/tolerance/save-case",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1692,
+        "line": 1694,
         "symbol": "handleSaveAsHistoricalCase"
       }
     },
@@ -3334,7 +3334,7 @@
       "raw_url": "${API_BASE}/api/annotation/apply-template",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1725,
+        "line": 1727,
         "symbol": "handleApplyTemplate"
       }
     },
@@ -3345,7 +3345,7 @@
       "raw_url": "${API_BASE}/api/annotation/render",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1807,
+        "line": 1809,
         "symbol": "handleRenderCustomDrawing"
       }
     },
@@ -3356,7 +3356,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1892,
+        "line": 1894,
         "symbol": "handleSaveNewTemplate"
       }
     },
@@ -3367,7 +3367,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates/${templateId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1917,
+        "line": 1919,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -3378,7 +3378,7 @@
       "raw_url": "${API_BASE}/api/models",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1985,
+        "line": 1987,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3389,7 +3389,7 @@
       "raw_url": "${API_BASE}/api/examples",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1989,
+        "line": 1991,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3400,7 +3400,7 @@
       "raw_url": "${API_BASE}/api/processed/fan-20260625",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1992,
+        "line": 1994,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3411,7 +3411,7 @@
       "raw_url": "${API_BASE}/api/status/${jobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2008,
+        "line": 2010,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3422,7 +3422,7 @@
       "raw_url": "${API_BASE}/api/results/${id}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2053,
+        "line": 2055,
         "symbol": "fetchResults"
       }
     },
@@ -3433,7 +3433,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2086,
+        "line": 2088,
         "symbol": "loadExistingModel"
       }
     },
@@ -3444,7 +3444,7 @@
       "raw_url": "${API_BASE}/api/upload",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2124,
+        "line": 2126,
         "symbol": "handleUpload"
       }
     },
@@ -3455,7 +3455,7 @@
       "raw_url": "${API_BASE}/api/compare",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2155,
+        "line": 2157,
         "symbol": "handleDiffUpload"
       }
     },
@@ -3466,7 +3466,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 4815,
+        "line": 4818,
         "symbol": "App"
       }
     },
@@ -3477,7 +3477,7 @@
       "raw_url": "${API_BASE}/api/auth/logout",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 4830,
+        "line": 4833,
         "symbol": "logout"
       }
     },
@@ -3488,7 +3488,7 @@
       "raw_url": "${API}/api/case-library/share-requests",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
+        "line": 38,
         "symbol": "load"
       }
     },
@@ -3499,7 +3499,7 @@
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
+        "line": 38,
         "symbol": "load"
       }
     },
@@ -3510,7 +3510,7 @@
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
+        "line": 43,
         "symbol": "load"
       }
     },
@@ -3521,7 +3521,7 @@
       "raw_url": "${API}/api/case-library/artifacts",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
+        "line": 43,
         "symbol": "load"
       }
     },
@@ -3532,7 +3532,7 @@
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
+        "line": 44,
         "symbol": "load"
       }
     },
@@ -3543,7 +3543,7 @@
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
+        "line": 44,
         "symbol": "load"
       }
     },
@@ -3554,7 +3554,7 @@
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 66,
+        "line": 67,
         "symbol": "toggle"
       }
     },
@@ -3565,7 +3565,7 @@
       "raw_url": "${API}/api/case-library/customers",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 85,
+        "line": 86,
         "symbol": "toggle"
       }
     },
@@ -3576,7 +3576,7 @@
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 90,
+        "line": 91,
         "symbol": "toggle"
       }
     },
@@ -3587,7 +3587,7 @@
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 101,
+        "line": 102,
         "symbol": "toggle"
       }
     },
@@ -3598,7 +3598,7 @@
       "raw_url": "${API}/api/case-library/collections/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 109,
+        "line": 110,
         "symbol": "toggle"
       }
     },
@@ -3609,7 +3609,7 @@
       "raw_url": "${API}/api/case-library/artifacts/${artifactId}/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 128,
+        "line": 129,
         "symbol": "toggle"
       }
     },
@@ -3620,7 +3620,7 @@
       "raw_url": "${API}/api/case-library/cases/${item.id}/share",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 139,
+        "line": 140,
         "symbol": "toggle"
       }
     },
@@ -3631,7 +3631,7 @@
       "raw_url": "${API}/api/case-library/cases/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 140,
+        "line": 141,
         "symbol": "toggle"
       }
     },
@@ -3642,7 +3642,7 @@
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 145,
+        "line": 146,
         "symbol": "toggle"
       }
     },
@@ -3653,18 +3653,7 @@
       "raw_url": "${API}/api/case-library/compatibility",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 151,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
-      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 157,
+        "line": 152,
         "symbol": "toggle"
       }
     },
@@ -3680,13 +3669,24 @@
       }
     },
     {
+      "id": "frontend_31ab683fae",
+      "method": "POST",
+      "path": "/{param}/api/case-library/share-requests/{param}/review",
+      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
+      "source": {
+        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
+        "line": 159,
+        "symbol": "toggle"
+      }
+    },
+    {
       "id": "frontend_11a751a06d",
       "method": "GET",
       "path": "/api/system/status",
       "raw_url": "${API_BASE}/api/system/status",
       "source": {
         "file": "web_app/frontend/src/SystemStatus.tsx",
-        "line": 20,
+        "line": 21,
         "symbol": "load"
       }
     },
@@ -5150,7 +5150,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/overview",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 276,
+        "line": 277,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -5161,7 +5161,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 297,
+        "line": 298,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -5172,7 +5172,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 315,
+        "line": 316,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -5183,7 +5183,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest/status",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 350,
+        "line": 351,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -5194,7 +5194,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/config",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 364,
+        "line": 365,
         "symbol": "handleSaveConfig"
       }
     },
@@ -5205,7 +5205,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/schemes",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 386,
+        "line": 387,
         "symbol": "handleCreateScheme"
       }
     },
@@ -5216,7 +5216,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/scan",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 409,
+        "line": 410,
         "symbol": "handleScan"
       }
     },
@@ -5227,7 +5227,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 430,
+        "line": 431,
         "symbol": "handleStartIngest"
       }
     },
@@ -5238,7 +5238,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches/${encodeURIComponent(batch.batch_id)}/rollback",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 455,
+        "line": 456,
         "symbol": "handleRollbackBatch"
       }
     },
@@ -5249,7 +5249,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 469,
+        "line": 470,
         "symbol": "handleToggleDrawing"
       }
     },
@@ -5260,7 +5260,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 484,
+        "line": 485,
         "symbol": "handleDeleteDrawing"
       }
     },
@@ -5271,7 +5271,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 989,
+        "line": 991,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -5282,7 +5282,7 @@
       "raw_url": "${API}/api/case-library/share-requests",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
+        "line": 38,
         "symbol": "load"
       }
     },
@@ -5293,7 +5293,7 @@
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
+        "line": 38,
         "symbol": "load"
       }
     },
@@ -5304,7 +5304,7 @@
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
+        "line": 43,
         "symbol": "load"
       }
     },
@@ -5315,7 +5315,7 @@
       "raw_url": "${API}/api/case-library/artifacts",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
+        "line": 43,
         "symbol": "load"
       }
     },
@@ -5326,7 +5326,7 @@
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
+        "line": 44,
         "symbol": "load"
       }
     },
@@ -5337,7 +5337,7 @@
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
+        "line": 44,
         "symbol": "load"
       }
     },
@@ -5348,7 +5348,7 @@
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 66,
+        "line": 67,
         "symbol": "toggle"
       }
     },
@@ -5359,7 +5359,7 @@
       "raw_url": "${API}/api/case-library/customers",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 85,
+        "line": 86,
         "symbol": "toggle"
       }
     },
@@ -5370,7 +5370,7 @@
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 90,
+        "line": 91,
         "symbol": "toggle"
       }
     },
@@ -5381,7 +5381,7 @@
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 101,
+        "line": 102,
         "symbol": "toggle"
       }
     },
@@ -5392,7 +5392,7 @@
       "raw_url": "${API}/api/case-library/collections/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 109,
+        "line": 110,
         "symbol": "toggle"
       }
     },
@@ -5403,7 +5403,7 @@
       "raw_url": "${API}/api/case-library/artifacts/${artifactId}/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 128,
+        "line": 129,
         "symbol": "toggle"
       }
     },
@@ -5414,7 +5414,7 @@
       "raw_url": "${API}/api/case-library/cases/${item.id}/share",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 139,
+        "line": 140,
         "symbol": "toggle"
       }
     },
@@ -5425,7 +5425,7 @@
       "raw_url": "${API}/api/case-library/cases/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 140,
+        "line": 141,
         "symbol": "toggle"
       }
     },
@@ -5436,7 +5436,7 @@
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 145,
+        "line": 146,
         "symbol": "toggle"
       }
     },
@@ -5447,18 +5447,7 @@
       "raw_url": "${API}/api/case-library/compatibility",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 151,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
-      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 157,
+        "line": 152,
         "symbol": "toggle"
       }
     },
@@ -5470,6 +5459,17 @@
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
         "line": 158,
+        "symbol": "toggle"
+      }
+    },
+    {
+      "id": "frontend_31ab683fae",
+      "method": "POST",
+      "path": "/{param}/api/case-library/share-requests/{param}/review",
+      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
+      "source": {
+        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
+        "line": 159,
         "symbol": "toggle"
       }
     },

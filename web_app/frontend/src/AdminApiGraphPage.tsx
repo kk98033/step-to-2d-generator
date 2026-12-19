@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import {
   useEffect, useMemo, useRef, useState,
   type CSSProperties, type PointerEvent as ReactPointerEvent, type WheelEvent,
@@ -327,48 +328,48 @@ export default function AdminApiGraphPage() {
     });
   };
 
-  if (checking) return <div style={centerStyle}>正在確認管理員權限…</div>;
+  if (checking) return <div style={centerStyle}>{t("正在確認管理員權限…")}</div>;
   if (!user) return <LoginPage onLogin={setUser} />;
-  if (user.role !== 'ADMIN') return <div style={centerStyle}><div><h2>權限不足</h2><p>此頁面僅供系統管理員使用。</p><a href="/" style={buttonStyle}>返回主系統</a></div></div>;
+  if (user.role !== 'ADMIN') return <div style={centerStyle}><div><h2>{t("權限不足")}</h2><p>{t("此頁面僅供系統管理員使用。")}</p><a href="/" style={buttonStyle}>{t("返回主系統")}</a></div></div>;
 
   return <div style={{ height: '100%', minHeight: 540, display: 'flex', flexDirection: 'column', overflow: 'hidden', background: '#101010', color: '#e5e5e5' }}>
     <header style={{ height: 58, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 18px', background: '#171717', borderBottom: '1px solid #303030' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <Boxes size={20} color="#60a5fa" />
-        <strong>系統 API 關係圖</strong>
-        <span style={{ color: '#737373', fontSize: 12 }}>僅限管理員 · 每 60 秒同步</span>
+        <strong>{t("系統 API 關係圖")}</strong>
+        <span style={{ color: '#737373', fontSize: 12 }}>{t("僅限管理員 · 每 60 秒同步")}</span>
       </div>
     </header>
 
     <div style={{ padding: '10px 14px', display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap', background: '#111', borderBottom: '1px solid #2b2b2b' }}>
       <div style={{ position: 'relative', width: 290 }}>
         <Search size={15} style={{ position: 'absolute', left: 10, top: 10, color: '#737373' }} />
-        <input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋 API、函數或來源檔案" style={{ ...fieldStyle, width: '100%', paddingLeft: 34 }} />
+        <input value={query} onChange={event => setQuery(event.target.value)} placeholder={t("搜尋 API、函數或來源檔案")} style={{ ...fieldStyle, width: '100%', paddingLeft: 34 }} />
       </div>
       <select value={category} onChange={event => { setCategory(event.target.value); setSelectedId(null); }} style={{ ...fieldStyle, width: 200 }}>
-        <option value="overview">功能區塊總覽</option>
-        {categories.map(value => <option key={value} value={value}>{categoryLabels[value] || value} ({value})</option>)}
+        <option value="overview">{t("功能區塊總覽")}</option>
+        {categories.map(value => <option key={value} value={value}>{t(categoryLabels[value]) || value} ({value})</option>)}
       </select>
       <label style={{ display: 'flex', alignItems: 'center', gap: 7, color: '#bdbdbd', fontSize: 13 }}>
-        <input type="checkbox" checked={showInternal} onChange={event => setShowInternal(event.target.checked)} />顯示內部函數鏈
+        <input type="checkbox" checked={showInternal} onChange={event => setShowInternal(event.target.checked)} />{t("顯示內部函數鏈")}
       </label>
-      <button onClick={() => loadGraph()} disabled={loading} style={buttonStyle}><RefreshCw size={15} />{loading ? '同步中' : '立即同步'}</button>
-      <button onClick={() => setViewport({ x: 24, y: 24, scale: 0.75 })} style={{ ...buttonStyle, background: '#262626', borderColor: '#444' }}><Maximize2 size={15} />重設視圖</button>
+      <button onClick={() => loadGraph()} disabled={loading} style={buttonStyle}><RefreshCw size={15} />{loading ? t("同步中") : t("立即同步")}</button>
+      <button onClick={() => setViewport({ x: 24, y: 24, scale: 0.75 })} style={{ ...buttonStyle, background: '#262626', borderColor: '#444' }}><Maximize2 size={15} />{t("重設視圖")}</button>
       {graph && <span style={{ marginLeft: 'auto', color: '#888', fontSize: 12 }}>
-        {graph.summary.backend_routes} 路由 · {graph.summary.frontend_http_calls} 前端呼叫{category !== 'overview' ? ` · ${visible.nodes.length} 顯示節點` : ''}<br />
-        最後同步 {generatedAt ? new Date(generatedAt).toLocaleTimeString() : '—'}
+        {t(graph.summary.backend_routes)} {t("路由 ·")} {t(graph.summary.frontend_http_calls)} {t("前端呼叫")}{category !== 'overview' ? t(" · {0} 顯示節點", [visible.nodes.length]) : ''}<br />
+        {t("最後同步")} {generatedAt ? new Date(generatedAt).toLocaleTimeString() : '—'}
       </span>}
     </div>
 
-    {error && <div style={{ padding: '8px 14px', color: '#fecaca', background: '#450a0a', borderBottom: '1px solid #7f1d1d' }}>{error}</div>}
+    {error && <div style={{ padding: '8px 14px', color: '#fecaca', background: '#450a0a', borderBottom: '1px solid #7f1d1d' }}>{t(error)}</div>}
     <div style={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateColumns: selected ? 'minmax(0, 1fr) 350px' : 'minmax(0, 1fr)' }}>
       <div style={{ position: 'relative', minWidth: 0, minHeight: 0 }}>
-        {!graph && !loading && <div style={centerStyle}>尚未取得關係資料</div>}
+        {!graph && !loading && <div style={centerStyle}>{t("尚未取得關係資料")}</div>}
         {graph && category === 'overview' && <div style={{ height: '100%', overflowY: 'auto', padding: 24, boxSizing: 'border-box' }}>
           <div style={{ maxWidth: 1280, margin: '0 auto' }}>
             <div style={{ marginBottom: 18 }}>
-              <h2 style={{ margin: '0 0 7px', fontSize: 20 }}>系統功能區塊</h2>
-              <div style={{ color: '#888', fontSize: 13 }}>先選擇功能區塊，再查看該區的前端、API、後端函數與 Worker 關係。</div>
+              <h2 style={{ margin: '0 0 7px', fontSize: 20 }}>{t("系統功能區塊")}</h2>
+              <div style={{ color: '#888', fontSize: 13 }}>{t("先選擇功能區塊，再查看該區的前端、API、後端函數與 Worker 關係。")}</div>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 14 }}>
               {moduleStats
@@ -377,11 +378,11 @@ export default function AdminApiGraphPage() {
                   <div style={{ height: 4, background: item.name === 'annotation' ? '#2563eb' : item.name === 'tolerance' ? '#16a34a' : item.name === 'admin' ? '#d97706' : '#525252' }} />
                   <div style={{ padding: 16 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
-                      <strong>{categoryLabels[item.name] || item.name}</strong><ChevronRight size={16} color="#737373" />
+                      <strong>{t(categoryLabels[item.name]) || item.name}</strong><ChevronRight size={16} color="#737373" />
                     </div>
                     <code style={{ display: 'block', marginTop: 5, color: '#737373', fontSize: 11 }}>/api/{item.name}</code>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginTop: 16 }}>
-                      {[['路由', item.routes], ['前端', item.callers], ['處理器', item.handlers]].map(([label, value]) => <div key={String(label)} style={{ padding: '9px 7px', textAlign: 'center', background: '#0f0f0f', border: '1px solid #292929', borderRadius: 4 }}><div style={{ color: '#f5f5f5', fontSize: 17, fontWeight: 700 }}>{value}</div><div style={{ color: '#737373', fontSize: 10 }}>{label}</div></div>)}
+                      {[['路由', item.routes], ['前端', item.callers], ['處理器', item.handlers]].map(([label, value]) => <div key={String(label)} style={{ padding: '9px 7px', textAlign: 'center', background: '#0f0f0f', border: '1px solid #292929', borderRadius: 4 }}><div style={{ color: '#f5f5f5', fontSize: 17, fontWeight: 700 }}>{value}</div><div style={{ color: '#737373', fontSize: 10 }}>{t(label)}</div></div>)}
                     </div>
                   </div>
                 </button>)}
@@ -407,7 +408,7 @@ export default function AdminApiGraphPage() {
           <g transform={`translate(${viewport.x} ${viewport.y}) scale(${viewport.scale})`}>
             {(['frontend', 'api', 'backend', 'worker'] as GraphNode['kind'][]).map((kind, column) => <g key={`lane-${kind}`}>
               <rect x={24 + column * COLUMN_GAP} y="20" width="320" height={Math.max(170, 108 + Math.max(1, visible.nodes.filter(node => node.kind === kind).length) * ROW_GAP)} rx="8" fill="#111" stroke="#292929" />
-              <text x={52 + column * COLUMN_GAP} y="50" fill={kindConfig[kind].text} fontSize="13" fontWeight="700" style={{ pointerEvents: 'none', userSelect: 'none' }}>{kindConfig[kind].label}</text>
+              <text x={52 + column * COLUMN_GAP} y="50" fill={kindConfig[kind].text} fontSize="13" fontWeight="700" style={{ pointerEvents: 'none', userSelect: 'none' }}>{t(kindConfig[kind].label)}</text>
             </g>)}
             {visible.edges.map((edge, index) => {
               const from = positions[edge.from];
@@ -437,27 +438,27 @@ export default function AdminApiGraphPage() {
           </g>
         </svg>
         <div style={{ position: 'absolute', left: 12, bottom: 12, display: 'flex', gap: 12, padding: '8px 10px', background: '#171717', border: '1px solid #333', borderRadius: 4, fontSize: 11 }}>
-          {(Object.keys(kindConfig) as GraphNode['kind'][]).map(kind => <span key={kind} style={{ color: kindConfig[kind].text }}>■ {kindConfig[kind].label}</span>)}
-          <span style={{ color: '#737373' }}>拖曳節點 · 拖曳空白處平移 · 滾輪縮放</span>
+          {(Object.keys(kindConfig) as GraphNode['kind'][]).map(kind => <span key={kind} style={{ color: kindConfig[kind].text }}>■ {t(kindConfig[kind].label)}</span>)}
+          <span style={{ color: '#737373' }}>{t("拖曳節點 · 拖曳空白處平移 · 滾輪縮放")}</span>
         </div>
         </>}
       </div>
 
       {selected && <aside style={{ minHeight: 0, overflowY: 'auto', padding: 18, background: '#171717', borderLeft: '1px solid #303030' }}>
-        <div style={{ color: kindConfig[selected.kind].text, fontSize: 12, marginBottom: 8 }}>{kindConfig[selected.kind].label}</div>
-        <h3 style={{ margin: '0 0 8px', overflowWrap: 'anywhere' }}>{selected.label}</h3>
-        <div style={{ color: '#a3a3a3', fontSize: 13, overflowWrap: 'anywhere' }}>{selected.detail}</div>
+        <div style={{ color: kindConfig[selected.kind].text, fontSize: 12, marginBottom: 8 }}>{t(kindConfig[selected.kind].label)}</div>
+        <h3 style={{ margin: '0 0 8px', overflowWrap: 'anywhere' }}>{t(selected.label)}</h3>
+        <div style={{ color: '#a3a3a3', fontSize: 13, overflowWrap: 'anywhere' }}>{t(selected.detail)}</div>
         {selected.source && <div style={{ marginTop: 12, padding: 10, background: '#0f0f0f', border: '1px solid #303030', fontSize: 12, color: '#a3a3a3', overflowWrap: 'anywhere' }}>
           {selected.source.file}:{selected.source.line}
         </div>}
-        <h4 style={{ margin: '22px 0 10px' }}>直接關係 ({selectedEdges.length})</h4>
+        <h4 style={{ margin: '22px 0 10px' }}>{t("直接關係 (")}{selectedEdges.length})</h4>
         <div style={{ display: 'grid', gap: 8 }}>
           {selectedEdges.map((edge, index) => {
             const outgoing = edge.from === selected.id;
             const related = nodeMap.get(outgoing ? edge.to : edge.from);
             return <button key={`${edge.from}-${edge.to}-${index}`} onClick={() => setSelectedId(related?.id || null)} style={{ textAlign: 'left', padding: 10, background: '#202020', border: '1px solid #383838', borderRadius: 4, color: '#ddd', cursor: 'pointer' }}>
-              <div style={{ color: '#737373', fontSize: 10 }}>{outgoing ? '輸出' : '輸入'} · {edge.type}</div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, overflowWrap: 'anywhere' }}>{related?.label || (outgoing ? edge.to : edge.from)}<ChevronRight size={13} /></div>
+              <div style={{ color: '#737373', fontSize: 10 }}>{outgoing ? t("輸出") : t("輸入")} · {edge.type}</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, overflowWrap: 'anywhere' }}>{t(related?.label) || (outgoing ? edge.to : edge.from)}<ChevronRight size={13} /></div>
             </button>;
           })}
         </div>

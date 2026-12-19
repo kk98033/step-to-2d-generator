@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -82,7 +83,7 @@ function PanZoomPane({
           type="button"
           onClick={() => setZoom((z) => Math.max(0.3, +(z - 0.25).toFixed(2)))}
           style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', padding: '3px 5px', cursor: 'pointer' }}
-          title="縮小"
+          title={t("縮小")}
         >
           <ZoomOut size={12} />
         </button>
@@ -93,7 +94,7 @@ function PanZoomPane({
           type="button"
           onClick={() => setZoom((z) => Math.min(6.0, +(z + 0.25).toFixed(2)))}
           style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', padding: '3px 5px', cursor: 'pointer' }}
-          title="放大"
+          title={t("放大")}
         >
           <ZoomIn size={12} />
         </button>
@@ -112,7 +113,7 @@ function PanZoomPane({
             gap: 3,
             fontSize: 10,
           }}
-          title="重置視角"
+          title={t("重置視角")}
         >
           <RotateCcw size={11} />
           <span>1x</span>
@@ -148,7 +149,7 @@ function PanZoomPane({
         {loadErr || !src ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, color: '#a3a3a3', fontSize: 12, padding: 16 }}>
             <AlertCircle size={18} color="#f59e0b" />
-            <span>{emptyText || '無法載入此圖面預覽'}</span>
+            <span>{t(emptyText) || t("無法載入此圖面預覽")}</span>
           </div>
         ) : (
           <img
@@ -224,11 +225,11 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
             }}
           >
             <ArrowLeft size={14} />
-            <span>返回 3D 檢視</span>
+            <span>{t("返回 3D 檢視")}</span>
           </button>
           <span style={{ fontSize: 12, color: '#a3a3a3', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-            V3 AAG 1:1 mm · 比例 <strong style={{ color: '#f5f5f5' }}>{scaleLabel}</strong>
-            {result.layout_strategy ? ` · ${result.layout_strategy}` : ''} · 視圖 {(result.views || []).join(' / ')}
+            {t("V3 AAG 1:1 mm · 比例")} <strong style={{ color: '#f5f5f5' }}>{t(scaleLabel)}</strong>
+            {result.layout_strategy ? ` · ${result.layout_strategy}` : ''} {t("· 視圖")} {(result.views || []).join(' / ')}
           </span>
         </div>
 
@@ -252,7 +253,7 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
                 }}
               >
                 <Columns2 size={13} />
-                <span>原圖對照</span>
+                <span>{t("原圖對照")}</span>
               </button>
               <button
                 type="button"
@@ -272,7 +273,7 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
                 }}
               >
                 <Square size={12} />
-                <span>單圖檢視</span>
+                <span>{t("單圖檢視")}</span>
               </button>
             </div>
           )}
@@ -295,7 +296,7 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
               }}
             >
               <Download size={13} />
-              <span>下載 DXF</span>
+              <span>{t("下載 DXF")}</span>
             </a>
           )}
           {result.files.pdf && (
@@ -317,7 +318,7 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
               }}
             >
               <FileText size={13} />
-              <span>檢視 PDF</span>
+              <span>{t("檢視 PDF")}</span>
             </a>
           )}
         </div>
@@ -330,10 +331,10 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                   <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#262626', border: '1px solid #404040', color: '#f5f5f5', flexShrink: 0 }}>
-                    參考原圖 · {activeRef.badgeText}
+                    {t("參考原圖 ·")} {activeRef.badgeText}
                   </span>
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {activeRef.title}
+                    {t(activeRef.title)}
                   </span>
                 </div>
                 {compareOptions.length > 1 && (
@@ -354,17 +355,17 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
                           cursor: 'pointer',
                         }}
                       >
-                        {opt.tabLabel}
+                        {t(opt.tabLabel)}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
               <div style={{ fontSize: 11, color: '#a3a3a3', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeRef.subtitle}
+                {t(activeRef.subtitle)}
               </div>
             </div>
-            <PanZoomPane src={activeRef.url} alt={activeRef.title} darkCanvas={true} emptyText="找不到此參考圖面的向量預覽" />
+            <PanZoomPane src={activeRef.url} alt={t(activeRef.title)} darkCanvas={true} emptyText="找不到此參考圖面的向量預覽" />
           </div>
 
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -372,23 +373,23 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#2563eb', color: '#ffffff' }}>
-                    V3 自動出圖
+                    {t("V3 自動出圖")}
                   </span>
                   <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>
-                    {result.part_name}（比例 {scaleLabel}）
+                    {result.part_name}{t("（比例")} {t(scaleLabel)}）
                   </span>
                 </div>
                 {audit && (
                   <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: audit.passed ? '#22c55e' : '#ef4444', fontWeight: 600 }}>
                     <ShieldCheck size={13} />
                     <span>
-                      {audit.dimension_count} 標註 · {audit.text_collision_pairs.length}/{audit.leader_text_intersection_count}/{audit.dimensions_inside_body_count}
+                      {audit.dimension_count} {t("標註 ·")} {audit.text_collision_pairs.length}/{audit.leader_text_intersection_count}/{audit.dimensions_inside_body_count}
                     </span>
                   </span>
                 )}
               </div>
               <div style={{ fontSize: 11, color: '#a3a3a3' }}>
-                視圖：{(result.views || []).join(' / ')} · 滑鼠滾輪可各自縮放拖曳比對細節
+                {t("視圖：")}{(result.views || []).join(' / ')} {t("· 滑鼠滾輪可各自縮放拖曳比對細節")}
               </div>
             </div>
             <PanZoomPane src={afterSrc} alt="V3 Engineering Drawing" darkCanvas={false} />
@@ -415,19 +416,19 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: audit.passed ? '#22c55e' : '#ef4444', fontWeight: 600 }}>
             <CheckCircle2 size={13} />
-            <span>{audit.passed ? 'V3 品質稽核通過' : '稽核警示'}</span>
+            <span>{audit.passed ? t("V3 品質稽核通過") : t("稽核警示")}</span>
           </span>
           <span>1:1 mm: {audit.units_mm ? 'OK' : 'FAIL'}</span>
-          <span>標註數: {audit.dimension_count}</span>
-          <span>碰撞: {audit.text_collision_pairs.length}</span>
-          <span>引線切穿文字: {audit.leader_text_intersection_count}</span>
-          <span>輪廓內標註: {audit.dimensions_inside_body_count}</span>
-          <span>中心線: {audit.centerline_count}</span>
-          <span>真實圓弧: {audit.circle_arc_entity_count}</span>
-          <span>DXF Error/Fix: {audit.audit_error_count}/{audit.audit_fix_count}</span>
+          <span>{t("標註數:")} {audit.dimension_count}</span>
+          <span>{t("碰撞:")} {audit.text_collision_pairs.length}</span>
+          <span>{t("引線切穿文字:")} {audit.leader_text_intersection_count}</span>
+          <span>{t("輪廓內標註:")} {audit.dimensions_inside_body_count}</span>
+          <span>{t("中心線:")} {audit.centerline_count}</span>
+          <span>{t("真實圓弧:")} {audit.circle_arc_entity_count}</span>
+          <span>DXF Error/Fix: {t(audit.audit_error_count)}/{audit.audit_fix_count}</span>
           {result.archived && (
             <span style={{ color: '#60a5fa' }}>
-              已自動歸檔 {result.archived.archived_case_count} 筆個人公差案例
+              {t("已自動歸檔")} {result.archived.archived_case_count} {t("筆個人公差案例")}
             </span>
           )}
         </div>

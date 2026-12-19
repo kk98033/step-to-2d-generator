@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, type ThreeEvent, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
@@ -386,7 +387,7 @@ export function V3Viewport3D({
             }}
           >
             <MousePointerClick size={14} />
-            <span>特徵點選模式</span>
+            <span>{t("特徵點選模式")}</span>
           </button>
           <button
             type="button"
@@ -405,7 +406,7 @@ export function V3Viewport3D({
             }}
           >
             <Crosshair size={14} />
-            <span>自由點面量測 (1~2面)</span>
+            <span>{t("自由點面量測 (1~2面)")}</span>
           </button>
         </div>
 
@@ -449,7 +450,7 @@ export function V3Viewport3D({
           ))}
           <button
             type="button"
-            title="置中 Fit"
+            title={t("置中 Fit")}
             onClick={() => setPresetTick((t) => t + 1)}
             style={{
               padding: '6px 8px',
@@ -521,7 +522,7 @@ export function V3Viewport3D({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Ruler size={14} color="#22d3ee" />
-            <span style={{ color: '#e5e5e5' }}>已選面：{pickedFaceIds.length} / 2</span>
+            <span style={{ color: '#e5e5e5' }}>{t("已選面：")}{pickedFaceIds.length} / 2</span>
             <button
               type="button"
               disabled={pickedFaceIds.length === 0}
@@ -537,7 +538,7 @@ export function V3Viewport3D({
                 fontWeight: 600,
               }}
             >
-              全部加入標註
+              {t("全部加入標註")}
             </button>
             {pickedFaceIds.length > 0 && (
               <button
@@ -553,7 +554,7 @@ export function V3Viewport3D({
                   fontSize: 11,
                 }}
               >
-                清除
+                {t("清除")}
               </button>
             )}
           </div>
@@ -605,16 +606,16 @@ export function V3Viewport3D({
               ? ` · R=${hoveredFaceInfo.radius.toFixed(2)} (Ø${(hoveredFaceInfo.radius * 2).toFixed(2)})`
               : ''}
             {hoveredFaceInfo.is_concave === true
-              ? ' · 內凹(孔)'
+              ? t(" · 內凹(孔)")
               : hoveredFaceInfo.is_concave === false
-                ? ' · 外凸(軸)'
+                ? t(" · 外凸(軸)")
                 : ''}
           </span>
         ) : (
           <span>
             {interactionMode === 'face_pick'
-              ? '點擊 1 個圓柱/倒角面量測直徑或角度，或點擊 2 個面量測間距／壁厚／中心距'
-              : '滑鼠移至 3D 實體面高亮對應 AAG 特徵，點擊切換勾選；左鍵旋轉、滾輪縮放'}
+              ? t("點擊 1 個圓柱/倒角面量測直徑或角度，或點擊 2 個面量測間距／壁厚／中心距")
+              : t("滑鼠移至 3D 實體面高亮對應 AAG 特徵，點擊切換勾選；左鍵旋轉、滾輪縮放")}
           </span>
         )}
       </div>
@@ -648,7 +649,7 @@ export function V3Viewport3D({
         </Canvas>
       ) : (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#737373', fontSize: 13 }}>
-          {isLoadingMesh ? '正在建立 3D AAG 實體面網格...' : '請從左側選擇零件以載入 3D AAG 幾何'}
+          {isLoadingMesh ? t("正在建立 3D AAG 實體面網格...") : t("請從左側選擇零件以載入 3D AAG 幾何")}
         </div>
       )}
     </div>

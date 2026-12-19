@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -726,7 +727,7 @@ export function V3AagWorkbenchPanel({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5', minWidth: 0 }}>
             <Layers size={15} color="#2563eb" />
-            <span style={{ whiteSpace: 'nowrap' }}>標註控制台</span>
+            <span style={{ whiteSpace: 'nowrap' }}>{t("標註控制台")}</span>
             {analysis?.classification?.part_family && (
               <span style={{ fontSize: 10, padding: '2px 6px', borderRadius: 3, background: '#1e3a8a', color: '#bfdbfe', fontWeight: 600 }}>
                 {analysis.classification.part_family}
@@ -765,7 +766,7 @@ export function V3AagWorkbenchPanel({
               </div>
             ) : (
               <span style={{ fontSize: 10, padding: '3px 7px', borderRadius: 4, background: '#172554', border: '1px solid #2563eb', color: '#bfdbfe', fontWeight: 600 }}>
-                V3 AAG 最新版
+                {t("V3 AAG 最新版")}
               </span>
             )}
 
@@ -774,7 +775,7 @@ export function V3AagWorkbenchPanel({
                 type="button"
                 onClick={onReanalyzeWholeModel}
                 disabled={isSubmittingModelReanalysis}
-                title="重新解析整個 STEP 模型"
+                title={t("重新解析整個 STEP 模型")}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -790,7 +791,7 @@ export function V3AagWorkbenchPanel({
                 }}
               >
                 <RotateCcw size={11} className={isSubmittingModelReanalysis ? 'animate-spin' : ''} />
-                <span>重析</span>
+                <span>{t("重析")}</span>
               </button>
             )}
 
@@ -798,7 +799,7 @@ export function V3AagWorkbenchPanel({
               type="button"
               onClick={loadPartV3}
               disabled={isLoadingAnalysis}
-              title="重新載入此零件 V3 AAG 分析"
+              title={t("重新載入此零件 V3 AAG 分析")}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -825,7 +826,7 @@ export function V3AagWorkbenchPanel({
           <div style={{ padding: '7px 12px', background: '#2a1717', borderBottom: '1px solid #7f1d1d', color: '#fca5a5', fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <AlertTriangle size={13} style={{ flexShrink: 0 }} />
-              <span>{errorMsg}</span>
+              <span>{t(errorMsg)}</span>
             </div>
             <button type="button" onClick={() => setErrorMsg(null)} style={{ background: 'none', border: 'none', color: '#fca5a5', cursor: 'pointer', padding: 0 }}>
               <X size={13} />
@@ -847,8 +848,7 @@ export function V3AagWorkbenchPanel({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#d4d4d4' }}>
                 <Database size={13} color="#3b82f6" />
                 <span>
-                  公司庫 <strong style={{ color: '#f5f5f5' }}>{stats?.historical_db?.total_drawings ?? 3090}</strong> 張
-                  （<strong style={{ color: '#93c5fd' }}>{stats?.historical_db?.eligible_cases ?? 10479}</strong> 公差案例）
+                  {t("公司庫")} <strong style={{ color: '#f5f5f5' }}>{stats?.historical_db?.total_drawings ?? 3090}</strong> {t("張 （")}<strong style={{ color: '#93c5fd' }}>{stats?.historical_db?.eligible_cases ?? 10479}</strong> {t("公差案例）")}
                 </span>
               </div>
               <button
@@ -869,7 +869,7 @@ export function V3AagWorkbenchPanel({
               >
                 <UserCheck size={12} />
                 <span>
-                  我的學習：{stats?.personal_learning?.personal_cases_count ?? 0} 案例 · {stats?.personal_learning?.demonstration_rules_count ?? 0} 示範
+                  {t("我的學習：")}{stats?.personal_learning?.personal_cases_count ?? 0} {t("案例 ·")} {stats?.personal_learning?.demonstration_rules_count ?? 0} {t("示範")}
                 </span>
               </button>
             </div>
@@ -877,19 +877,19 @@ export function V3AagWorkbenchPanel({
             {/* Customer + Material Row */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, color: '#a3a3a3' }}>客戶規範 / 記憶分組</span>
+                <span style={{ fontSize: 10, color: '#a3a3a3' }}>{t("客戶規範 / 記憶分組")}</span>
                 {creatingCustomer ? (
                   <div style={{ display: 'flex', gap: 4 }}>
                     <input
                       type="text"
                       value={newCustomerName}
                       onChange={(e) => setNewCustomerName(e.target.value)}
-                      placeholder="輸入客戶名稱"
+                      placeholder={t("輸入客戶名稱")}
                       onKeyDown={(e) => { if (e.key === 'Enter') handleCreateCustomer(); }}
                       style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #2563eb', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
                     />
                     <button type="button" onClick={handleCreateCustomer} style={{ padding: '4px 7px', background: '#2563eb', border: 'none', borderRadius: 3, color: '#fff', fontSize: 11, cursor: 'pointer' }}>
-                      存
+                      {t("存")}
                     </button>
                     <button type="button" onClick={() => setCreatingCustomer(false)} style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 11, cursor: 'pointer' }}>
                       <X size={11} />
@@ -898,12 +898,12 @@ export function V3AagWorkbenchPanel({
                 ) : (
                   <div style={{ display: 'flex', gap: 4 }}>
                     <select
-                      aria-label="客戶分組"
+                      aria-label={t("客戶分組")}
                       value={selectedCustomerId}
                       onChange={(e) => setSelectedCustomerId(e.target.value)}
                       style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
                     >
-                      <option value="">通用（不限客戶）</option>
+                      <option value="">{t("通用（不限客戶）")}</option>
                       {customers.map((c) => (
                         <option key={c.customer_id} value={c.customer_id}>
                           {c.name}
@@ -912,7 +912,7 @@ export function V3AagWorkbenchPanel({
                     </select>
                     <button
                       type="button"
-                      title="新增客戶規範分組"
+                      title={t("新增客戶規範分組")}
                       onClick={() => setCreatingCustomer(true)}
                       style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer' }}
                     >
@@ -923,17 +923,17 @@ export function V3AagWorkbenchPanel({
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, color: '#a3a3a3' }}>材質 / 製程（自動套用製程公差）</span>
+                <span style={{ fontSize: 10, color: '#a3a3a3' }}>{t("材質 / 製程（自動套用製程公差）")}</span>
                 <select
-                  aria-label="材質與製程"
+                  aria-label={t("材質與製程")}
                   value={materialProcess}
                   onChange={(e) => setMaterialProcess(e.target.value)}
                   style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
                 >
-                  <option value="UNSPECIFIED">自動依幾何與歷史圖推斷</option>
+                  <option value="UNSPECIFIED">{t("自動依幾何與歷史圖推斷")}</option>
                   {Object.entries(analysis?.material_options || {}).map(([code, meta]) => (
                     <option key={code} value={code}>
-                      {meta.label || code}
+                      {t(meta.label) || code}
                     </option>
                   ))}
                 </select>
@@ -960,9 +960,9 @@ export function V3AagWorkbenchPanel({
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: '#e5e5e5', display: 'flex', alignItems: 'center', gap: 5 }}>
                       <BookOpen size={12} color="#3b82f6" />
-                      <span>相似歷史圖面（依純 3D 幾何檢索）</span>
+                      <span>{t("相似歷史圖面（依純 3D 幾何檢索）")}</span>
                     </span>
-                    <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
+                    <span style={{ fontSize: 10, color: '#737373' }}>{t("顯示")} {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
                   </div>
 
                   {/* 4-Source Database Filter Bar */}
@@ -997,7 +997,7 @@ export function V3AagWorkbenchPanel({
 
                   {filteredSims.length === 0 ? (
                     <div style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 2px' }}>
-                      此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
+                      {t("此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。")}
                     </div>
                   ) : (
                     filteredSims.slice(0, 4).map((sd) => {
@@ -1035,8 +1035,8 @@ export function V3AagWorkbenchPanel({
                               </span>
                             </div>
                             <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {sd.source_label || (isCompany ? '力致歷史圖庫' : '個人歸檔')} · {sd.part_family}
-                              {sd.selections?.length ? ` · ${sd.selections.length} 標註` : ''}
+                              {t(sd.source_label) || (isCompany ? t("力致歷史圖庫") : t("個人歸檔"))} · {sd.part_family}
+                              {sd.selections?.length ? t(" · {0} 標註", [sd.selections.length]) : ''}
                               {sd.material_raw ? ` · ${sd.material_raw}` : ''}
                             </div>
                           </div>
@@ -1065,10 +1065,10 @@ export function V3AagWorkbenchPanel({
                                   fontSize: 10,
                                   cursor: 'pointer',
                                 }}
-                                title="檢視歷史參考圖面預覽"
+                                title={t("檢視歷史參考圖面預覽")}
                               >
                                 <Eye size={11} />
-                                <span>{isCompany ? '原圖' : '預覽'}</span>
+                                <span>{isCompany ? t("原圖") : t("預覽")}</span>
                               </button>
                             )}
                             <button
@@ -1090,7 +1090,7 @@ export function V3AagWorkbenchPanel({
                               }}
                             >
                               <Copy size={11} />
-                              <span>{isApplyingDrawing ? '比對中...' : '套用規則'}</span>
+                              <span>{isApplyingDrawing ? t("比對中...") : t("套用規則")}</span>
                             </button>
                           </div>
                         </div>
@@ -1110,7 +1110,7 @@ export function V3AagWorkbenchPanel({
                   onChange={(e) => setIncludeCompanyCases(e.target.checked)}
                   style={{ accentColor: '#2563eb' }}
                 />
-                <span>結合公司歷史圖庫推薦（否則僅用個人／客戶記憶）</span>
+                <span>{t("結合公司歷史圖庫推薦（否則僅用個人／客戶記憶）")}</span>
               </label>
               <button
                 type="button"
@@ -1133,7 +1133,7 @@ export function V3AagWorkbenchPanel({
                 }}
               >
                 {isRecommending ? <Loader2 size={12} className="animate-spin" /> : <Cpu size={12} />}
-                <span>{isRecommending ? '推薦計算中...' : '智慧公差推薦'}</span>
+                <span>{isRecommending ? t("推薦計算中...") : t("智慧公差推薦")}</span>
               </button>
             </div>
           </div>
@@ -1147,7 +1147,7 @@ export function V3AagWorkbenchPanel({
                   type="text"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="搜尋特徵名稱、角色或數值..."
+                  placeholder={t("搜尋特徵名稱、角色或數值...")}
                   style={{ width: '100%', boxSizing: 'border-box', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 8px 4px 24px' }}
                 />
               </div>
@@ -1156,7 +1156,7 @@ export function V3AagWorkbenchPanel({
                 onClick={() => setSelectedIntentIds(new Set(filteredIntents.map((i) => i.intent_id)))}
                 style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
               >
-                全選
+                {t("全選")}
               </button>
               <button
                 type="button"
@@ -1170,14 +1170,14 @@ export function V3AagWorkbenchPanel({
                 }}
                 style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
               >
-                預設核心
+                {t("預設核心")}
               </button>
               <button
                 type="button"
                 onClick={() => setSelectedIntentIds(new Set())}
                 style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 10, cursor: 'pointer' }}
               >
-                清空
+                {t("清空")}
               </button>
             </div>
             <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -1207,11 +1207,11 @@ export function V3AagWorkbenchPanel({
             {isLoadingAnalysis ? (
               <div style={{ padding: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#a3a3a3', fontSize: 12 }}>
                 <Loader2 size={16} className="animate-spin" color="#2563eb" />
-                <span>正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...</span>
+                <span>{t("正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...")}</span>
               </div>
             ) : filteredIntents.length === 0 ? (
               <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
-                沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。
+                {t("沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。")}
               </div>
             ) : (
               filteredIntents.map((it) => {
@@ -1254,17 +1254,17 @@ export function V3AagWorkbenchPanel({
                           </span>
                           {it.selection_reason?.badge && (
                             <span
-                              title={it.selection_reason.detail}
+                              title={t(it.selection_reason.detail)}
                               style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: '#cbd5e1' }}
                             >
-                              {it.selection_reason.badge}
+                              {t(it.selection_reason.badge)}
                             </span>
                           )}
                           {it.source_layer === 'USER_FACE_PICK' && (
                             <button
                               type="button"
                               onClick={() => handleSaveDemoRule(it)}
-                              title="記住這組面的拓樸關係，以後類似零件自動出現"
+                              title={t("記住這組面的拓樸關係，以後類似零件自動出現")}
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
@@ -1279,7 +1279,7 @@ export function V3AagWorkbenchPanel({
                               }}
                             >
                               <Save size={9} />
-                              <span>存為示範規則</span>
+                              <span>{t("存為示範規則")}</span>
                             </button>
                           )}
                         </div>
@@ -1296,7 +1296,7 @@ export function V3AagWorkbenchPanel({
                           fontFamily: 'monospace',
                           whiteSpace: 'nowrap',
                         }}
-                        title={rec?.reasoning || '點擊展開調整公差'}
+                        title={t(rec?.reasoning) || t("點擊展開調整公差")}
                       >
                         {tolStr}
                       </span>
@@ -1312,7 +1312,7 @@ export function V3AagWorkbenchPanel({
                           })
                         }
                         style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 2 }}
-                        title="展開公差與視圖設定"
+                        title={t("展開公差與視圖設定")}
                       >
                         {isExp ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                       </button>
@@ -1322,7 +1322,7 @@ export function V3AagWorkbenchPanel({
                       <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                           <label style={{ display: 'flex', flexDirection: 'column', gap: 2, color: '#a3a3a3', fontSize: 10 }}>
-                            <span>標註視圖</span>
+                            <span>{t("標註視圖")}</span>
                             <select
                               value={ov.view || it.preferred_view}
                               onChange={(e) => updateOverride(it.intent_id, { view: e.target.value })}
@@ -1337,13 +1337,13 @@ export function V3AagWorkbenchPanel({
                           </label>
 
                           <label style={{ display: 'flex', flexDirection: 'column', gap: 2, color: '#a3a3a3', fontSize: 10 }}>
-                            <span>配合機能 (Fit Function)</span>
+                            <span>{t("配合機能 (Fit Function)")}</span>
                             <select
                               value={ov.fit_function || 'AUTO'}
                               onChange={(e) => updateOverride(it.intent_id, { fit_function: e.target.value })}
                               style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '3px 5px' }}
                             >
-                              <option value="AUTO">自動依幾何判斷</option>
+                              <option value="AUTO">{t("自動依幾何判斷")}</option>
                               {Object.entries(analysis?.fit_options || {}).map(([fk, fv]) => (
                                 <option key={fk} value={fk}>
                                   {fv}
@@ -1357,7 +1357,7 @@ export function V3AagWorkbenchPanel({
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                           <Sliders size={11} color="#a3a3a3" />
                           <select
-                            aria-label="公差模式"
+                            aria-label={t("公差模式")}
                             value={tolCfg?.mode || 'NONE'}
                             onChange={(e) => {
                               const mode = e.target.value;
@@ -1373,10 +1373,10 @@ export function V3AagWorkbenchPanel({
                             }}
                             style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 10, padding: '3px 5px' }}
                           >
-                            <option value="NONE">一般公差</option>
-                            <option value="SYMMETRIC">對稱 (±)</option>
-                            <option value="BILATERAL">雙邊/單邊 (+ / -)</option>
-                            <option value="ISO_FIT">ISO 配合 (H7/g6)</option>
+                            <option value="NONE">{t("一般公差")}</option>
+                            <option value="SYMMETRIC">{t("對稱 (±)")}</option>
+                            <option value="BILATERAL">{t("雙邊/單邊 (+ / -)")}</option>
+                            <option value="ISO_FIT">{t("ISO 配合 (H7/g6)")}</option>
                           </select>
 
                           {tolCfg?.mode === 'SYMMETRIC' && (
@@ -1399,7 +1399,7 @@ export function V3AagWorkbenchPanel({
                                     tolerance_config: { ...tolCfg, mode: 'BILATERAL', upper_dev: parseFloat(e.target.value) || 0 },
                                   })
                                 }
-                                title="上偏差 (mm)"
+                                title={t("上偏差 (mm)")}
                                 style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#86efac', fontSize: 11, padding: '2px 5px' }}
                               />
                               <input
@@ -1411,7 +1411,7 @@ export function V3AagWorkbenchPanel({
                                     tolerance_config: { ...tolCfg, mode: 'BILATERAL', lower_dev: parseFloat(e.target.value) || 0 },
                                   })
                                 }
-                                title="下偏差 (mm)"
+                                title={t("下偏差 (mm)")}
                                 style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#fca5a5', fontSize: 11, padding: '2px 5px' }}
                               />
                             </>
@@ -1435,10 +1435,10 @@ export function V3AagWorkbenchPanel({
                           <div style={{ background: '#121212', border: '1px solid #262626', borderRadius: 3, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 5 }}>
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10 }}>
                               <span style={{ color: tierStyle.text, fontWeight: 600 }}>
-                                {tierLabel(rec.tier_level)} · 信心 {Math.round((rec.confidence || 0) * 100)}%
+                                {tierLabel(rec.tier_level)} {t("· 信心")} {Math.round((rec.confidence || 0) * 100)}%
                               </span>
                             </div>
-                            <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{rec.reasoning}</div>
+                            <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{t(rec.reasoning)}</div>
 
                             {rec.alternatives && rec.alternatives.length > 0 && (
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -1457,7 +1457,7 @@ export function V3AagWorkbenchPanel({
                                       cursor: 'pointer',
                                     }}
                                   >
-                                    改用 {alt.tolerance_str}
+                                    {t("改用")} {alt.tolerance_str}
                                   </button>
                                 ))}
                               </div>
@@ -1465,7 +1465,7 @@ export function V3AagWorkbenchPanel({
 
                             {rec.reference_cases && rec.reference_cases.length > 0 && (
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 3, borderTop: '1px solid #262626', paddingTop: 4 }}>
-                                <span style={{ fontSize: 10, color: '#737373' }}>歷史溯源案例：</span>
+                                <span style={{ fontSize: 10, color: '#737373' }}>{t("歷史溯源案例：")}</span>
                                 {rec.reference_cases.slice(0, 3).map((rc, idx) => (
                                   <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#d4d4d4' }}>
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1483,7 +1483,7 @@ export function V3AagWorkbenchPanel({
                                         }
                                         style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
                                       >
-                                        原圖
+                                        {t("原圖")}
                                       </button>
                                     )}
                                   </div>
@@ -1506,15 +1506,15 @@ export function V3AagWorkbenchPanel({
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 11, color: '#d4d4d4' }}>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
               <input type="checkbox" checked={includeSection} onChange={(e) => setIncludeSection(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>含剖面視圖</span>
+              <span>{t("含剖面視圖")}</span>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
               <input type="checkbox" checked={simplifiedViews} onChange={(e) => setSimplifiedViews(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>精簡視圖</span>
+              <span>{t("精簡視圖")}</span>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#93c5fd' }}>
               <input type="checkbox" checked={archiveToPersonal} onChange={(e) => setArchiveToPersonal(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>出圖並歸檔學習（記住我的選取與公差）</span>
+              <span>{t("出圖並歸檔學習（記住我的選取與公差）")}</span>
             </label>
           </div>
 
@@ -1541,8 +1541,8 @@ export function V3AagWorkbenchPanel({
             {isRendering ? <Loader2 size={15} className="animate-spin" /> : <FileOutput size={15} />}
             <span>
               {isRendering
-                ? 'V3 AAG 正在生成 1:1 工程圖並執行碰撞稽核...'
-                : `生成 V3 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
+                ? t("V3 AAG 正在生成 1:1 工程圖並執行碰撞稽核...")
+                : t("生成 V3 工程圖（已選 {0} 項特徵）", [selectedIntentIds.size])}
             </span>
           </button>
         </div>
@@ -1579,20 +1579,20 @@ export function V3AagWorkbenchPanel({
             <div style={{ padding: '10px 14px', borderBottom: '1px solid #262626', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {previewRefModal.title}
+                  {t(previewRefModal.title)}
                 </div>
-                <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>{previewRefModal.subtitle}</div>
+                <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>{t(previewRefModal.subtitle)}</div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 3, background: '#262626', border: '1px solid #404040', borderRadius: 4, padding: '2px 4px' }}>
-                  <button type="button" onClick={() => setModalZoom((z) => Math.max(0.4, +(z - 0.25).toFixed(2)))} title="縮小" style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
+                  <button type="button" onClick={() => setModalZoom((z) => Math.max(0.4, +(z - 0.25).toFixed(2)))} title={t("縮小")} style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
                     <ZoomOut size={13} />
                   </button>
                   <span style={{ fontSize: 11, color: '#e5e5e5', minWidth: 40, textAlign: 'center' }}>{Math.round(modalZoom * 100)}%</span>
-                  <button type="button" onClick={() => setModalZoom((z) => Math.min(6.0, +(z + 0.25).toFixed(2)))} title="放大" style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
+                  <button type="button" onClick={() => setModalZoom((z) => Math.min(6.0, +(z + 0.25).toFixed(2)))} title={t("放大")} style={{ background: 'none', border: 'none', color: '#d4d4d4', cursor: 'pointer', padding: '2px 4px' }}>
                     <ZoomIn size={13} />
                   </button>
-                  <button type="button" onClick={() => { setModalZoom(1); setModalPan({ x: 0, y: 0 }); }} title="重置縮放" style={{ background: '#171717', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer', fontSize: 10, padding: '2px 6px' }}>
+                  <button type="button" onClick={() => { setModalZoom(1); setModalPan({ x: 0, y: 0 }); }} title={t("重置縮放")} style={{ background: '#171717', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer', fontSize: 10, padding: '2px 6px' }}>
                     1x
                   </button>
                 </div>
@@ -1615,7 +1615,7 @@ export function V3AagWorkbenchPanel({
                     }}
                     style={{ background: '#1e3a8a', border: '1px solid #2563eb', borderRadius: 4, color: '#dbeafe', padding: '4px 9px', cursor: 'pointer', fontSize: 11 }}
                   >
-                    {previewRefModal.altLabel}
+                    {t(previewRefModal.altLabel)}
                   </button>
                 )}
                 <a
@@ -1625,7 +1625,7 @@ export function V3AagWorkbenchPanel({
                   style={{ background: '#2563eb', borderRadius: 4, color: '#ffffff', padding: '4px 9px', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600 }}
                 >
                   <ExternalLink size={12} />
-                  <span>新分頁開啟</span>
+                  <span>{t("新分頁開啟")}</span>
                 </a>
                 <button
                   type="button"
@@ -1633,7 +1633,7 @@ export function V3AagWorkbenchPanel({
                   style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11 }}
                 >
                   <X size={13} />
-                  <span>關閉</span>
+                  <span>{t("關閉")}</span>
                 </button>
               </div>
             </div>
@@ -1667,7 +1667,7 @@ export function V3AagWorkbenchPanel({
             >
               <img
                 src={previewRefModal.url}
-                alt={previewRefModal.title}
+                alt={t(previewRefModal.title)}
                 draggable={false}
                 style={{
                   width: '100%',
@@ -1717,17 +1717,17 @@ export function V3AagWorkbenchPanel({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
                   <Copy size={14} color="#2563eb" />
                   <span>
-                    套用力致發行原圖規則：{companyApplyModal.preview.part_name}
+                    {t("套用力致發行原圖規則：")}{companyApplyModal.preview.part_name}
                     {companyApplyModal.preview.title_raw ? ` (${companyApplyModal.preview.title_raw})` : ''}
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 3 }}>
-                  已自動對應 <strong style={{ color: '#86efac' }}>{companyApplyModal.preview.matched_count}</strong> 項 3D 驗證特徵
+                  {t("已自動對應")} <strong style={{ color: '#86efac' }}>{companyApplyModal.preview.matched_count}</strong> {t("項 3D 驗證特徵")}
                   {companyApplyModal.preview.unmatched_count > 0
-                    ? ` · 另有 ${companyApplyModal.preview.unmatched_count} 項原圖尺寸未對應（可自由點面補選）`
-                    : ' · 全部原圖標註已對應完成'}
+                    ? t(" · 另有 {0} 項原圖尺寸未對應（可自由點面補選）", [companyApplyModal.preview.unmatched_count])
+                    : t(" · 全部原圖標註已對應完成")}
                   {companyApplyModal.preview.material_process && companyApplyModal.preview.material_process !== 'UNKNOWN'
-                    ? ` · 原圖製程 ${companyApplyModal.preview.material_process}`
+                    ? t(" · 原圖製程 {0}", [companyApplyModal.preview.material_process])
                     : ''}
                 </div>
               </div>
@@ -1742,7 +1742,7 @@ export function V3AagWorkbenchPanel({
 
             <div style={{ flex: 1, overflowY: 'auto', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: '#a3a3a3' }}>
-                <span>已勾選 {companyApplyModal.checkedIntentIds.size} / {companyApplyModal.preview.matched_items.length} 項對應特徵</span>
+                <span>{t("已勾選")} {companyApplyModal.checkedIntentIds.size} / {companyApplyModal.preview.matched_items.length} {t("項對應特徵")}</span>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
                     type="button"
@@ -1753,7 +1753,7 @@ export function V3AagWorkbenchPanel({
                     }
                     style={{ padding: '2px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
                   >
-                    全選
+                    {t("全選")}
                   </button>
                   <button
                     type="button"
@@ -1762,14 +1762,14 @@ export function V3AagWorkbenchPanel({
                     }
                     style={{ padding: '2px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 10, cursor: 'pointer' }}
                   >
-                    清空
+                    {t("清空")}
                   </button>
                 </div>
               </div>
 
               {companyApplyModal.preview.matched_items.length === 0 ? (
                 <div style={{ padding: 16, textAlign: 'center', color: '#a3a3a3', fontSize: 12 }}>
-                  此原圖與目前 3D 模型的幾何特徵差異較大，未找到自動對應項目。
+                  {t("此原圖與目前 3D 模型的幾何特徵差異較大，未找到自動對應項目。")}
                 </div>
               ) : (
                 companyApplyModal.preview.matched_items.map((m) => {
@@ -1809,8 +1809,8 @@ export function V3AagWorkbenchPanel({
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span style={{ fontWeight: 600, color: '#f5f5f5' }}>{m.intent_name}</span>
                             <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>
-                              本件 {Number(m.model_nominal).toFixed(2)}
-                              {m.source_nominal != null ? ` ← 原圖 ${m.source_prefix || ''}${Number(m.source_nominal).toFixed(2)}` : ''}
+                              {t("本件")} {Number(m.model_nominal).toFixed(2)}
+                              {m.source_nominal != null ? t(" ← 原圖 {0}{1}", [m.source_prefix || '', Number(m.source_nominal).toFixed(2)]) : ''}
                             </span>
                             {m.is_critical_cpk && (
                               <span style={{ fontSize: 9, padding: '1px 4px', borderRadius: 2, background: '#7c2d12', color: '#fed7aa', fontWeight: 700 }}>
@@ -1818,7 +1818,7 @@ export function V3AagWorkbenchPanel({
                               </span>
                             )}
                           </div>
-                          {m.match_label && <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 1 }}>{m.match_label}</div>}
+                          {m.match_label && <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 1 }}>{t(m.match_label)}</div>}
                         </div>
                       </div>
                       <span style={{ fontFamily: 'monospace', fontSize: 10, padding: '2px 6px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: m.has_explicit_tol ? '#86efac' : '#a3a3a3', whiteSpace: 'nowrap' }}>
@@ -1839,13 +1839,13 @@ export function V3AagWorkbenchPanel({
                     style={{ background: 'none', border: 'none', color: '#a3a3a3', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, padding: 0 }}
                   >
                     {companyApplyModal.showUnmatched ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <span>未自動對應之原圖尺寸 ({companyApplyModal.preview.unmatched_cases.length} 項)</span>
+                    <span>{t("未自動對應之原圖尺寸 (")}{companyApplyModal.preview.unmatched_cases.length} {t("項)")}</span>
                   </button>
                   {companyApplyModal.showUnmatched && (
                     <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
                       {companyApplyModal.preview.unmatched_cases.slice(0, 12).map((u, idx) => (
                         <div key={idx} style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 7px', background: '#141414', border: '1px solid #262626', borderRadius: 3 }}>
-                          {u.source_prefix || ''}{u.source_nominal != null ? Number(u.source_nominal).toFixed(2) : ''} · {u.tolerance_str || '一般公差'} · {u.dimension_category || u.source_role}
+                          {u.source_prefix || ''}{u.source_nominal != null ? Number(u.source_nominal).toFixed(2) : ''} · {u.tolerance_str || t("一般公差")} · {u.dimension_category || u.source_role}
                         </div>
                       ))}
                     </div>
@@ -1860,7 +1860,7 @@ export function V3AagWorkbenchPanel({
                 onClick={() => setCompanyApplyModal(null)}
                 style={{ padding: '6px 12px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', fontSize: 11, cursor: 'pointer' }}
               >
-                取消
+                {t("取消")}
               </button>
               <button
                 type="button"
@@ -1868,7 +1868,7 @@ export function V3AagWorkbenchPanel({
                 onClick={() => confirmApplyCompanyModal('merge')}
                 style={{ padding: '6px 12px', background: '#262626', border: '1px solid #2563eb', borderRadius: 4, color: '#93c5fd', fontSize: 11, fontWeight: 600, cursor: companyApplyModal.checkedIntentIds.size === 0 ? 'not-allowed' : 'pointer' }}
               >
-                疊加至目前勾選 ({companyApplyModal.checkedIntentIds.size})
+                {t("疊加至目前勾選 (")}{companyApplyModal.checkedIntentIds.size})
               </button>
               <button
                 type="button"
@@ -1876,7 +1876,7 @@ export function V3AagWorkbenchPanel({
                 onClick={() => confirmApplyCompanyModal('replace')}
                 style={{ padding: '6px 14px', background: '#2563eb', border: 'none', borderRadius: 4, color: '#ffffff', fontSize: 11, fontWeight: 600, cursor: companyApplyModal.checkedIntentIds.size === 0 ? 'not-allowed' : 'pointer' }}
               >
-                取代目前勾選並套用 ({companyApplyModal.checkedIntentIds.size})
+                {t("取代目前勾選並套用 (")}{companyApplyModal.checkedIntentIds.size})
               </button>
             </div>
           </div>
@@ -1911,7 +1911,7 @@ export function V3AagWorkbenchPanel({
             <div style={{ padding: '12px 14px', borderBottom: '1px solid #262626', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
                 <UserCheck size={15} color="#2563eb" />
-                <span>我的個人學習記憶庫（僅本人可見）</span>
+                <span>{t("我的個人學習記憶庫（僅本人可見）")}</span>
               </div>
               <button type="button" onClick={() => setMemoryDrawerOpen(false)} style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', padding: 4, cursor: 'pointer' }}>
                 <X size={14} />
@@ -1919,10 +1919,10 @@ export function V3AagWorkbenchPanel({
             </div>
             <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               {isLoadingCases ? (
-                <div style={{ color: '#a3a3a3', fontSize: 12, padding: 16 }}>載入個人歸檔案例中...</div>
+                <div style={{ color: '#a3a3a3', fontSize: 12, padding: 16 }}>{t("載入個人歸檔案例中...")}</div>
               ) : personalCases.length === 0 ? (
                 <div style={{ color: '#a3a3a3', fontSize: 12, padding: 16, lineHeight: 1.6 }}>
-                  目前尚未累積個人歸檔公差。勾選下方「出圖並歸檔學習」並生成工程圖後，系統就會自動記住您的公差與特徵偏好。
+                  {t("目前尚未累積個人歸檔公差。勾選下方「出圖並歸檔學習」並生成工程圖後，系統就會自動記住您的公差與特徵偏好。")}
                 </div>
               ) : (
                 personalCases.map((pc) => (
@@ -1932,13 +1932,13 @@ export function V3AagWorkbenchPanel({
                         {pc.part_name} · {pc.measurement_role} ({pc.nominal_value} mm)
                       </div>
                       <div style={{ fontSize: 11, color: '#93c5fd', marginTop: 2 }}>
-                        公差：{formatV3Tolerance(pc.tolerance_config)} · 採用 {pc.adopted_count} 次 · {pc.part_family}
+                        {t("公差：")}{formatV3Tolerance(pc.tolerance_config)} {t("· 採用")} {pc.adopted_count} {t("次 ·")} {pc.part_family}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleDeletePersonalCase(pc.case_id)}
-                      title="刪除此筆記憶"
+                      title={t("刪除此筆記憶")}
                       style={{ padding: 5, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#fca5a5', cursor: 'pointer' }}
                     >
                       <Trash2 size={13} />
