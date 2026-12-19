@@ -2067,6 +2067,53 @@ def render_v3_drawing(
             ):
                 section_routed_ids.add(str(intent["intent_id"]))
 
+    def _is_intent_visible_in_hlr(intent_obj: dict[str, Any], view_name: str, vis_edges: Sequence[dict[str, Any]]) -> bool:
+        """Verify true OpenCASCADE HLR visibility before routing a feature to FRONT vs BACK view.
+
+        Prevents ISO-128 violations where an internal blind cavity feature (e.g. cup-bottom boss/bore
+        behind a solid closed back cap) has a back-half Z centroid yet is 100% occluded in BACK VIEW.
+        """
+        anc = (intent_obj.get("anchors_by_view") or {}).get(view_name)
+        if not anc or not vis_edges:
+            return False
+        dt = str(intent_obj.get("dim_type") or "").upper()
+        if dt == "DIAMETER" and anc.get("center") and anc.get("radius"):
+            cx, cy = float(anc["center"][0]), float(anc["center"][1])
+            rad = float(anc["radius"])
+            hits = 0
+            for e in vis_edges:
+                et = e.get("type")
+                if et == "circle":
+                    ec = e["center"]
+                    er = float(e.get("radius") or 0.0)
+                    if math.hypot(ec[0] - cx, ec[1] - cy) <= 0.40 and abs(er - rad) <= 0.40:
+                        return True
+                else:
+                    pts = e.get("points") or ([e["p1"], e["p2"]] if et == "line" else [])
+                    for px, py in pts:
+                        if abs(math.hypot(px - cx, py - cy) - rad) <= 0.30:
+                            hits += 1
+                            if hits >= 3:
+                                return True
+            return False
+        pt_ref = anc.get("p1") or anc.get("point") or anc.get("center")
+        if pt_ref and len(pt_ref) >= 2:
+            ax, ay = float(pt_ref[0]), float(pt_ref[1])
+            for e in vis_edges:
+                et = e.get("type")
+                if et == "circle":
+                    ec = e["center"]
+                    er = float(e.get("radius") or 0.0)
+                    if abs(math.hypot(ax - ec[0], ay - ec[1]) - er) <= 0.55:
+                        return True
+                else:
+                    pts = e.get("points") or ([e["p1"], e["p2"]] if et == "line" else [])
+                    for px, py in pts:
+                        if math.hypot(px - ax, py - ay) <= 0.55:
+                            return True
+            return False
+        return True
+
     # Check if non-section selections split naturally across BOTH front (+Z) and back (-Z) faces!
     front_side_cnt = 0
     back_side_cnt = 0
@@ -2101,14 +2148,27 @@ def render_v3_drawing(
             # Insert BACK VIEW cleanly right after FRONT VIEW
             f_idx = active_views.index("front")
             active_views.insert(f_idx + 1, "back")
+
+    projected = _project_views_safe(vp, shape, view_names=list(active_views))
+
+    # Filter back_routed_ids by TRUE HLR visibility (never route occluded cup-bottom features onto a solid closed back cap!)
+    if use_double_sided_back and "back" in projected and "front" in projected:
+        vis_front = projected["front"].get("visible") or []
+        vis_back = projected["back"].get("visible") or []
         for sel in selections:
             intent = intents_by_id.get(sel.get("intent_id")) or sel.get("intent")
             if not intent or str(intent["intent_id"]) in section_routed_ids:
                 continue
             if str(intent.get("face_side") or "").lower() == "back" and "back" in (intent.get("anchors_by_view") or {}):
-                back_routed_ids.add(str(intent["intent_id"]))
-
-    projected = _project_views_safe(vp, shape, view_names=list(active_views))
+                in_back = _is_intent_visible_in_hlr(intent, "back", vis_back)
+                if in_back:
+                    back_routed_ids.add(str(intent["intent_id"]))
+        if len(back_routed_ids) < 2:
+            back_routed_ids.clear()
+            use_double_sided_back = False
+            if "back" in active_views:
+                active_views.remove("back")
+                projected.pop("back", None)
 
     # Count dimensions on orthographic views to drop redundant unannotated side/edge views so scale stays crisp & large!
     effective_views = list(active_views)
