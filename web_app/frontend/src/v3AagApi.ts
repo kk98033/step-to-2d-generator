@@ -151,6 +151,14 @@ export interface V3SimilarDrawing {
   created_at: string;
 }
 
+export interface V3AssemblyHint {
+  recommended: boolean;
+  reason: string;
+  ref_drawing?: string;
+  ref_height_mm?: number;
+  part_height_mm?: number;
+}
+
 export interface V3AnalysisResponse {
   engine_id: string;
   model_id: string;
@@ -172,6 +180,7 @@ export interface V3AnalysisResponse {
   intents: V3DimensionIntent[];
   recommended_include_section?: boolean;
   recommended_section_reason?: string;
+  assembly_hint?: V3AssemblyHint;
   similar_drawings: V3SimilarDrawing[];
   material_options: Record<string, { label: string; general_linear_tol?: number }>;
   fit_options: Record<string, string>;
@@ -199,6 +208,8 @@ export interface V3ToleranceRecommendation {
   decision_status: string;
   confidence: number;
   reasoning: string;
+  is_general_tolerance_confirmed?: boolean;
+  matched_reference_drawing?: string;
   alternatives: V3ToleranceAlternative[];
   reference_cases: Array<{
     source: string;
@@ -339,23 +350,36 @@ export interface V3PersonalCaseItem {
   last_used_at: string;
 }
 
+export function normalizeV3ToleranceMode(mode?: string | null): 'NONE' | 'REFERENCE' | 'ISO_FIT' | 'SYMMETRIC' | 'BILATERAL' {
+  const m = String(mode || 'NONE').toUpperCase();
+  if (!m || m === 'NONE') return 'NONE';
+  if (m === 'REFERENCE') return 'REFERENCE';
+  if (m === 'ISO_FIT' || m === 'FIT') return 'ISO_FIT';
+  if (m === 'SYMMETRIC' || m === 'CUSTOM_SYMMETRIC') return 'SYMMETRIC';
+  if (m === 'BILATERAL' || m === 'UNILATERAL' || m === 'CUSTOM_LIMITS' || m === 'ASYMMETRIC' || m === 'GROOVE') {
+    return 'BILATERAL';
+  }
+  return 'NONE';
+}
+
 export function formatV3Tolerance(cfg?: V3ToleranceConfig | null): string {
   if (!cfg || !cfg.mode || cfg.mode === 'NONE') return '一般公差';
-  if (cfg.mode === 'REFERENCE') return '參考尺寸 ( )';
-  if (cfg.mode === 'ISO_FIT') {
+  const norm = normalizeV3ToleranceMode(cfg.mode);
+  if (norm === 'REFERENCE') return '參考尺寸 ( )';
+  if (norm === 'ISO_FIT') {
     const fc = cfg.fit_class || '';
     if (typeof cfg.upper_dev === 'number' && typeof cfg.lower_dev === 'number') {
       const up = `${cfg.upper_dev >= 0 ? '+' : ''}${cfg.upper_dev.toFixed(3)}`;
       const lo = `${cfg.lower_dev >= 0 ? '+' : ''}${cfg.lower_dev.toFixed(3)}`;
-      return `${fc} (${up}/${lo})`;
+      return fc ? `${fc} (${up}/${lo})` : `${up} / ${lo}`;
     }
     return fc || 'ISO_FIT';
   }
-  if (cfg.mode === 'SYMMETRIC') {
-    const d = typeof cfg.dev === 'number' ? cfg.dev : Math.abs(cfg.upper_dev ?? 0);
-    return `±${d.toFixed(d < 0.01 ? 3 : 2)}`;
+  if (norm === 'SYMMETRIC') {
+    const d = typeof cfg.dev === 'number' ? Math.abs(cfg.dev) : Math.abs(cfg.upper_dev ?? 0);
+    return `±${d.toFixed(d > 0 && d < 0.01 ? 3 : 2)}`;
   }
-  if (cfg.mode === 'BILATERAL' || cfg.mode === 'UNILATERAL') {
+  if (norm === 'BILATERAL') {
     const u = typeof cfg.upper_dev === 'number' ? cfg.upper_dev : 0;
     const l = typeof cfg.lower_dev === 'number' ? cfg.lower_dev : 0;
     const fmt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(Math.abs(v) > 0 && Math.abs(v) < 0.01 ? 3 : 2)}`;
@@ -447,6 +471,7 @@ export async function recommendV3Tolerances(payload: {
   fit_functions?: Record<string, string>;
   include_company_cases?: boolean;
   company_source?: string;
+  reference_drawing_file?: string;
 }): Promise<V3RecommendResponse> {
   const res = await axios.post<V3RecommendResponse>('/api/v3/recommend-tolerances', payload);
   return res.data;

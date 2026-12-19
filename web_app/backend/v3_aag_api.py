@@ -373,6 +373,140 @@ def save_demo_rule(
 # ---------------------------------------------------------------------------
 
 
+_ASSEMBLY_HINT_KEYWORDS = ("組合", "組件", "總成", "ASSY", "ASM", "ASSEMBLY")
+
+
+def _compute_assembly_hint(
+    result: Dict[str, Any],
+    part_id: str,
+    svc: V3EngineService,
+) -> Optional[Dict[str, Any]]:
+    """Detect when a single child part matches a historical assembly drawing whose envelope
+    height exceeds the child part's height with matching outer diameter, recommending a
+    switch to full-assembly mode (part_id='__full_assembly__').
+    """
+    if part_id == "__full_assembly__":
+        return None
+    similar = result.get("similar_drawings") or []
+    top_comp = next(
+        (m for m in similar if m.get("source_type") == "COMPANY_HISTORICAL"),
+        None,
+    )
+    if not top_comp:
+        return None
+    top_sim = float(top_comp.get("similarity") or 0.0)
+    if top_sim < 0.45:
+        return None
+
+    ref_drawing = str(top_comp.get("drawing_file") or top_comp.get("part_name") or "").strip()
+    if not ref_drawing:
+        return None
+    title_raw = str(top_comp.get("title_raw") or "")
+    combined_label = f"{title_raw} {ref_drawing}".upper()
+    is_assembly_label = any(kw in combined_label for kw in _ASSEMBLY_HINT_KEYWORDS)
+
+    # Measure child part height & outer diameter from AAG geometry
+    aag_size = (result.get("aag_summary") or {}).get("size") or []
+    if len(aag_size) != 3:
+        return None
+    sz = [float(v) for v in aag_size]
+    cls = result.get("classification") or {}
+    p_ax = cls.get("primary_axis")
+    if cls.get("is_rotationally_symmetric") and p_ax and len(p_ax) == 3:
+        ax_idx = max(range(3), key=lambda k: abs(float(p_ax[k])))
+        part_height_mm = sz[ax_idx]
+        part_od_mm = max(sz[k] for k in range(3) if k != ax_idx)
+    else:
+        s_sorted = sorted(sz)
+        part_height_mm = s_sorted[0]
+        part_od_mm = s_sorted[2]
+
+    # Query reference drawing's extracted dimensions (including general-tolerance dims)
+    ref_cases: List[Dict[str, Any]] = []
+    hstore = svc.tolerance._get_v3_hist_store()
+    if hstore is not None:
+        try:
+            _meta, ref_cases = hstore.get_drawing_cases(
+                ref_drawing, only_eligible=False, include_general_tol=True, include_reference=False
+            )
+        except Exception:
+            ref_cases = []
+    if not ref_cases:
+        ref_cases = [
+            {
+                "feature_role": str(s.get("measurement_role") or ""),
+                "nominal_value": float(s.get("nominal_value") or 0.0),
+                "dimension_category": "DIAMETER" if "diam" in str(s.get("measurement_role") or "").lower() else "LINEAR",
+            }
+            for s in (top_comp.get("selections") or [])
+        ]
+
+    ref_od_mm = 0.0
+    ref_height_mm = 0.0
+    for c in ref_cases:
+        nom = float(c.get("nominal_value") or 0.0)
+        if nom <= 0.0:
+            continue
+        role = str(c.get("feature_role") or "").lower()
+        cat = str(c.get("dimension_category") or "").upper()
+        if cat == "DIAMETER" or role in ("outer_diameter", "boss_od", "shaft_od"):
+            if nom > ref_od_mm:
+                ref_od_mm = nom
+        if role in ("overall_height", "step_height") or (
+            cat == "LINEAR" and role in ("overall_height", "overall_depth")
+        ):
+            if role == "overall_height" and nom > ref_height_mm:
+                ref_height_mm = nom
+    if ref_height_mm <= 0.0:
+        for c in ref_cases:
+            nom = float(c.get("nominal_value") or 0.0)
+            role = str(c.get("feature_role") or "").lower()
+            if role in ("step_height", "overall_length") and (ref_od_mm <= 0.0 or nom < 0.85 * ref_od_mm):
+                if nom > ref_height_mm:
+                    ref_height_mm = nom
+
+    diam_matches = (
+        ref_od_mm > 0.0
+        and part_od_mm > 0.0
+        and abs(ref_od_mm - part_od_mm) / max(ref_od_mm, part_od_mm, 1.0) <= 0.08
+    )
+    height_exceeds_115 = (
+        ref_height_mm > 0.0
+        and part_height_mm > 0.0
+        and ref_height_mm > 1.15 * part_height_mm
+    )
+
+    if height_exceeds_115 and diam_matches:
+        return {
+            "recommended": True,
+            "reason": (
+                f"最相似原圖 {ref_drawing} 外徑相符（約 {ref_od_mm:.1f} mm），"
+                f"但原圖軸向總高 {ref_height_mm:.2f} mm 大於目前單一零件高度 {part_height_mm:.2f} mm"
+                f"（{ref_height_mm / max(part_height_mm, 1e-6):.2f}x），建議切換至完整組合件模式。"
+            ),
+            "ref_drawing": ref_drawing,
+            "ref_height_mm": round(ref_height_mm, 2),
+            "part_height_mm": round(part_height_mm, 2),
+        }
+
+    if is_assembly_label and part_height_mm > 0.0 and (
+        (ref_height_mm > 1.05 * part_height_mm) or (diam_matches and top_sim < 0.85)
+    ):
+        return {
+            "recommended": True,
+            "reason": (
+                f"最相似原圖 {ref_drawing}"
+                + (f"（{title_raw}）" if title_raw else "")
+                + "為組合件圖面，目前僅選取單一子零件，建議切換至完整組合件模式以匹配完整尺寸。"
+            ),
+            "ref_drawing": ref_drawing,
+            "ref_height_mm": round(ref_height_mm if ref_height_mm > 0.0 else part_height_mm, 2),
+            "part_height_mm": round(part_height_mm, 2),
+        }
+
+    return None
+
+
 @router.post("/analyse")
 def analyse_part_v3(
     body: Dict[str, Any] = Body(...),
@@ -398,11 +532,13 @@ def analyse_part_v3(
         part_id=part_id,
         fn=_work,
     )
+    assembly_hint = _compute_assembly_hint(result, part_id, svc)
     return {
         "engine_id": ENGINE_ID,
         "model_id": model_id,
         "part_id": part_id,
         **result,
+        "assembly_hint": assembly_hint,
     }
 
 
@@ -441,6 +577,7 @@ def recommend_tolerances_v3(
     part_id = str(body.get("part_id") or "")
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
+    ref_dwg = body.get("reference_drawing_file")
     return svc.recommend_tolerances(
         stp_path,
         extra_intents=body.get("extra_intents") or (),
@@ -450,6 +587,7 @@ def recommend_tolerances_v3(
         fit_functions=body.get("fit_functions") or None,
         include_company_cases=bool(body.get("include_company_cases", True)),
         company_source=str(body.get("company_source") or "auto"),
+        reference_drawing_file=str(ref_dwg).strip() if ref_dwg else None,
     )
 
 

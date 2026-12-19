@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -876,17 +877,49 @@ class V3EngineService:
         fit_functions: dict[str, str] | None = None,
         include_company_cases: bool = True,
         company_source: str = "auto",
+        reference_drawing_file: str | None = None,
     ) -> dict[str, Any]:
         analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
         all_intents = list(analysis["intents"]) + list(extra_intents)
 
-        # Feed whole-model similar company drawings directly into tolerance precision scoring!
+        # Feed Top-5 whole-model similar company drawings directly into tolerance scoring
+        # (keep all with sim >= 0.35; no destructive 0.65 cutoff).
         similar_drawing_scores: dict[str, float] = {}
-        for m in analysis.get("similar_drawings") or []:
-            if m.get("source_type") != "COMPANY_HISTORICAL":
-                continue
+        ranked_similar_drawings: list[tuple[str, float, bool]] = []
+        seen_ranked_df: set[str] = set()
+
+        comp_similar = [
+            m for m in (analysis.get("similar_drawings") or [])
+            if m.get("source_type") == "COMPANY_HISTORICAL"
+        ]
+        ref_clean = str(reference_drawing_file or "").strip()
+        if ref_clean:
+            ref_stem = Path(ref_clean).stem
+            matched_sim = 0.0
+            matched_df = ref_clean
+            for m in comp_similar:
+                df_m = str(m.get("drawing_file") or "").strip()
+                pn_m = str(m.get("part_name") or "").strip()
+                if (
+                    df_m.lower() == ref_clean.lower()
+                    or pn_m.lower() == ref_stem.lower()
+                    or Path(df_m).stem.lower() == ref_stem.lower()
+                ):
+                    matched_sim = max(matched_sim, float(m.get("similarity") or 0.0))
+                    if df_m:
+                        matched_df = df_m
+            eff_sim = max(matched_sim, 0.95)
+            ranked_similar_drawings.append((matched_df, eff_sim, True))
+            seen_ranked_df.add(matched_df.lower())
+            seen_ranked_df.add(Path(matched_df).stem.lower())
+            similar_drawing_scores[matched_df] = max(similar_drawing_scores.get(matched_df, 0.0), eff_sim)
+            similar_drawing_scores[Path(matched_df).stem] = max(
+                similar_drawing_scores.get(Path(matched_df).stem, 0.0), eff_sim
+            )
+
+        for m in comp_similar[:5]:
             sim_v = float(m.get("similarity") or 0.0)
-            if sim_v < 0.65:
+            if sim_v < 0.35:
                 continue
             df = str(m.get("drawing_file") or "").strip()
             pn = str(m.get("part_name") or "").strip()
@@ -894,6 +927,12 @@ class V3EngineService:
                 similar_drawing_scores[df] = max(similar_drawing_scores.get(df, 0.0), sim_v)
             if pn:
                 similar_drawing_scores[pn] = max(similar_drawing_scores.get(pn, 0.0), sim_v)
+            key_df = (df or pn).lower()
+            key_stem = Path(df or pn).stem.lower()
+            if key_df and key_df not in seen_ranked_df and key_stem not in seen_ranked_df:
+                ranked_similar_drawings.append((df or pn, sim_v, False))
+                seen_ranked_df.add(key_df)
+                seen_ranked_df.add(key_stem)
 
         return self.tolerance.recommend_for_intents(
             all_intents,
@@ -905,6 +944,8 @@ class V3EngineService:
             include_company_cases=include_company_cases,
             company_source=company_source,
             similar_drawing_scores=similar_drawing_scores,
+            ranked_similar_drawings=ranked_similar_drawings,
+            reference_drawing_file=ref_clean or None,
         )
 
     def map_company_drawing_rules(
@@ -1179,11 +1220,26 @@ class V3EngineService:
         for _t_ord, _err, _rr, _np, ci, ii, tier_code, tier_label in exact_candidates:
             _try_bind_candidate(ci, ii, tier_code, tier_label)
 
-        # P0-4: Determine whether this company drawing is a high-fidelity twin (>=0.85 similarity OR
-        # >=8 exact nominal hits covering >=35% of the drawing's cases) before running TIER_C role transfer.
+        # P0-4 & GAP-02: Determine whether this company drawing is a high-fidelity twin
+        # (sim >= 0.85 OR exact normalized stem match OR >=8 exact nominal hits covering >=35%).
+        def _norm_stem_code(name: str) -> str:
+            s = Path(name).stem.upper()
+            s = re.sub(r"[-_]R\d{1,3}$", "", s)
+            if "-" in s:
+                segs = [seg for seg in s.split("-") if seg]
+                if len(segs) >= 2 and any(ch.isdigit() for ch in segs[-1]) and len(segs[-1]) >= 6:
+                    s = segs[-1]
+            return re.sub(r"[^A-Z0-9]", "", s)
+
+        step_code_norm = _norm_stem_code(str(step_path.name))
+        dwg_code_norm = _norm_stem_code(df_match)
+        is_exact_stem_twin = bool(
+            step_code_norm and dwg_code_norm and len(step_code_norm) >= 6 and step_code_norm == dwg_code_norm
+        )
         exact_hits_ab = len(matched_items)
         is_high_fidelity_twin = (
             drawing_sim >= 0.85
+            or is_exact_stem_twin
             or (exact_hits_ab >= 8 and (exact_hits_ab / max(len(dedup_cases), 1)) >= 0.35)
         )
 
@@ -1266,6 +1322,19 @@ class V3EngineService:
                     rm[tsig][0] += src_w
                     rm[tsig][1] += 1
 
+        def _donor_nominal_compatible(intent_nom: float, donor_row: dict[str, Any] | None) -> bool:
+            """Strict cross-size guard: never transfer a tolerance across incompatible nominal sizes
+            (e.g., copying a 37.6 mm bore tolerance onto a 2.95 mm hole).
+            """
+            if donor_row is None:
+                return False
+            donor_nom = float(donor_row.get("nominal_value") or 0.0)
+            if donor_nom <= 0.0 or intent_nom <= 0.0:
+                return False
+            diff = abs(intent_nom - donor_nom)
+            rel = diff / max(donor_nom, 1.0)
+            return rel <= 0.20 and diff <= 8.0
+
         def _pick_consensus_case(
             dim_t: str,
             target_roles_q: Sequence[str],
@@ -1280,17 +1349,21 @@ class V3EngineService:
                 bm = bucket_role_votes.get((tr, bkt_q))
                 if bm:
                     tot_w = sum(v[0] for v in bm.values())
-                    best_entry = max(bm.values(), key=lambda v: (v[0], v[1]))
-                    if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
-                        return best_entry[2]
+                    compat_entries = [v for v in bm.values() if _donor_nominal_compatible(nom_q, v[2])]
+                    if compat_entries:
+                        best_entry = max(compat_entries, key=lambda v: (v[0], v[1]))
+                        if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
+                            return best_entry[2]
             if allow_role_fallback:
                 for tr in target_roles_q:
                     rm = role_votes.get(tr)
                     if rm:
                         tot_w = sum(v[0] for v in rm.values())
-                        best_entry = max(rm.values(), key=lambda v: (v[0], v[1]))
-                        if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
-                            return best_entry[2]
+                        compat_entries = [v for v in rm.values() if _donor_nominal_compatible(nom_q, v[2])]
+                        if compat_entries:
+                            best_entry = max(compat_entries, key=lambda v: (v[0], v[1]))
+                            if best_entry[1] >= min_votes and (best_entry[0] / max(tot_w, 1e-6)) >= min_share:
+                                return best_entry[2]
             return None
 
         def _pick_sibling_exact_tol(dim_t: str, target_roles_q: Sequence[str], nom_q: float) -> dict[str, Any] | None:
@@ -1347,6 +1420,8 @@ class V3EngineService:
                 rn = float(r.get("nominal_value") or 0.0)
                 if rn <= 0.0 or _nominal_size_bucket(dim_t, rn) != bkt_q:
                     continue
+                if not _donor_nominal_compatible(nom_q, r):
+                    continue
                 tc_r = _hist_row_to_tol_config(r)
                 if tc_r.get("mode") in (None, "NONE"):
                     continue
@@ -1366,7 +1441,7 @@ class V3EngineService:
 
         # Refine matched_items cleanly:
         # - NEVER overwrite explicit tolerances on TIER_A_EXACT or TIER_B_NOMINAL (preserves exact Twin/Sibling hits!)
-        # - Fill single-drawing NONE gaps from Top-5 siblings first, then full 10,479-case same-family DB consensus!
+        # - Fill single-drawing NONE gaps from Top-5 siblings first, then same-family DB consensus!
         # - Refine TIER_C_ROLE_TRANSFER using size-bucketed consensus so tiny-hole fits don't leak onto large spans!
         for item in matched_items:
             if item["is_reference"]:
@@ -1400,7 +1475,7 @@ class V3EngineService:
                         i_dt_m, t_roles_m, i_nom_m, min_votes=4, min_share=0.55
                     )
 
-            if donor_override is not None:
+            if donor_override is not None and _donor_nominal_compatible(i_nom_m, donor_override):
                 tc_ov = _hist_row_to_tol_config(donor_override)
                 if tc_ov.get("mode") not in (None, "NONE"):
                     item["tolerance_config"] = tc_ov
@@ -1442,6 +1517,9 @@ class V3EngineService:
                 donor_case = _pick_consensus_case(
                     i_dt_s, target_roles_s, i_nom_s, min_votes=1, min_share=0.0, allow_role_fallback=True
                 )
+            # GAP-02 Cross-Size Donor Tolerance Guard: reject incompatible nominal transfers -> 一般公差
+            if donor_case is not None and not _donor_nominal_compatible(i_nom_s, donor_case):
+                donor_case = None
             if donor_case is not None:
                 tol_cfg_s = _hist_row_to_tol_config(donor_case)
                 tol_str_s = format_tolerance_value(tol_cfg_s, display_format=display_format)
@@ -1483,38 +1561,155 @@ class V3EngineService:
                 used_linear_axis_noms.append((ax_t, i_nom_s))
             return True
 
-        # Universal Mandatory Envelope Guarantee (runs for EVERY blind/variant model regardless of drawing_sim!):
-        # Ensures primary W x H x D (for plates/housings) or true blade-tip OD + axial height (for impellers, X/Y/Z axis-agnostic)
-        # are NEVER silently dropped just because the matched sibling had a slightly different outer size!
+        # GAP-02 Tiered Semantic Core Supplement Guard:
+        # 1) High-Fidelity Twin Mode (sim >= 0.85 OR exact stem match OR strong exact hit coverage):
+        #    NEVER inject phantom TIER_S diameters/heights not in the matched drawing!
+        #    Only apply minimal emergency envelope fallback if overall_od / overall_height (or L/W/H)
+        #    had ZERO GT matches at all.
+        # 2) Medium-Similarity Mode (0.50 <= sim < 0.85 and ref_dim_count >= 5):
+        #    Restrict TIER_S strictly to primary envelope features (overall_od, overall_height,
+        #    single primary bore_id if none matched; or L/W/H for housings/frames) — NEVER dump
+        #    5-7 arbitrary secondary stepped hub/ring diameters!
+        # 3) Low-Similarity / Sparse Mode (sim < 0.50 or ref_dim_count < 5):
+        #    Supplement primary envelope + disciplined structural features (capped).
         part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
         axial_overall_role = _axial_overall_role_for_axis(p_ax_vec)
-        if part_fam_cur == "IMPELLER_BLADE":
-            mandatory_roles = {"REVOLVED_ENVELOPE_OD", axial_overall_role, "ANNULAR_OVERALL_HEIGHT"}
-        elif part_fam_cur == "SHAFT":
-            mandatory_roles = {"SHAFT_OVERALL_LENGTH"}
+        ref_dim_count = len(dedup_cases)
+
+        def _has_matched_od() -> bool:
+            return any(
+                str(m.get("dim_type") or "").upper() == "DIAMETER"
+                and (
+                    str(m.get("intent_role") or "").upper()
+                    in ("REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER", "SHAFT_SEGMENT_DIAMETER")
+                    or str(m.get("source_role") or "").lower() in ("outer_diameter", "shaft_od", "shaft_journal")
+                )
+                for m in matched_items
+            )
+
+        def _has_matched_axial_height() -> bool:
+            return any(
+                str(m.get("intent_role") or "").upper()
+                in (axial_overall_role, "ANNULAR_OVERALL_HEIGHT", "SHAFT_OVERALL_LENGTH")
+                or str(m.get("source_role") or "").lower() in ("overall_height", "overall_length")
+                for m in matched_items
+            )
+
+        def _has_matched_bore() -> bool:
+            return any(
+                str(m.get("dim_type") or "").upper() == "DIAMETER"
+                and (
+                    any(k in str(m.get("intent_role") or "").upper() for k in ("INNER", "BORE", "HOLE"))
+                    or str(m.get("source_role") or "").lower() in ("bore_id", "bearing_bore", "mounting_hole")
+                )
+                for m in matched_items
+            )
+
+        def _has_matched_overall_lwh() -> bool:
+            return any(
+                str(m.get("intent_role") or "").upper()
+                in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z")
+                for m in matched_items
+            ) or (_has_matched_od() and _has_matched_axial_height())
+
+        def _supplement_single_best_role(roles_priority: Sequence[str], tier_lbl: str) -> bool:
+            for r_target in roles_priority:
+                cands = [
+                    (ii, it)
+                    for ii, it in enumerate(verified_intents)
+                    if ii not in used_intents and str(it.get("measurement_role") or "").upper() == r_target
+                ]
+                if cands:
+                    # Pick the largest primary nominal (with priority tie-break)
+                    cands.sort(
+                        key=lambda pair: (
+                            -float(pair[1].get("nominal_value") or 0.0),
+                            -int(pair[1].get("priority") or 0),
+                        )
+                    )
+                    for ii_b, it_b in cands:
+                        if _append_core_supplement(ii_b, it_b, tier_lbl=tier_lbl):
+                            return True
+            return False
+
+        if is_high_fidelity_twin:
+            # High-fidelity twin: ONLY emergency envelope fallback if completely missing from GT matches
+            if part_fam_cur in ("IMPELLER_BLADE", "CASING_RING"):
+                if not _has_matched_od():
+                    _supplement_single_best_role(
+                        ("REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底"
+                    )
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(
+                        (axial_overall_role, "ANNULAR_OVERALL_HEIGHT"), tier_lbl="主包絡保底"
+                    )
+            elif part_fam_cur == "SHAFT":
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
+                if not _has_matched_od():
+                    _supplement_single_best_role(("SHAFT_SEGMENT_DIAMETER", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底")
+            else:
+                if not _has_matched_overall_lwh():
+                    for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
+                        _supplement_single_best_role((r_env,), tier_lbl="主包絡保底")
+        elif drawing_sim >= 0.50 and ref_dim_count >= 5:
+            # Medium-similarity mode: primary envelope ONLY (overall_od, overall_height, single primary bore_id;
+            # or L/W/H for housings/frames) — never dump arbitrary secondary stepped diameters!
+            if part_fam_cur in ("IMPELLER_BLADE", "CASING_RING"):
+                if not _has_matched_od():
+                    _supplement_single_best_role(
+                        ("REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底"
+                    )
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(
+                        (axial_overall_role, "ANNULAR_OVERALL_HEIGHT"), tier_lbl="主包絡保底"
+                    )
+                if not _has_matched_bore():
+                    _supplement_single_best_role(
+                        ("ANNULAR_INNER_DIAMETER", "BEARING_BORE", "HOLE_DIAMETER"), tier_lbl="主包絡保底"
+                    )
+            elif part_fam_cur == "SHAFT":
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
+                if not _has_matched_od():
+                    _supplement_single_best_role(("SHAFT_SEGMENT_DIAMETER", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底")
+            else:
+                for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
+                    if not any(str(m.get("intent_role") or "").upper() == r_env for m in matched_items):
+                        _supplement_single_best_role((r_env,), tier_lbl="主包絡保底")
         else:
-            mandatory_roles = {"OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"}
+            # Low-similarity / sparse source drawing (< 0.50 sim or < 5 ref dims):
+            # Guarantee primary envelope + disciplined core structural features (capped).
+            if part_fam_cur in ("IMPELLER_BLADE", "CASING_RING"):
+                if not _has_matched_od():
+                    _supplement_single_best_role(
+                        ("REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底"
+                    )
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(
+                        (axial_overall_role, "ANNULAR_OVERALL_HEIGHT"), tier_lbl="主包絡保底"
+                    )
+                if not _has_matched_bore():
+                    _supplement_single_best_role(
+                        ("ANNULAR_INNER_DIAMETER", "BEARING_BORE"), tier_lbl="主包絡保底"
+                    )
+            elif part_fam_cur == "SHAFT":
+                if not _has_matched_axial_height():
+                    _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
+            else:
+                for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
+                    if not any(str(m.get("intent_role") or "").upper() == r_env for m in matched_items):
+                        _supplement_single_best_role((r_env,), tier_lbl="主包絡保底")
 
-        for ii, it in enumerate(verified_intents):
-            if ii in used_intents:
-                continue
-            mr = str(it.get("measurement_role") or "").upper()
-            if mr in mandatory_roles:
-                _append_core_supplement(ii, it, tier_lbl="主包絡保底")
-
-        # Cross-Model Semantic Core Supplement (S2):
-        # When applying a sibling (not high-fidelity twin and sim < 0.80) OR a sparse source drawing (< 12 matched items),
-        # supplement the new 3D part's OWN primary structural features (mounting holes, main bore, plate thickness)!
-        if (not is_high_fidelity_twin and drawing_sim < 0.80) or len(matched_items) < 12:
             core_roles = {
                 "OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z",
-                "PLANAR_WALL_THICKNESS", "ANNULAR_OUTER_DIAMETER", "ANNULAR_INNER_DIAMETER",
-                "REVOLVED_ENVELOPE_OD", "PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER",
+                "PLANAR_WALL_THICKNESS", "REVOLVED_ENVELOPE_OD",
+                "PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER",
                 "HOLE_PATTERN_PITCH", "HOLE_PATTERN_PCD", "HOLE_PATTERN_ANGLE",
             }
             supp_added = 0
             supp_wall_added = 0
-            supp_cap = 8 if (not is_high_fidelity_twin and drawing_sim < 0.80) else 6
+            supp_cap = 5
             for ii, it in enumerate(verified_intents):
                 if ii in used_intents or supp_added >= supp_cap:
                     continue

@@ -230,6 +230,76 @@ def _reject_heavy_work_during_exclusive_stress_test() -> None:
 def _resolve_part_step_for_v3(model_id: str, part_id: str) -> Path:
     output_dir = _safe_output_dir(model_id)
     _safe_part_id(part_id)
+    model_stem = model_id[:-6] if model_id.endswith("_batch") else model_id
+
+    if part_id == "__full_assembly__":
+        full_candidates: List[str] = [
+            os.path.join(MODELS_DIR, f"{model_id}.stp"),
+            os.path.join(MODELS_DIR, f"{model_id}.step"),
+            os.path.join(MODELS_DIR, f"{model_stem}.stp"),
+            os.path.join(MODELS_DIR, f"{model_stem}.step"),
+        ]
+        # Check registered user-uploaded source STEP (MODELS_DIR/_users/<owner>/<job>/<filename>)
+        try:
+            registration = identity_store.model_registration(model_id)
+        except Exception:
+            registration = None
+        if registration:
+            owner_id = str(registration.get("owner_user_id") or "")
+            source_filename = os.path.basename(str(registration.get("source_filename") or ""))
+            owner_root = os.path.join(MODELS_DIR, "_users", owner_id)
+            if owner_id and source_filename and os.path.isdir(owner_root):
+                full_candidates.append(os.path.join(owner_root, source_filename))
+                job_hint = model_stem.rsplit("_", 1)[-1].lower() if "_" in model_stem else ""
+                for child in os.listdir(owner_root):
+                    child_path = os.path.join(owner_root, child)
+                    if os.path.isdir(child_path) and job_hint and child.lower().startswith(job_hint):
+                        full_candidates.append(os.path.join(child_path, source_filename))
+                for root, _dirs, files in os.walk(owner_root):
+                    if source_filename in files:
+                        full_candidates.append(os.path.join(root, source_filename))
+
+        # Check retained full-assembly copy exported during assembly decomposition
+        full_candidates.extend([
+            os.path.join(output_dir, "_parts", "_full_assembly.stp"),
+            os.path.join(output_dir, "_parts", "_full_assembly.step"),
+            os.path.join(output_dir, "_full_assembly.stp"),
+            os.path.join(output_dir, "_full_assembly.step"),
+        ])
+
+        # Fallback scan of MODELS_DIR (root and _users subdirs) for stem / hash-prefix matches
+        base_prefix = model_stem.rsplit("_", 1)[0] if "_" in model_stem else model_stem
+        stem_targets = {s.lower() for s in (model_id, model_stem, base_prefix) if s}
+        job_hint = model_stem.rsplit("_", 1)[-1].lower() if "_" in model_stem else ""
+        if os.path.isdir(MODELS_DIR):
+            for entry in os.listdir(MODELS_DIR):
+                p = os.path.join(MODELS_DIR, entry)
+                if os.path.isfile(p):
+                    st, ext = os.path.splitext(entry)
+                    if ext.lower() in {".stp", ".step"} and st.lower() in stem_targets:
+                        full_candidates.append(p)
+            users_root = os.path.join(MODELS_DIR, "_users")
+            if os.path.isdir(users_root):
+                prioritized: List[str] = []
+                secondary: List[str] = []
+                for root, _dirs, files in os.walk(users_root):
+                    dir_name = os.path.basename(root).lower()
+                    for fn in files:
+                        st, ext = os.path.splitext(fn)
+                        if ext.lower() in {".stp", ".step"} and st.lower() in stem_targets:
+                            fp = os.path.join(root, fn)
+                            if job_hint and dir_name.startswith(job_hint):
+                                prioritized.append(fp)
+                            else:
+                                secondary.append(fp)
+                full_candidates.extend(prioritized)
+                full_candidates.extend(secondary)
+
+        hit = next((p for p in full_candidates if os.path.isfile(p)), None)
+        if not hit:
+            raise HTTPException(status_code=404, detail=f"Full-assembly STEP file for {model_id} not found")
+        return Path(hit)
+
     stp_candidates = [
         os.path.join(output_dir, "_parts", f"{part_id}.stp"),
         os.path.join(output_dir, "_parts", f"{part_id}.step"),
@@ -237,8 +307,8 @@ def _resolve_part_step_for_v3(model_id: str, part_id: str) -> Path:
         os.path.join(output_dir, f"{part_id}.step"),
         os.path.join(MODELS_DIR, f"{model_id}.stp"),
         os.path.join(MODELS_DIR, f"{model_id}.step"),
-        os.path.join(MODELS_DIR, f"{model_id.replace('_batch', '')}.stp"),
-        os.path.join(MODELS_DIR, f"{model_id.replace('_batch', '')}.step"),
+        os.path.join(MODELS_DIR, f"{model_stem}.stp"),
+        os.path.join(MODELS_DIR, f"{model_stem}.step"),
     ]
     hit = next((p for p in stp_candidates if os.path.exists(p)), None)
     if not hit:

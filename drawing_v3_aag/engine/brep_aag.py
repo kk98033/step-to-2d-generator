@@ -87,9 +87,23 @@ def _surface_area(face: Any) -> float:
 
 def _shape_bbox(shape: Any) -> tuple[Vec3, Vec3]:
     box = Bnd_Box()
+    box.SetGap(0.0)
+    used_optimal = False
     try:
-        brepbndlib.AddOptimal(shape, box, True, False)
+        # Compute exact analytical B-Rep optimal bounding box:
+        # useTriangulation=False prevents coarse mesh deflection (~0.2-0.8 mm) from inflating
+        # the envelope after triangulation; useShapeTolerance=False avoids vertex/edge tolerance padding.
+        if hasattr(brepbndlib, "AddOptimal"):
+            brepbndlib.AddOptimal(shape, box, False, False)
+            used_optimal = True
+        elif hasattr(brepbndlib, "AddOptimal_s"):
+            brepbndlib.AddOptimal_s(shape, box, False, False)
+            used_optimal = True
     except Exception:
+        used_optimal = False
+    if not used_optimal or box.IsVoid():
+        box = Bnd_Box()
+        box.SetGap(0.0)
         try:
             brepbndlib.Add(shape, box)
         except AttributeError:

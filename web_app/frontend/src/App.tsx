@@ -24,6 +24,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
+const FULL_ASSEMBLY_PART_ID = '__full_assembly__';
 axios.defaults.withCredentials = true;
 
 const formatHistoricalTolerance = (config: Record<string, any> = {}) => {
@@ -896,7 +897,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   useEffect(() => {
     const modelId = results?.model_id || results?.output_dir;
-    if (!modelId || !selectedPart || candidateEngine === 'v3_aag') { setDrawingHistory([]); return; }
+    if (!modelId || !selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID || candidateEngine === 'v3_aag') { setDrawingHistory([]); return; }
     let active = true;
     const savedDraft = readAnnotationDraft(window.sessionStorage, annotationDraftKey(user.id, modelId, selectedPart, candidateEngine));
     const editRevision = draftEditRevisionRef.current;
@@ -1175,7 +1176,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     const partsMapForFeatures: Record<string, any> = results?.parts_map || {};
     const selectedData = selectedPart ? partsMapForFeatures[selectedPart] : null;
 
-    if (!selectedPart) {
+    if (!selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID) {
       setIsLoadingFeatures(false);
       setIsLoadingCandidateRules(false);
       setIsReanalyzingPart(false);
@@ -1358,7 +1359,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   }, [isLoadingFeatures, isLoadingCandidateRules]);
 
   const reanalyzeSelectedPart = () => {
-    if (!selectedPart || user.role !== 'ADMIN') return;
+    if (!selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID || user.role !== 'ADMIN') return;
     forceReanalysisRef.current = true;
     setIsReanalyzingPart(true);
     setAnalysisLoadError(null);
@@ -2066,12 +2067,16 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   const applyModelLocation = (data: any, location?: WorkspaceLocation) => {
     setResults(data);
     const defaultPart = data.tree?.file_prefix || Object.keys(data.parts_map || {})[0] || null;
-    const partId = location?.partId && data.parts_map?.[location.partId] ? location.partId : defaultPart;
+    const partId =
+      location?.partId && (location.partId === FULL_ASSEMBLY_PART_ID || data.parts_map?.[location.partId])
+        ? location.partId
+        : defaultPart;
+    const isRestoredFullAssembly = partId === FULL_ASSEMBLY_PART_ID;
     restoredDrawingRef.current = location?.drawing ? { partId, drawing: location.drawing } : null;
     setSelectedPart(partId);
-    setViewTab(location?.viewTab || 'main');
+    setViewTab(isRestoredFullAssembly ? 'smart_annotation' : (location?.viewTab || 'main'));
     const restoredEngine: EngineId =
-      user.role === 'ADMIN' && (location?.engine === 'experimental_v026' || location?.engine === 'legacy_smart')
+      !isRestoredFullAssembly && user.role === 'ADMIN' && (location?.engine === 'experimental_v026' || location?.engine === 'legacy_smart')
         ? location.engine
         : 'v3_aag';
     setCandidateEngine(restoredEngine);
@@ -2656,7 +2661,19 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   // --- Completed State ---
   const partsMap: Record<string, any> = results?.parts_map || {};
-  const currentPartData = selectedPart ? partsMap[selectedPart] : null;
+  const isMultiPartAssembly =
+    Object.keys(partsMap).length > 1 ||
+    (Array.isArray(results?.tree?.children) && results.tree.children.length > 0);
+  const isFullAssemblySelected = selectedPart === FULL_ASSEMBLY_PART_ID;
+  const fullAssemblyDisplayName = results?.tree?.name || results?.model_id || 'Assembly';
+  const handleSelectFullAssembly = () => {
+    setSelectedPart(FULL_ASSEMBLY_PART_ID);
+    setCandidateEngine('v3_aag');
+    setViewTab('smart_annotation');
+    setShowFeatureLayer(false);
+    setCustomDrawingResult(null);
+  };
+  const currentPartData = selectedPart && !isFullAssemblySelected ? partsMap[selectedPart] : null;
 
   // Determine the STL URL for the currently selected part
   const currentStlUrl = currentPartData?.stl ? `${API_BASE}${currentPartData.stl}` : null;
@@ -2713,6 +2730,38 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             模型目錄
           </div>
           <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8 }}>
+            {isMultiPartAssembly && (
+              <button
+                type="button"
+                onClick={handleSelectFullAssembly}
+                title={`[完整組合件] ${fullAssemblyDisplayName}`}
+                style={{
+                  width: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 8px',
+                  marginBottom: 6,
+                  borderRadius: 4,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  background: isFullAssemblySelected ? '#2563eb' : '#171717',
+                  color: isFullAssemblySelected ? '#ffffff' : '#e5e5e5',
+                  border: `1px solid ${isFullAssemblySelected ? '#2563eb' : '#262626'}`,
+                  boxSizing: 'border-box',
+                }}
+              >
+                <Layers
+                  size={15}
+                  style={{ flexShrink: 0, color: isFullAssemblySelected ? '#ffffff' : '#3b82f6' }}
+                />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                  [完整組合件] {fullAssemblyDisplayName}
+                </span>
+              </button>
+            )}
             {results?.tree && (
               <TreeNode node={results.tree} onSelect={setSelectedPart} selectedPart={selectedPart} />
             )}
@@ -2728,7 +2777,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         />
 
         {/* Center + Right Workspace: V3 AAG Full Workbench OR Legacy/Archive Panels */}
-        {viewTab === 'smart_annotation' && candidateEngine === 'v3_aag' ? (
+        {(viewTab === 'smart_annotation' && candidateEngine === 'v3_aag') || isFullAssemblySelected ? (
           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: '#0A0A0A', overflow: 'hidden' }}>
             <div style={{ height: 44, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -2770,10 +2819,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             <V3AagWorkbenchPanel
               modelId={results?.model_id || results?.output_dir || jobId || ''}
               partId={selectedPart || ''}
-              partName={selectedPart || ''}
+              partName={isFullAssemblySelected ? (results?.tree?.name || results?.model_id || 'FULL_ASSEMBLY') : (selectedPart || '')}
               isAdmin={user.role === 'ADMIN'}
               candidateEngine={candidateEngine}
               onSelectEngine={(eid) => {
+                if (isFullAssemblySelected && eid !== 'v3_aag') return;
                 setCandidateEngine(eid);
                 setSelectedRuleIds(new Set());
                 setCustomDrawingResult(null);
@@ -2781,6 +2831,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               }}
               onReanalyzeWholeModel={reanalyzeWholeModel}
               isSubmittingModelReanalysis={isSubmittingModelReanalysis}
+              hasMultiPartAssembly={isMultiPartAssembly}
+              onSelectFullAssembly={handleSelectFullAssembly}
             />
           </div>
         ) : (

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Sequence
 
 from auto_2d_drawing.tolerance.case_base import FeatureCaseBase
@@ -419,6 +420,82 @@ class V3ToleranceEngine:
         clues.sort(key=lambda x: (-x["score"], x["drawing_ref"]))
         return clues[:limit]
 
+    @staticmethod
+    def _cat_to_v3_dim_type(cat: str) -> str:
+        c_up = str(cat or "LINEAR").upper()
+        if c_up in ("DIAMETER", "RADIUS", "CHAMFER", "ANGULAR"):
+            return c_up
+        return "LINEAR"
+
+    @classmethod
+    def _match_intent_to_ref_cases(
+        cls,
+        *,
+        dim_type: str,
+        role: str,
+        nominal: float,
+        target_roles: Sequence[str],
+        ref_cases: Sequence[dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """Directly match a 3D DimensionIntent to an extracted dimension on the active/Top-1
+        reference drawing (considering BOTH explicit tolerances AND general-tolerance mode='NONE').
+        """
+        if nominal <= 0.0 or not ref_cases:
+            return None
+        i_dt = str(dim_type or "LINEAR").upper()
+        i_role = str(role or "").upper()
+        i_is_inner = any(k in i_role for k in ("INNER", "HOLE", "BORE"))
+
+        best_key: tuple[float, int, int] | None = None
+        best_row: dict[str, Any] | None = None
+        for c in ref_cases:
+            if bool(c.get("is_reference")):
+                continue
+            c_nom = float(c.get("nominal_value") or 0.0)
+            if c_nom <= 0.0:
+                continue
+            c_dt = cls._cat_to_v3_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            is_lin_chamfer = (c_dt == "LINEAR" and i_dt == "CHAMFER")
+            if c_dt != i_dt and not is_lin_chamfer:
+                continue
+            c_role = str(c.get("feature_role") or "").lower()
+            if c_role == "overall_height" and i_role == "DATUM_HOLE_COORD":
+                continue
+
+            nom_diff = abs(nominal - c_nom)
+            if i_dt == "ANGULAR":
+                tol_band = 0.6
+            elif is_lin_chamfer:
+                tol_band = min(0.15, max(0.05, 0.08 * c_nom))
+            elif c_nom < 2.0:
+                tol_band = min(0.20, max(0.05, 0.12 * c_nom))
+            else:
+                tol_band = max(0.20, 0.03 * c_nom)
+            if nom_diff > tol_band:
+                continue
+
+            c_is_inner = any(k in c_role for k in ("bore", "hole"))
+            if c_role in target_roles:
+                role_rank = list(target_roles).index(c_role)
+            elif i_dt == "DIAMETER":
+                if i_is_inner == c_is_inner:
+                    role_rank = 10
+                elif nom_diff <= 0.05:
+                    role_rank = 15
+                else:
+                    continue
+            else:
+                role_rank = 10
+
+            rel_err = nom_diff / max(c_nom, 1.0)
+            rel_bucket = round(rel_err, 3)
+            has_explicit = bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE").upper() != "NONE"
+            cand_key = (rel_bucket, role_rank, 0 if has_explicit else 1)
+            if best_key is None or cand_key < best_key:
+                best_key = cand_key
+                best_row = c
+        return best_row
+
     def recommend_for_intents(
         self,
         intents: Sequence[dict[str, Any]],
@@ -431,13 +508,15 @@ class V3ToleranceEngine:
         include_company_cases: bool = True,
         company_source: str = "auto",
         similar_drawing_scores: dict[str, float] | None = None,
+        ranked_similar_drawings: Sequence[tuple[str, float, bool]] | None = None,
+        reference_drawing_file: str | None = None,
     ) -> dict[str, Any]:
         profile = self.store.get_profile(profile_id)
         display_format = str(profile.get("tolerance_display_format") or "LIMITS")
         personal_cases = self.store.list_personal_cases(profile_id=profile_id)
         customer_names = {c["customer_id"]: c["name"] for c in self.store.list_customers(profile_id=profile_id)}
 
-        # Decide historical company source: prefer new isolated V3 SQLite DB unless 'legacy' requested
+        # Decide historical company source: prefer isolated V3 SQLite DB unless 'legacy' requested
         hstore = self._get_v3_hist_store() if include_company_cases else None
         hist_stats = hstore.get_stats() if hstore is not None else {"eligible_cases": 0}
         use_v3_hist = bool(
@@ -449,6 +528,81 @@ class V3ToleranceEngine:
         company_cases = [] if (not include_company_cases or use_v3_hist) else self._get_company_cases()
         fit_map = fit_functions or {}
         sim_scores = dict(similar_drawing_scores or {})
+
+        # Normalize ordered similar drawings list (keep all with sim >= 0.35; locked reference drawing at rank 0)
+        ranked_list: list[tuple[str, float, bool]] = []
+        seen_stems: set[str] = set()
+        if ranked_similar_drawings:
+            for df_r, sim_r, locked_r in ranked_similar_drawings:
+                df_clean = str(df_r or "").strip()
+                sim_val = float(sim_r or 0.0)
+                if not df_clean or (not locked_r and sim_val < 0.35):
+                    continue
+                st_l = Path(df_clean).stem.lower()
+                if st_l in seen_stems:
+                    continue
+                seen_stems.add(st_l)
+                ranked_list.append((df_clean, sim_val, bool(locked_r)))
+        else:
+            ref_clean = str(reference_drawing_file or "").strip()
+            if ref_clean:
+                ref_stem = Path(ref_clean).stem
+                base_sim = max(float(sim_scores.get(ref_clean, 0.0)), float(sim_scores.get(ref_stem, 0.0)), 0.95)
+                ranked_list.append((ref_clean, base_sim, True))
+                seen_stems.add(ref_stem.lower())
+            # Prefer .dxf entries over bare stems when reconstructing from sim_scores
+            sorted_keys = sorted(
+                sim_scores.items(),
+                key=lambda kv: (-float(kv[1]), 0 if str(kv[0]).lower().endswith(".dxf") else 1, str(kv[0])),
+            )
+            for k_dwg, v_sim in sorted_keys:
+                sv = float(v_sim or 0.0)
+                if sv < 0.35:
+                    continue
+                st_l = Path(str(k_dwg)).stem.lower()
+                if st_l in seen_stems:
+                    continue
+                seen_stems.add(st_l)
+                ranked_list.append((str(k_dwg), sv, False))
+
+        # Ensure sim_scores has both full filename and stem for every ranked drawing
+        for df_r, sim_r, _locked_r in ranked_list:
+            st_r = Path(df_r).stem
+            sim_scores[df_r] = max(float(sim_scores.get(df_r, 0.0)), sim_r)
+            sim_scores[st_r] = max(float(sim_scores.get(st_r, 0.0)), sim_r)
+
+        # Preload ALL extracted dimensions (INCLUDING mode='NONE' general tolerance!) for Top-3 similar/locked drawings
+        preloaded_top_drawings: list[dict[str, Any]] = []
+        if use_v3_hist and hstore is not None and ranked_list:
+            for df_r, sim_r, locked_r in ranked_list[:3]:
+                try:
+                    d_meta, d_cases = hstore.get_drawing_cases(
+                        df_r, only_eligible=False, include_general_tol=True, include_reference=False
+                    )
+                except Exception:
+                    d_meta, d_cases = None, []
+                if d_meta is not None and d_cases:
+                    actual_df = str(d_meta.get("drawing_file") or df_r)
+                    actual_stem = Path(actual_df).stem
+                    sim_scores[actual_df] = max(float(sim_scores.get(actual_df, 0.0)), sim_r)
+                    sim_scores[actual_stem] = max(float(sim_scores.get(actual_stem, 0.0)), sim_r)
+                    preloaded_top_drawings.append({
+                        "drawing_file": actual_df,
+                        "drawing_stem": actual_stem,
+                        "similarity": sim_r,
+                        "is_user_locked": locked_r,
+                        "meta": d_meta,
+                        "cases": d_cases,
+                    })
+
+        active_ref_drawing = (
+            preloaded_top_drawings[0]
+            if (
+                preloaded_top_drawings
+                and (preloaded_top_drawings[0]["is_user_locked"] or preloaded_top_drawings[0]["similarity"] >= 0.60)
+            )
+            else None
+        )
 
         recommendations: dict[str, dict[str, Any]] = {}
         for intent in intents:
@@ -466,6 +620,8 @@ class V3ToleranceEngine:
                 v3_hist_store=hstore if use_v3_hist else None,
                 display_format=display_format,
                 similar_drawing_scores=sim_scores,
+                active_ref_drawing=active_ref_drawing,
+                preloaded_top_drawings=preloaded_top_drawings,
             )
             recommendations[iid] = rec
 
@@ -479,7 +635,8 @@ class V3ToleranceEngine:
             "company_source_used": "v3_historical" if use_v3_hist else ("legacy" if include_company_cases else "disabled"),
             "company_eligible_case_count": int(hist_stats.get("eligible_cases", 0)) if use_v3_hist else len(company_cases),
             "historical_db_stats": hist_stats if use_v3_hist else None,
-            "twin_drawings_considered": len(sim_scores),
+            "twin_drawings_considered": len(ranked_list),
+            "active_reference_drawing": active_ref_drawing["drawing_file"] if active_ref_drawing else None,
             "recommendations": recommendations,
         }
 
@@ -497,6 +654,8 @@ class V3ToleranceEngine:
         v3_hist_store: HistoricalToleranceStoreV3 | None,
         display_format: str,
         similar_drawing_scores: dict[str, float] | None = None,
+        active_ref_drawing: dict[str, Any] | None = None,
+        preloaded_top_drawings: Sequence[dict[str, Any]] = (),
     ) -> dict[str, Any]:
         iid = str(intent["intent_id"])
         dim_type = str(intent.get("dim_type") or "").upper()
@@ -562,15 +721,227 @@ class V3ToleranceEngine:
                 "tolerance_str": format_tolerance_value(pc["tolerance_config"], display_format=display_format),
             })
 
-        # Layer 5A: New Isolated V3 Intelligent Historical SQLite Corpus (auto-judged 3D AAG + 2D Geometry)
+        # Layer 5A: Isolated V3 Intelligent Historical SQLite Corpus (auto-judged 3D AAG + 2D Geometry)
+        has_personal_same_cust = any(
+            c["source"] == "PERSONAL_SAME_CUSTOMER" and float(c["score"]) >= 0.85 for c in scored
+        )
         if v3_hist_store is not None:
             target_roles = _target_hist_roles(dim_type, role)
+
+            # GAP-16 Direct Active / Top-1 Reference Drawing Match (Case A explicit tol & Case B general tol)
+            if active_ref_drawing is not None and not has_personal_same_cust:
+                ref_df = str(active_ref_drawing["drawing_file"])
+                ref_stem = str(active_ref_drawing["drawing_stem"])
+                ref_sim = float(active_ref_drawing["similarity"])
+                ref_locked = bool(active_ref_drawing["is_user_locked"])
+                ref_meta = active_ref_drawing.get("meta") or {}
+                direct_row = self._match_intent_to_ref_cases(
+                    dim_type=dim_type,
+                    role=role,
+                    nominal=nominal,
+                    target_roles=target_roles,
+                    ref_cases=active_ref_drawing.get("cases") or (),
+                )
+                if direct_row is not None:
+                    c_nom_d = float(direct_row.get("nominal_value") or nominal)
+                    c_tol_d = _hist_row_to_tol_config(direct_row)
+                    is_explicit_d = (
+                        bool(direct_row.get("is_explicit_tol"))
+                        and str(direct_row.get("tol_mode") or "NONE").upper() != "NONE"
+                        and c_tol_d.get("mode") not in (None, "NONE")
+                    )
+                    title_raw_d = str(ref_meta.get("title_raw") or direct_row.get("title_raw") or "")
+                    title_suffix_d = f" ({title_raw_d})" if title_raw_d else ""
+                    h_role_d = str(direct_row.get("feature_role") or "")
+                    h_fam_d = str(direct_row.get("part_family") or ref_meta.get("part_family") or "GENERAL").upper()
+                    h_mat_d = str(direct_row.get("material_process") or ref_meta.get("material_process") or "UNKNOWN").upper()
+                    tier_code_d = str(direct_row.get("evidence_tier") or "AUTO_2D_HIGH")
+                    lock_prefix = "已鎖定參考原圖" if ref_locked else f"Top-1 相似原圖 {int(round(ref_sim * 100))}%"
+
+                    if not is_explicit_d:
+                        # Case B: Reference drawing explicitly leaves this dimension as general tolerance (mode='NONE').
+                        # Preserve general tolerance; NEVER let unrelated drawings overwrite it!
+                        conf_gen = round(max(0.86, min(0.97, 0.85 + 0.11 * ref_sim)), 4)
+                        ev_list_gen = [
+                            f"{lock_prefix} {ref_df} 對應尺寸 {c_nom_d:.2f} 採一般公差（保留原圖一般公差）"
+                        ]
+                        gen_ref_case = {
+                            "source": "V3_HIST_REF_GENERAL",
+                            "case_id": str(direct_row.get("case_id") or ""),
+                            "part_name": f"{ref_stem}{title_suffix_d}",
+                            "drawing_ref": ref_stem,
+                            "drawing_file": ref_df,
+                            "source_drawing": ref_df,
+                            "render_id": "",
+                            "customer_name": f"{lock_prefix} · 確認一般公差",
+                            "material_process": h_mat_d,
+                            "fit_function": h_role_d,
+                            "evidence_tier": tier_code_d,
+                            "feature_role": h_role_d,
+                            "part_family": h_fam_d,
+                            "is_cross_family": False,
+                            "is_similar_drawing_match": True,
+                            "similar_drawing_score": round(ref_sim, 3),
+                            "is_general_tolerance_confirmed": True,
+                            "is_critical_cpk": False,
+                            "cpk_marker": "",
+                            "evidence": ev_list_gen,
+                            "nominal_value": c_nom_d,
+                            "adopted_count": 1,
+                            "score": conf_gen,
+                            "tolerance_config": {"mode": "NONE"},
+                            "tolerance_str": "一般公差",
+                        }
+                        return {
+                            "intent_id": iid,
+                            "recommended_mode": "NONE",
+                            "tolerance_config": {"mode": "NONE"},
+                            "tolerance_str": "一般公差",
+                            "source_drawing": ref_df,
+                            "matched_reference_drawing": ref_df,
+                            "is_general_tolerance_confirmed": True,
+                            "tier_level": "TIER_1_REF_GENERAL_TOL",
+                            "decision_status": "REFERENCE_GENERAL_TOLERANCE",
+                            "confidence": conf_gen,
+                            "reasoning": (
+                                f"{lock_prefix}（{ref_stem}{title_suffix_d}）於對應尺寸 {c_nom_d:.2f} mm "
+                                "未標註特殊公差，確認保留一般公差。"
+                            ),
+                            "evidence": ev_list_gen,
+                            "alternatives": [],
+                            "reference_cases": [gen_ref_case],
+                            "historical_clues": [],
+                        }
+
+                    # Case A: Reference drawing has an EXPLICIT tolerance on this matched dimension!
+                    conf_exp = round(max(0.89, min(0.98, 0.87 + 0.10 * ref_sim)), 4)
+                    tol_str_d = format_tolerance_value(c_tol_d, display_format=display_format)
+                    ev_list_exp = [
+                        f"{lock_prefix} {ref_df} 直接命中對應特徵 {c_nom_d:.2f}（{tol_str_d}）"
+                    ] + list(direct_row.get("evidence") or [])
+                    direct_ref_case = {
+                        "source": "V3_HIST_TWIN",
+                        "case_id": str(direct_row.get("case_id") or ""),
+                        "part_name": f"{ref_stem}{title_suffix_d}",
+                        "drawing_ref": ref_stem,
+                        "drawing_file": ref_df,
+                        "source_drawing": ref_df,
+                        "render_id": "",
+                        "customer_name": f"{lock_prefix} 直接命中",
+                        "material_process": h_mat_d,
+                        "fit_function": h_role_d,
+                        "evidence_tier": tier_code_d,
+                        "feature_role": h_role_d,
+                        "part_family": h_fam_d,
+                        "is_cross_family": False,
+                        "is_similar_drawing_match": True,
+                        "similar_drawing_score": round(ref_sim, 3),
+                        "is_general_tolerance_confirmed": False,
+                        "is_critical_cpk": bool(direct_row.get("is_critical_cpk")),
+                        "cpk_marker": str(direct_row.get("cpk_marker") or ""),
+                        "evidence": ev_list_exp,
+                        "nominal_value": c_nom_d,
+                        "adopted_count": 1,
+                        "score": conf_exp,
+                        "tolerance_config": c_tol_d,
+                        "tolerance_str": tol_str_d,
+                    }
+                    # Collect up to 2 secondary reference cases from remaining preloaded Top-3 similar drawings
+                    sec_refs: list[dict[str, Any]] = [direct_ref_case]
+                    for other_d in preloaded_top_drawings[1:]:
+                        if len(sec_refs) >= 3:
+                            break
+                        o_row = self._match_intent_to_ref_cases(
+                            dim_type=dim_type,
+                            role=role,
+                            nominal=nominal,
+                            target_roles=target_roles,
+                            ref_cases=other_d.get("cases") or (),
+                        )
+                        if o_row is None:
+                            continue
+                        o_tol = _hist_row_to_tol_config(o_row)
+                        if o_tol.get("mode") in (None, "NONE"):
+                            continue
+                        o_df = str(other_d["drawing_file"])
+                        o_stem = str(other_d["drawing_stem"])
+                        o_sim = float(other_d["similarity"])
+                        o_title = str((other_d.get("meta") or {}).get("title_raw") or "")
+                        o_tstr = format_tolerance_value(o_tol, display_format=display_format)
+                        sec_refs.append({
+                            "source": "V3_HIST_TWIN",
+                            "case_id": str(o_row.get("case_id") or ""),
+                            "part_name": f"{o_stem}" + (f" ({o_title})" if o_title else ""),
+                            "drawing_ref": o_stem,
+                            "drawing_file": o_df,
+                            "source_drawing": o_df,
+                            "render_id": "",
+                            "customer_name": f"相似原圖 {int(round(o_sim * 100))}% 佐證",
+                            "material_process": str(o_row.get("material_process") or "UNKNOWN").upper(),
+                            "fit_function": str(o_row.get("feature_role") or ""),
+                            "evidence_tier": str(o_row.get("evidence_tier") or "AUTO_2D_HIGH"),
+                            "feature_role": str(o_row.get("feature_role") or ""),
+                            "part_family": str(o_row.get("part_family") or "GENERAL").upper(),
+                            "is_cross_family": False,
+                            "is_similar_drawing_match": True,
+                            "similar_drawing_score": round(o_sim, 3),
+                            "is_critical_cpk": bool(o_row.get("is_critical_cpk")),
+                            "cpk_marker": str(o_row.get("cpk_marker") or ""),
+                            "evidence": list(o_row.get("evidence") or []),
+                            "nominal_value": float(o_row.get("nominal_value") or nominal),
+                            "adopted_count": 1,
+                            "score": round(min(0.92, 0.68 + 0.22 * o_sim), 4),
+                            "tolerance_config": o_tol,
+                            "tolerance_str": o_tstr,
+                        })
+                    alt_list = [
+                        {
+                            "tolerance_config": direct_ref_case["tolerance_config"],
+                            "tolerance_str": direct_ref_case["tolerance_str"],
+                            "top_score": direct_ref_case["score"],
+                            "source": direct_ref_case["source"],
+                            "customer_name": direct_ref_case["customer_name"],
+                            "part_name": direct_ref_case["part_name"],
+                            "drawing_ref": ref_stem,
+                            "source_drawing": ref_df,
+                            "render_id": "",
+                            "adopted_count": 1,
+                            "case_ids": [direct_ref_case["case_id"]],
+                        }
+                    ]
+                    return {
+                        "intent_id": iid,
+                        "recommended_mode": c_tol_d["mode"],
+                        "tolerance_config": c_tol_d,
+                        "tolerance_str": tol_str_d,
+                        "source_drawing": ref_df,
+                        "matched_reference_drawing": ref_df,
+                        "is_general_tolerance_confirmed": False,
+                        "tier_level": "TIER_1_COMPANY_RAG",
+                        "decision_status": "EVIDENCE_SUPPORTED",
+                        "confidence": conf_exp,
+                        "reasoning": (
+                            f"直接命中{lock_prefix}（{ref_stem}{title_suffix_d}）對應尺寸 {c_nom_d:.2f} mm："
+                            f"{tol_str_d}"
+                        ),
+                        "evidence": ev_list_exp,
+                        "alternatives": alt_list,
+                        "reference_cases": sec_refs,
+                        "historical_clues": [],
+                    }
+
+            # Fallback / Non-Direct Match: continuous similarity weighting across Top-5 similar drawings (>= 0.35)
             target_mats = _UI_MAT_TO_HIST_MAT.get(material_process, set())
             pf_upper = str(part_family or "GENERAL").upper()
             compat_fams = _V3_FAMILY_TO_HIST_FAMILIES.get(pf_upper, set())
             exclude_fams = sorted(_ISOLATED_HIST_FAMILIES - compat_fams) if compat_fams else []
             sim_map = similar_drawing_scores or {}
-            prefer_dwgs = [k for k, v in sim_map.items() if k.lower().endswith(".dxf") and float(v) >= 0.72]
+            max_ctx_sim = max((float(v) for v in sim_map.values()), default=0.0)
+            has_similar_context = max_ctx_sim >= 0.45
+            prefer_dwgs = [
+                k for k, v in sorted(sim_map.items(), key=lambda kv: -float(kv[1]))
+                if k.lower().endswith(".dxf") and float(v) >= 0.35
+            ]
 
             hist_rows = v3_hist_store.query_eligible_cases(
                 roles=target_roles,
@@ -584,6 +955,40 @@ class V3ToleranceEngine:
                 include_medium=True,
                 limit=150,
             )
+            # Also merge explicit-tolerance rows from preloaded Top-3 similar drawings so compatible
+            # roles on similar drawings are never dropped by SQL role/limit filtering!
+            if preloaded_top_drawings:
+                existing_cids = {str(r.get("case_id") or "") for r in hist_rows}
+                injected_rows: list[dict[str, Any]] = []
+                for p_dwg in preloaded_top_drawings:
+                    p_meta = p_dwg.get("meta") or {}
+                    for pc_row in p_dwg.get("cases") or ():
+                        cid_p = str(pc_row.get("case_id") or "")
+                        if cid_p and cid_p in existing_cids:
+                            continue
+                        if bool(pc_row.get("is_reference")) or not bool(pc_row.get("is_explicit_tol")):
+                            continue
+                        if str(pc_row.get("tol_mode") or "NONE").upper() == "NONE":
+                            continue
+                        c_dt_p = self._cat_to_v3_dim_type(
+                            str(pc_row.get("dimension_category") or pc_row.get("dim_type") or "LINEAR")
+                        )
+                        if c_dt_p != dim_type:
+                            continue
+                        c_nom_p = float(pc_row.get("nominal_value") or 0.0)
+                        if c_nom_p <= 0.0 or abs(c_nom_p - nominal) > max(0.5, nominal * 0.16):
+                            continue
+                        merged_row = dict(pc_row)
+                        merged_row.setdefault("drawing_file", p_dwg["drawing_file"])
+                        merged_row.setdefault("title_raw", p_meta.get("title_raw") or "")
+                        merged_row.setdefault("part_family", p_meta.get("part_family") or "GENERAL")
+                        merged_row.setdefault("material_process", p_meta.get("material_process") or "UNKNOWN")
+                        injected_rows.append(merged_row)
+                        if cid_p:
+                            existing_cids.add(cid_p)
+                if injected_rows:
+                    hist_rows = injected_rows + list(hist_rows)
+
             cur_bucket = _nominal_size_bucket(dim_type, nominal)
             seen_hist_keys: set[tuple[str, str]] = set()
             for hr in hist_rows:
@@ -607,7 +1012,6 @@ class V3ToleranceEngine:
 
                 nom_sim = max(0.0, 1.0 - nom_diff / nom_tol)
                 h_role = str(hr.get("feature_role") or "")
-                # Primary role match (first role in target_roles) gets full bonus; compatible secondary gets slightly less
                 role_rank = target_roles.index(h_role) if h_role in target_roles else len(target_roles)
                 role_bonus = 0.08 if role_rank == 0 else (0.04 if role_rank == 1 else 0.01)
 
@@ -632,20 +1036,36 @@ class V3ToleranceEngine:
                 bucket_match = (_nominal_size_bucket(dim_type, c_nom) == cur_bucket)
                 bucket_bonus = 0.03 if bucket_match else -0.04
                 tier_code = str(hr.get("evidence_tier") or "AUTO_2D_MEDIUM")
-                tier_bonus = 0.10 if tier_code == "VERIFIED_3D_AAG" else (0.06 if tier_code == "AUTO_2D_HIGH" else 0.01)
                 cpk_bonus = 0.03 if hr.get("is_critical_cpk") else 0.0
 
-                # Whole-model similar-drawing twin boost (ties 3D whole-part similarity directly into tolerance precision!)
+                # GAP-16 Continuous similarity weighting proportional to (sim ** 2):
+                # Drawings appearing in the "相似歷史圖面" list (sim >= 0.35) strongly outrank
+                # unrelated random drawings; VERIFIED_3D_AAG on an unrelated drawing can NEVER
+                # outvote a Top-1..Top-5 similar drawing!
                 sim_score = max(float(sim_map.get(dfile, 0.0)), float(sim_map.get(dref, 0.0)))
-                is_twin_match = bool(sim_score >= 0.72 and not is_cross_family)
-                twin_bonus = 0.0
-                if is_twin_match:
-                    exact_nom = nom_diff <= max(0.30, nominal * 0.025)
-                    scale = min(1.0, max(0.25, (sim_score - 0.65) / 0.30))
-                    twin_bonus = (0.18 if exact_nom else 0.10) * scale
+                is_similar_match = bool(sim_score >= 0.35 and not is_cross_family)
+                exact_nom = nom_diff <= max(0.30, nominal * 0.025)
+                if is_similar_match:
+                    sim_bonus = 0.30 * (sim_score ** 2) + (0.06 if (exact_nom and sim_score >= 0.50) else 0.0)
+                    tier_bonus = 0.06 if tier_code == "VERIFIED_3D_AAG" else (0.04 if tier_code == "AUTO_2D_HIGH" else 0.01)
+                else:
+                    sim_bonus = 0.0
+                    # Dampen tier_bonus on unrelated drawings when similar drawings exist in context
+                    if has_similar_context:
+                        tier_bonus = 0.04 if tier_code == "VERIFIED_3D_AAG" else (0.02 if tier_code == "AUTO_2D_HIGH" else 0.0)
+                    else:
+                        tier_bonus = 0.10 if tier_code == "VERIFIED_3D_AAG" else (0.06 if tier_code == "AUTO_2D_HIGH" else 0.01)
 
-                cap = 0.93 if is_twin_match else (0.70 if is_cross_family else 0.85)
-                raw_score = 0.40 + 0.25 * nom_sim + role_bonus + fam_bonus + mat_bonus + bucket_bonus + tier_bonus + cpk_bonus + twin_bonus
+                if is_similar_match:
+                    cap = 0.95
+                elif is_cross_family:
+                    cap = 0.70
+                elif has_similar_context:
+                    cap = 0.78
+                else:
+                    cap = 0.85
+
+                raw_score = 0.40 + 0.25 * nom_sim + role_bonus + fam_bonus + mat_bonus + bucket_bonus + tier_bonus + cpk_bonus + sim_bonus
                 score = round(max(0.10, min(cap, raw_score)), 4)
 
                 tier_label = (
@@ -653,7 +1073,7 @@ class V3ToleranceEngine:
                     if tier_code == "VERIFIED_3D_AAG"
                     else ("V3 2D 智能高信度" if tier_code == "AUTO_2D_HIGH" else "V3 2D 幾何推論")
                 )
-                if is_twin_match:
+                if is_similar_match:
                     display_label = f"相似原圖 {int(round(sim_score * 100))}% 命中 · {tier_label}"
                 elif is_cross_family:
                     display_label = f"{tier_label} · 跨家族參考"
@@ -661,10 +1081,12 @@ class V3ToleranceEngine:
                     display_label = tier_label
                 title_suffix = f" ({hr['title_raw']})" if hr.get("title_raw") else ""
                 scored.append({
-                    "source": "V3_HIST_TWIN" if is_twin_match else f"V3_HIST_{tier_code}",
+                    "source": "V3_HIST_TWIN" if is_similar_match else f"V3_HIST_{tier_code}",
                     "case_id": str(hr["case_id"]),
                     "part_name": f"{dref}{title_suffix}",
                     "drawing_ref": dref,
+                    "drawing_file": dfile or dref,
+                    "source_drawing": dfile or dref,
                     "render_id": "",
                     "customer_name": display_label,
                     "material_process": h_mat,
@@ -673,8 +1095,8 @@ class V3ToleranceEngine:
                     "feature_role": h_role,
                     "part_family": h_fam,
                     "is_cross_family": is_cross_family,
-                    "is_similar_drawing_match": is_twin_match,
-                    "similar_drawing_score": round(sim_score, 3) if is_twin_match else 0.0,
+                    "is_similar_drawing_match": is_similar_match,
+                    "similar_drawing_score": round(sim_score, 3) if is_similar_match else 0.0,
                     "is_critical_cpk": bool(hr.get("is_critical_cpk")),
                     "cpk_marker": str(hr.get("cpk_marker") or ""),
                     "evidence": list(hr.get("evidence") or []),
@@ -749,20 +1171,19 @@ class V3ToleranceEngine:
             else []
         )
 
-        # Evaluate top evidence candidates (score >= 0.72)
-        strong = [c for c in scored if c["score"] >= 0.72]
+        # Evaluate top evidence candidates (score >= 0.72, or >= 0.66 for similar-drawing hits)
+        strong = [
+            c for c in scored
+            if c["score"] >= 0.72 or (c.get("is_similar_drawing_match") and c["score"] >= 0.66)
+        ]
         if strong:
+            has_any_similar_strong = any(bool(c.get("is_similar_drawing_match")) for c in strong)
             # Group by tolerance signature to detect conflicts safely
             groups: dict[str, list[dict[str, Any]]] = {}
             for c in strong:
                 sig = _tol_signature(c["tolerance_config"])
                 groups.setdefault(sig, []).append(c)
 
-            # Rank groups by Consensus-Weighted Score while strictly preserving Tier 1 Personal priority:
-            # - Personal cases (same customer / engineer habit) always rank above company historical groups.
-            # - Among company historical groups, multi-drawing consensus (e.g. 10 same-process drawings agreeing
-            #   on ±0.10) outranks a single noisy outlier drawing!
-            # - Customer/personal unilateral-vs-symmetric style habit gives a subtle tie-break bonus.
             personal_style_pref: str | None = None
             cur_bucket_pref = _nominal_size_bucket(dim_type, nominal)
             style_votes: dict[str, int] = {}
@@ -791,13 +1212,20 @@ class V3ToleranceEngine:
                 tier_pri = 2 if is_pers_cust else (1 if is_pers_any else 0)
                 if tier_pri > 0:
                     return (tier_pri, best_s, sum(int(x["adopted_count"]) for x in g))
-                # Company historical consensus bonus (diminishing log scale so 1 twin still shines,
-                # while 5-15 agreeing same-process drawings cleanly beat 1 outlier!)
+                # Continuous similarity-weighted group ranking:
+                # Groups supported by Top-1..Top-5 similar drawings outrank unrelated DB swarms!
+                best_sim = max((float(x.get("similar_drawing_score") or 0.0) for x in g), default=0.0)
+                sim_group_bonus = 0.16 * (best_sim ** 2)
                 support_w = sum(
-                    max(0.15, float(x["score"]) - 0.55) * (1.8 if x.get("is_similar_drawing_match") else 1.0)
+                    max(0.12, float(x["score"]) - 0.55)
+                    * (
+                        (2.5 * (float(x.get("similar_drawing_score") or 0.0) ** 2) + 0.5)
+                        if x.get("is_similar_drawing_match")
+                        else (0.35 if has_any_similar_strong else 1.0)
+                    )
                     for x in g
                 )
-                consensus_bonus = min(0.15, 0.058 * math.log1p(max(0.0, support_w - 0.30)))
+                consensus_bonus = min(0.12, 0.048 * math.log1p(max(0.0, support_w - 0.30)))
                 style_bonus = 0.0
                 if personal_style_pref:
                     tc0 = best_x.get("tolerance_config") or {}
@@ -806,23 +1234,23 @@ class V3ToleranceEngine:
                         g_tag = "SYM" if abs(float(u0) + float(l0)) < 1e-6 else "ASYM"
                         if g_tag == personal_style_pref:
                             style_bonus = 0.04
-                return (0, round(best_s + consensus_bonus + style_bonus, 4), len(g))
+                return (0, round(best_s + sim_group_bonus + consensus_bonus + style_bonus, 4), len(g))
 
             ranked_groups = sorted(groups.values(), key=_group_rank_key, reverse=True)
             top_group = ranked_groups[0]
             top_case = top_group[0]
+            # Ensure reference_cases[0] aligns with the winning top_case
+            top_cid = top_case.get("case_id")
+            ordered_refs = [top_case] + [r for r in reference_cases if r.get("case_id") != top_cid]
+            reference_cases = ordered_refs[:3]
 
             # Detect whether another distinct tolerance is competitive:
-            # - If top group is PERSONAL_SAME_CUSTOMER, only other PERSONAL cases trigger a conflict banner
-            #   (company archive diffs still stay visible in alternatives/reference_cases for transparency).
-            # - If top group is a high-confidence whole-model Twin Drawing (>=85% similarity, score >=0.88),
-            #   only PERSONAL or another Twin Drawing within 0.12 triggers a conflict banner.
             if top_case["source"] == "PERSONAL_SAME_CUSTOMER":
                 competing = [
                     g for g in ranked_groups[1:]
                     if g[0]["source"].startswith("PERSONAL") and (top_case["score"] - g[0]["score"]) <= 0.18
                 ]
-            elif top_case.get("is_similar_drawing_match") and float(top_case.get("similar_drawing_score") or 0.0) >= 0.85 and top_case["score"] >= 0.88:
+            elif top_case.get("is_similar_drawing_match") and float(top_case.get("similar_drawing_score") or 0.0) >= 0.60:
                 competing = [
                     g for g in ranked_groups[1:]
                     if (g[0]["source"].startswith("PERSONAL") or g[0].get("is_similar_drawing_match"))
@@ -839,12 +1267,16 @@ class V3ToleranceEngine:
                     "customer_name": g[0]["customer_name"],
                     "part_name": g[0]["part_name"],
                     "drawing_ref": g[0].get("drawing_ref") or g[0]["part_name"],
+                    "source_drawing": g[0].get("source_drawing") or g[0].get("drawing_file") or g[0].get("drawing_ref") or g[0]["part_name"],
                     "render_id": g[0].get("render_id") or "",
                     "adopted_count": sum(x["adopted_count"] for x in g),
                     "case_ids": [x["case_id"] for x in g],
                 }
                 for g in ranked_groups
             ]
+            top_src_dwg = str(
+                top_case.get("source_drawing") or top_case.get("drawing_file") or top_case.get("drawing_ref") or ""
+            )
 
             if competing:
                 return {
@@ -852,6 +1284,9 @@ class V3ToleranceEngine:
                     "recommended_mode": top_case["tolerance_config"]["mode"],
                     "tolerance_config": top_case["tolerance_config"],
                     "tolerance_str": top_case["tolerance_str"],
+                    "source_drawing": top_src_dwg,
+                    "matched_reference_drawing": top_src_dwg if top_case.get("is_similar_drawing_match") else None,
+                    "is_general_tolerance_confirmed": False,
                     "tier_level": "TIER_1_CONFLICT_RANKED",
                     "decision_status": "CONFLICT_REVIEW_SWITCHABLE",
                     "confidence": top_case["score"],
@@ -859,6 +1294,7 @@ class V3ToleranceEngine:
                         f"找到 {len(ranked_groups)} 組互斥歷史公差，已依個人化優先權（{top_case['customer_name']} · "
                         f"{top_case['part_name']} · 採用 {top_case['adopted_count']} 次）排第 1，請確認或一鍵切換。"
                     ),
+                    "evidence": list(top_case.get("evidence") or []),
                     "alternatives": alternatives,
                     "reference_cases": reference_cases,
                     "historical_clues": historical_clues,
@@ -870,6 +1306,9 @@ class V3ToleranceEngine:
                 "recommended_mode": top_case["tolerance_config"]["mode"],
                 "tolerance_config": top_case["tolerance_config"],
                 "tolerance_str": top_case["tolerance_str"],
+                "source_drawing": top_src_dwg,
+                "matched_reference_drawing": top_src_dwg if top_case.get("is_similar_drawing_match") else None,
+                "is_general_tolerance_confirmed": False,
                 "tier_level": tier,
                 "decision_status": "EVIDENCE_SUPPORTED",
                 "confidence": top_case["score"],
@@ -877,6 +1316,7 @@ class V3ToleranceEngine:
                     f"命中歷史一致依據（{top_case['customer_name']} · {top_case['part_name']} · "
                     f"已採用 {sum(x['adopted_count'] for x in top_group)} 次）"
                 ),
+                "evidence": list(top_case.get("evidence") or []),
                 "alternatives": alternatives,
                 "reference_cases": reference_cases,
                 "historical_clues": historical_clues,

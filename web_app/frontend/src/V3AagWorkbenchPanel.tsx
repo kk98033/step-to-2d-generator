@@ -32,6 +32,7 @@ import {
   createV3Customer,
   deleteV3PersonalCase,
   formatV3Tolerance,
+  normalizeV3ToleranceMode,
   getV3Customers,
   getV3FaceMesh,
   getV3ReferenceDrawingUrl,
@@ -67,6 +68,8 @@ interface Props {
   onSelectEngine: (engine: EngineId) => void;
   onReanalyzeWholeModel?: () => void;
   isSubmittingModelReanalysis?: boolean;
+  hasMultiPartAssembly?: boolean;
+  onSelectFullAssembly?: () => void;
 }
 
 interface IntentOverride {
@@ -146,6 +149,8 @@ export function V3AagWorkbenchPanel({
   onSelectEngine,
   onReanalyzeWholeModel,
   isSubmittingModelReanalysis = false,
+  hasMultiPartAssembly = false,
+  onSelectFullAssembly,
 }: Props) {
   const [stats, setStats] = useState<V3StatsResponse | null>(null);
   const [customers, setCustomers] = useState<V3CustomerItem[]>([]);
@@ -379,6 +384,13 @@ export function V3AagWorkbenchPanel({
     });
   }, []);
 
+  const activeReferenceDrawingFile = useMemo(() => {
+    if (appliedRefDrawing?.drawing_file) return appliedRefDrawing.drawing_file;
+    const sims = analysis?.similar_drawings || [];
+    if (sims[0]?.drawing_file) return sims[0].drawing_file;
+    return sims.find((sd) => Boolean(sd.drawing_file))?.drawing_file;
+  }, [appliedRefDrawing, analysis]);
+
   const handleRecommendTolerances = useCallback(async () => {
     if (!modelId || !partId) return;
     setIsRecommending(true);
@@ -399,27 +411,41 @@ export function V3AagWorkbenchPanel({
         fit_functions: fitMap,
         include_company_cases: includeCompanyCases,
         company_source: 'auto',
+        ...(activeReferenceDrawingFile ? { reference_drawing_file: activeReferenceDrawingFile } : {}),
       });
       const recMap = res.recommendations || {};
       setRecommendations(recMap);
       let appliedCount = 0;
+      let confirmedGeneralCount = 0;
+      for (const rec of Object.values(recMap)) {
+        if (rec?.tolerance_config && normalizeV3ToleranceMode(rec.tolerance_config.mode) !== 'NONE') {
+          appliedCount += 1;
+        } else if (rec?.is_general_tolerance_confirmed) {
+          confirmedGeneralCount += 1;
+        }
+      }
       setOverrides((prev) => {
         const next = { ...prev };
         for (const [iid, rec] of Object.entries(recMap)) {
-          if (rec?.tolerance_config && rec.tolerance_config.mode !== 'NONE') {
+          if (rec?.tolerance_config && normalizeV3ToleranceMode(rec.tolerance_config.mode) !== 'NONE') {
             next[iid] = { ...(next[iid] || {}), tolerance_config: rec.tolerance_config };
-            appliedCount += 1;
+          } else if (rec?.is_general_tolerance_confirmed) {
+            next[iid] = {
+              ...(next[iid] || {}),
+              tolerance_config: rec.tolerance_config || { mode: 'NONE' },
+            };
           }
         }
         return next;
       });
-      showToast(`完成公差推薦：已為 ${appliedCount} 個特徵填入建議公差（請工程師覆核）。`);
+      const generalSuffix = confirmedGeneralCount > 0 ? `，另有 ${confirmedGeneralCount} 項由原圖確認為一般公差` : '';
+      showToast(`完成公差推薦：已為 ${appliedCount} 個特徵填入建議公差${generalSuffix}（請工程師覆核）。`);
     } catch (err: any) {
       setErrorMsg(extractApiError(err, '公差推薦執行失敗'));
     } finally {
       setIsRecommending(false);
     }
-  }, [modelId, partId, overrides, customIntents, selectedCustomerId, materialProcess, includeCompanyCases, showToast]);
+  }, [modelId, partId, overrides, customIntents, selectedCustomerId, materialProcess, includeCompanyCases, activeReferenceDrawingFile, showToast]);
 
   const openRefPreviewModal = useCallback((info: {
     title: string;
@@ -706,11 +732,14 @@ export function V3AagWorkbenchPanel({
         let normalizedCfg: Record<string, unknown> = { mode: 'NONE' };
         if (cfg) {
           normalizedCfg = { ...cfg };
-          if (cfg.mode === 'SYMMETRIC' && typeof cfg.dev === 'number' && Number.isFinite(cfg.dev)) {
-            const d = Math.abs(cfg.dev);
-            normalizedCfg.symmetric_tol = d;
-            normalizedCfg.upper_dev = d;
-            normalizedCfg.lower_dev = -d;
+          const normMode = normalizeV3ToleranceMode(cfg.mode);
+          if (normMode === 'SYMMETRIC') {
+            const dVal = typeof cfg.dev === 'number' && Number.isFinite(cfg.dev)
+              ? Math.abs(cfg.dev)
+              : Math.abs(typeof cfg.upper_dev === 'number' ? cfg.upper_dev : 0);
+            normalizedCfg.symmetric_tol = dVal;
+            normalizedCfg.upper_dev = dVal;
+            normalizedCfg.lower_dev = -dVal;
           }
         }
         return {
@@ -995,6 +1024,83 @@ export function V3AagWorkbenchPanel({
               </div>
             </div>
 
+            {/* Assembly Recommendation Banner (GAP-01) */}
+            {partId !== '__full_assembly__' && hasMultiPartAssembly && analysis?.assembly_hint?.recommended && (
+              <div
+                style={{
+                  background: '#1f2937',
+                  border: '1px solid #334155',
+                  borderLeft: '3px solid #3b82f6',
+                  borderRadius: 4,
+                  padding: '8px 10px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7, minWidth: 0 }}>
+                    <Layers size={14} color="#3b82f6" style={{ flexShrink: 0, marginTop: 1 }} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: '#f5f5f5' }}>
+                          建議切換至完整組合件分析
+                        </span>
+                        {analysis.assembly_hint.ref_drawing && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontFamily: 'monospace',
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: '#171717',
+                              border: '1px solid #404040',
+                              color: '#93c5fd',
+                            }}
+                          >
+                            {analysis.assembly_hint.ref_drawing}
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
+                        {analysis.assembly_hint.reason}
+                      </span>
+                      {typeof analysis.assembly_hint.ref_height_mm === 'number' &&
+                        typeof analysis.assembly_hint.part_height_mm === 'number' && (
+                          <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
+                            原圖高度 {analysis.assembly_hint.ref_height_mm.toFixed(1)} mm · 當前單件 {analysis.assembly_hint.part_height_mm.toFixed(1)} mm
+                          </span>
+                        )}
+                    </div>
+                  </div>
+                  {onSelectFullAssembly && (
+                    <button
+                      type="button"
+                      onClick={onSelectFullAssembly}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '5px 9px',
+                        background: '#2563eb',
+                        border: 'none',
+                        borderRadius: 4,
+                        color: '#ffffff',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Layers size={12} />
+                      <span>切換至完整組合件分析</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Similar Historical Drawings Card with 4-Source Database Selector */}
             {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (() => {
               const allSims = analysis.similar_drawings;
@@ -1171,6 +1277,7 @@ export function V3AagWorkbenchPanel({
                 type="button"
                 onClick={handleRecommendTolerances}
                 disabled={isRecommending || allIntents.length === 0}
+                title={activeReferenceDrawingFile ? `優先對齊參考原圖：${activeReferenceDrawingFile}` : '依幾何與歷史案例計算智慧公差推薦'}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -1277,7 +1384,21 @@ export function V3AagWorkbenchPanel({
                 const rec = recommendations[it.intent_id];
                 const tolCfg = ov.tolerance_config || rec?.tolerance_config;
                 const tolStr = formatV3Tolerance(tolCfg);
-                const tierStyle = TIER_COLORS[rec?.tier_level || 'TIER_5_GENERAL'] || TIER_COLORS.TIER_5_GENERAL;
+                const isGeneralConfirmed =
+                  Boolean(rec?.is_general_tolerance_confirmed) &&
+                  (!tolCfg || !tolCfg.mode || tolCfg.mode === 'NONE');
+                const matchedRefDrawing = rec?.matched_reference_drawing;
+                const badgeTolText = isGeneralConfirmed ? '一般公差 (原圖確認)' : tolStr;
+                const tierStyle = isGeneralConfirmed
+                  ? { bg: '#14291f', border: '#15803d', text: '#86efac' }
+                  : TIER_COLORS[rec?.tier_level || 'TIER_5_GENERAL'] || TIER_COLORS.TIER_5_GENERAL;
+                const badgeTooltip = [
+                  isGeneralConfirmed ? '一般公差 (原圖確認)' : null,
+                  matchedRefDrawing ? `匹配原圖：${matchedRefDrawing}` : null,
+                  rec?.reasoning || '點擊展開調整公差',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
 
                 return (
                   <div
@@ -1351,9 +1472,9 @@ export function V3AagWorkbenchPanel({
                           fontFamily: 'monospace',
                           whiteSpace: 'nowrap',
                         }}
-                        title={rec?.reasoning || '點擊展開調整公差'}
+                        title={badgeTooltip}
                       >
-                        {tolStr}
+                        {badgeTolText}
                       </span>
 
                       <button
@@ -1413,7 +1534,7 @@ export function V3AagWorkbenchPanel({
                           <Sliders size={11} color="#a3a3a3" />
                           <select
                             aria-label="公差模式"
-                            value={tolCfg?.mode || 'NONE'}
+                            value={normalizeV3ToleranceMode(tolCfg?.mode)}
                             onChange={(e) => {
                               const mode = e.target.value;
                               if (mode === 'NONE') {
@@ -1434,21 +1555,21 @@ export function V3AagWorkbenchPanel({
                             <option value="ISO_FIT">ISO 配合 (H7/g6)</option>
                           </select>
 
-                          {tolCfg?.mode === 'SYMMETRIC' && (
+                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'SYMMETRIC' && (
                             <input
                               type="number"
                               step="0.005"
-                              value={tolCfg.dev ?? 0.05}
+                              value={tolCfg?.dev ?? Math.abs(tolCfg?.upper_dev ?? 0.05)}
                               onChange={(e) => updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: parseFloat(e.target.value) || 0 } })}
                               style={{ width: 68, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
                             />
                           )}
-                          {(tolCfg?.mode === 'BILATERAL' || tolCfg?.mode === 'UNILATERAL') && (
+                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'BILATERAL' && (
                             <>
                               <input
                                 type="number"
                                 step="0.005"
-                                value={tolCfg.upper_dev ?? 0}
+                                value={tolCfg?.upper_dev ?? 0}
                                 onChange={(e) =>
                                   updateOverride(it.intent_id, {
                                     tolerance_config: { ...tolCfg, mode: 'BILATERAL', upper_dev: parseFloat(e.target.value) || 0 },
@@ -1460,7 +1581,7 @@ export function V3AagWorkbenchPanel({
                               <input
                                 type="number"
                                 step="0.005"
-                                value={tolCfg.lower_dev ?? -0.05}
+                                value={tolCfg?.lower_dev ?? -0.05}
                                 onChange={(e) =>
                                   updateOverride(it.intent_id, {
                                     tolerance_config: { ...tolCfg, mode: 'BILATERAL', lower_dev: parseFloat(e.target.value) || 0 },
@@ -1471,10 +1592,10 @@ export function V3AagWorkbenchPanel({
                               />
                             </>
                           )}
-                          {tolCfg?.mode === 'ISO_FIT' && (
+                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'ISO_FIT' && (
                             <input
                               type="text"
-                              value={tolCfg.fit_class || 'H7'}
+                              value={tolCfg?.fit_class || 'H7'}
                               onChange={(e) =>
                                 updateOverride(it.intent_id, {
                                   tolerance_config: { ...tolCfg, mode: 'ISO_FIT', fit_class: e.target.value.trim() },
@@ -1488,11 +1609,48 @@ export function V3AagWorkbenchPanel({
                         {/* Recommendation Reasoning + Reference Traceability */}
                         {rec && (
                           <div style={{ background: '#121212', border: '1px solid #262626', borderRadius: 3, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 10 }}>
                               <span style={{ color: tierStyle.text, fontWeight: 600 }}>
                                 {tierLabel(rec.tier_level)} · 信心 {Math.round((rec.confidence || 0) * 100)}%
                               </span>
+                              {isGeneralConfirmed && (
+                                <span
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#14291f',
+                                    border: '1px solid #15803d',
+                                    color: '#86efac',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  一般公差 (原圖確認)
+                                </span>
+                              )}
                             </div>
+                            {matchedRefDrawing && (
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#cbd5e1', background: '#171717', border: '1px solid #262626', borderRadius: 3, padding: '3px 6px' }}>
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  匹配原圖：<strong style={{ color: '#93c5fd', fontFamily: 'monospace' }}>{matchedRefDrawing}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openRefPreviewModal({
+                                      title: matchedRefDrawing,
+                                      subtitle: isGeneralConfirmed
+                                        ? `${it.name} · 原圖確認一般公差`
+                                        : `${it.name} · 推薦公差 ${tolStr}`,
+                                      url: getV3ReferenceDrawingUrl(matchedRefDrawing, { source: 'company' }),
+                                    })
+                                  }
+                                  style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
+                                >
+                                  原圖
+                                </button>
+                              </div>
+                            )}
                             <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{rec.reasoning}</div>
 
                             {rec.alternatives && rec.alternatives.length > 0 && (
@@ -1916,7 +2074,7 @@ export function V3AagWorkbenchPanel({
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span style={{ fontWeight: 600, color: '#f5f5f5' }}>{m.intent_name}</span>
                             <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>
-                              本件 {Number(m.model_nominal).toFixed(2)}
+                              本件 {Number((m as any).model_nominal ?? (m as any).intent_nominal ?? 0).toFixed(2)}
                               {m.source_nominal != null ? ` ← 原圖 ${m.source_prefix || ''}${Number(m.source_nominal).toFixed(2)}` : ''}
                             </span>
                             {m.is_critical_cpk && (

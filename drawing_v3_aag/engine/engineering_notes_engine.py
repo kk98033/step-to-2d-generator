@@ -479,7 +479,9 @@ def _compute_3d_geometry_facts(
 
             box = Bnd_Box()
             if hasattr(brepbndlib, "AddOptimal"):
-                brepbndlib.AddOptimal(shape, box, True, False)
+                brepbndlib.AddOptimal(shape, box, False, False)
+                if hasattr(box, "SetGap"):
+                    box.SetGap(0.0)
             elif hasattr(brepbndlib, "Add"):
                 brepbndlib.Add(shape, box)
             else:
