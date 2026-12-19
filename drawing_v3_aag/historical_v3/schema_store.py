@@ -158,6 +158,10 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE drawings ADD COLUMN drawing_domain_reason TEXT DEFAULT ''")
             if "process_callouts_json" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN process_callouts_json TEXT DEFAULT '[]'")
+            if "view_topology_json" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN view_topology_json TEXT DEFAULT '{}'")
+            if "general_tolerance_table_json" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN general_tolerance_table_json TEXT DEFAULT '[]'")
             if "batch_id" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
             if "scheme_id" not in d_cols:
@@ -170,6 +174,10 @@ class HistoricalToleranceStoreV3:
             tc_cols = {r[1] for r in conn.execute("PRAGMA table_info(tolerance_cases)").fetchall()}
             if "drawing_domain" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN drawing_domain TEXT DEFAULT 'UNKNOWN'")
+            if "cpk_symbol" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN cpk_symbol TEXT DEFAULT ''")
+            if "view_type" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN view_type TEXT DEFAULT 'front'")
             if "batch_id" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
             if "scheme_id" not in tc_cols:
@@ -214,9 +222,10 @@ class HistoricalToleranceStoreV3:
                     title_raw, drawing_domain, drawing_domain_reason,
                     part_family, part_family_confidence, material_raw,
                     material_process, drawn_by, has_cpk_notes, view_count,
-                    dim_count, notes_excerpt, process_callouts_json, extracted_at,
-                    batch_id, scheme_id, admin_disabled, file_sha256
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    dim_count, notes_excerpt, process_callouts_json,
+                    view_topology_json, general_tolerance_table_json,
+                    extracted_at, batch_id, scheme_id, admin_disabled, file_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     drawing["drawing_file"],
@@ -237,6 +246,8 @@ class HistoricalToleranceStoreV3:
                     int(drawing.get("dim_count", 0)),
                     drawing.get("notes_excerpt", "")[:500],
                     json.dumps(drawing.get("process_callouts") or [], ensure_ascii=False),
+                    json.dumps(drawing.get("view_topology") or {}, ensure_ascii=False),
+                    json.dumps(drawing.get("general_tolerance_table") or [], ensure_ascii=False),
                     now,
                     str(drawing.get("batch_id") or "INITIAL_CORPUS"),
                     str(drawing.get("scheme_id") or "COMPANY_MAIN"),
@@ -264,6 +275,7 @@ class HistoricalToleranceStoreV3:
                     1 if c.get("is_reference") else 0,
                     1 if c.get("is_critical_cpk") else 0,
                     c.get("cpk_marker", ""),
+                    c.get("cpk_symbol", ""),
                     c.get("tol_mode", "NONE"),
                     c.get("fit_class") or "",
                     c.get("upper_dev"),
@@ -276,7 +288,7 @@ class HistoricalToleranceStoreV3:
                     c.get("material_process", "UNKNOWN"),
                     c.get("feature_role", "unresolved_feature"),
                     c.get("feature_subtype", ""),
-                    c.get("view_type", "ORTHO"),
+                    c.get("view_type", "front"),
                     c.get("evidence_tier", "UNRESOLVED_LOW"),
                     float(c.get("confidence", 0.0)),
                     1 if c.get("retrieval_eligible") else 0,
@@ -293,12 +305,12 @@ class HistoricalToleranceStoreV3:
                 INSERT OR REPLACE INTO tolerance_cases (
                     case_id, drawing_file, entity_handle, dim_type, dimension_category,
                     nominal_value, prefix, pattern_count, raw_text, is_reference,
-                    is_critical_cpk, cpk_marker, tol_mode, fit_class, upper_dev,
+                    is_critical_cpk, cpk_marker, cpk_symbol, tol_mode, fit_class, upper_dev,
                     lower_dev, tol_span, tol_source, is_explicit_tol, drawing_domain,
                     part_family, material_process, feature_role, feature_subtype, view_type,
                     evidence_tier, confidence, retrieval_eligible, evidence_json,
                     aag_match_json, geometry_2d_json, batch_id, scheme_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 rows,
             )
@@ -420,6 +432,51 @@ class HistoricalToleranceStoreV3:
             out.append(item)
         return out
 
+    @staticmethod
+    def _decode_drawing_row(d_row: sqlite3.Row) -> Dict[str, Any]:
+        d_meta = dict(d_row)
+        try:
+            d_meta["process_callouts"] = json.loads(d_meta.get("process_callouts_json") or "[]")
+        except Exception:
+            d_meta["process_callouts"] = []
+        try:
+            d_meta["view_topology"] = json.loads(d_meta.get("view_topology_json") or "{}")
+        except Exception:
+            d_meta["view_topology"] = {}
+        try:
+            d_meta["general_tolerance_table"] = json.loads(d_meta.get("general_tolerance_table_json") or "[]")
+        except Exception:
+            d_meta["general_tolerance_table"] = []
+        return d_meta
+
+    def _resolve_drawing_row(self, conn: sqlite3.Connection, drawing_ref: str) -> Optional[sqlite3.Row]:
+        ref = str(drawing_ref or "").strip()
+        if not ref:
+            return None
+        stem = Path(ref).stem
+        candidates = [ref, f"{stem}.dxf", f"{stem}.DXF"]
+        for cand in candidates:
+            d_row = conn.execute(
+                "SELECT * FROM drawings WHERE drawing_file = ? COLLATE NOCASE LIMIT 1",
+                (cand,),
+            ).fetchone()
+            if d_row is not None:
+                return d_row
+        return conn.execute(
+            "SELECT * FROM drawings WHERE drawing_file LIKE ? COLLATE NOCASE LIMIT 1",
+            (f"{stem}%",),
+        ).fetchone()
+
+    def get_drawing_metadata(self, drawing_file: str) -> Optional[Dict[str, Any]]:
+        """Return parsed drawing-level metadata including view_topology, general_tolerance_table,
+        and process_callouts for a historical drawing reference.
+        """
+        with self._connect() as conn:
+            d_row = self._resolve_drawing_row(conn, drawing_file)
+            if d_row is None:
+                return None
+            return self._decode_drawing_row(d_row)
+
     def get_drawing_cases(
         self,
         drawing_ref: str,
@@ -437,26 +494,11 @@ class HistoricalToleranceStoreV3:
         ref = str(drawing_ref or "").strip()
         if not ref:
             return None, []
-        stem = Path(ref).stem
-        candidates = [ref, f"{stem}.dxf", f"{stem}.DXF"]
         with self._connect() as conn:
-            d_row = None
-            for cand in candidates:
-                d_row = conn.execute(
-                    "SELECT * FROM drawings WHERE drawing_file = ? COLLATE NOCASE LIMIT 1",
-                    (cand,),
-                ).fetchone()
-                if d_row is not None:
-                    break
-            if d_row is None:
-                d_row = conn.execute(
-                    "SELECT * FROM drawings WHERE drawing_file LIKE ? COLLATE NOCASE LIMIT 1",
-                    (f"{stem}%",),
-                ).fetchone()
+            d_row = self._resolve_drawing_row(conn, ref)
             if d_row is None:
                 return None, []
-            d_meta = dict(d_row)
-            d_meta["process_callouts"] = json.loads(d_meta.get("process_callouts_json") or "[]")
+            d_meta = self._decode_drawing_row(d_row)
             df = str(d_meta["drawing_file"])
             where = "drawing_file = ? AND drawing_domain = 'CORE_MECHANICAL'"
             if not include_reference:
@@ -487,6 +529,8 @@ class HistoricalToleranceStoreV3:
         cases: List[Dict[str, Any]] = []
         for r in c_rows:
             item = dict(r)
+            item["cpk_symbol"] = str(item.get("cpk_symbol") or "")
+            item["view_type"] = str(item.get("view_type") or "front")
             item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
             item["aag_match"] = json.loads(item.pop("aag_match_json") or "{}")
             item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
@@ -1232,3 +1276,7 @@ class HistoricalToleranceStoreV3:
             conn.execute("DELETE FROM tolerance_cases WHERE drawing_file = ?", (drawing_file,))
             conn.execute("DELETE FROM drawings WHERE drawing_file = ?", (drawing_file,))
         return {"drawing_file": drawing_file, "deleted_cases": c_cnt}
+
+
+# Ergonomic alias for downstream V4 consumers
+HistoricalStore = HistoricalToleranceStoreV3

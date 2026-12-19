@@ -1,12 +1,14 @@
-"""V3 DXF Native Tolerance & Drawing Context Parser.
+"""V3/V4 DXF Native Tolerance & Drawing Context Parser.
 
-Key fixes over legacy dxf_tolerance_extractor.py:
+Key capabilities:
 1. Preserves exact signs on AutoCAD DIMTP / DIMTM (fixes dual-negative & dual-positive bug,
    and fixes the `dimtm == 0.0` Python `or` fallback bug).
-2. Extracts Forcecon Title Block (TITLE, part_family, MATERIAL, material_process, drawn_by)
-   and Notes / CPK / FAI / Section / Detail markers with their 2D coordinates.
-3. Distinguishes critical CPK inspection markers like `(E)%%C<>` from reference dims `( <> )`,
-   and properly classifies linear-drawn diameters (`%%C<>` / `Φ<>` / `dimpost`).
+2. Extracts Title Block (TITLE, part_family, MATERIAL, material_process, drawn_by),
+   General Tolerance Table (RANGE/TOLERANCE & ISO 2768), Notes, Section/Detail labels,
+   and local drawing-area process callouts with LEADER/MULTILEADER geometry.
+3. Detects both inline CPK markers like `(E)%%C<>` and spatial CPK hexagons (`<A>`) /
+   FAI inspection circles (`(B)`) from modelspace polylines/circles and INSERT blocks,
+   distinguishing them cleanly from reference dims `( <> )` and GD&T tolerance frames.
 """
 
 from __future__ import annotations
@@ -15,10 +17,17 @@ import logging
 import math
 import os
 import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import ezdxf
+
+try:
+    from drawing_v3_aag.engine.cjk_dxf_font_fix import decode_autocad_mif
+except Exception:  # pragma: no cover
+    def decode_autocad_mif(text: str) -> str:
+        return text
 
 logging.getLogger("ezdxf").setLevel(logging.ERROR)
 
@@ -35,6 +44,8 @@ class TextAnnotation2D:
     y: float
     layer: str = ""
     height: float = 0.0
+    width: float = 0.0
+    rotation: float = 0.0
 
 
 @dataclass
@@ -55,8 +66,13 @@ class DrawingContextV3:
     notes_excerpt: str = ""
     section_labels: List[Dict[str, Any]] = field(default_factory=list)
     detail_labels: List[Dict[str, Any]] = field(default_factory=list)
-    process_callouts: List[str] = field(default_factory=list)
+    process_callouts: List[Dict[str, Any]] = field(default_factory=list)
+    general_tolerance_table: List[Dict[str, Any]] = field(default_factory=list)
     title_block_bbox: Optional[Tuple[float, float, float, float]] = None
+    revision_table_bbox: Optional[Tuple[float, float, float, float]] = None
+    notes_bbox: Optional[Tuple[float, float, float, float]] = None
+    general_tol_bbox: Optional[Tuple[float, float, float, float]] = None
+    frame_layers: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -84,6 +100,9 @@ class ParsedDimensionV3:
     points: Dict[str, List[float]]   # defpoint, defpoint2, defpoint3, defpoint4, text_mid
     dim_angle_deg: Optional[float]   # 0=horizontal, 90=vertical, etc.
     dim_span_2d: float               # exact 2D distance between extension origins
+    cpk_symbol: str = ""             # e.g. "<A>" for CPK hexagon, "(B)" for FAI circle
+    text_bbox: Optional[Tuple[float, float, float, float]] = None
+    dim_text_height: float = 0.0
 
 
 # =============================================================================
@@ -144,31 +163,56 @@ _RE_FIT = re.compile(r"(?<![A-Za-z0-9])([hpgjsknmfHPGJSKNMF](?:[5-9]|1[0-3]))(?!
 _RE_STACK = re.compile(r"\\S\s*([+-]?\d*\.?\d+)\s*\^\s*([+-]?\d*\.?\d+)\s*;?")
 _RE_SYM = re.compile(r"(?:%%[pP]|±|\+/-)\s*(\d*\.?\d+)")
 _RE_DUAL = re.compile(r"[\(\[]?\s*([+-]\d*\.?\d+)\s*/\s*([+-]?\d*\.?\d+)\s*[\)\]]?")
-_RE_CPK_MARKER = re.compile(r"^\s*[\(\[]\s*([A-Za-z]{1,2}\d?|\d{1,2})\s*[\)\]]")
+_RE_CPK_MARKER = re.compile(r"^\s*[\(\[<]\s*([A-Za-z]{1,2}\d?|\d{1,2})\s*[\)\]>]")
 _RE_PATTERN_PREFIX = re.compile(r"(?:^|\s)(\d{1,2})\s*[-xX×*]\s*(?:%%[cC]|Φ|Ø|∅|R|M|C|\(|\d|<)")
 _RE_PATTERN_SUFFIX = re.compile(r"[xX×*]\s*(\d{1,2})\s*$")
 _RE_CHAMFER = re.compile(r"(?:^|\s)(?:C\s*(\d*\.?\d+)|(\d*\.?\d+)\s*[xX×*]\s*45)", re.IGNORECASE)
 _RE_THREAD = re.compile(r"(?:^|\s)M(\d+(?:\.\d+)?)(?:\s*[xX×]\s*\d+(?:\.\d+)?)?(?![A-Za-z])")
-_RE_SECTION = re.compile(r"(?:SECTION|SEC\.?|剖面)\s*([A-Z]\s*-\s*[A-Z]|[A-Z])", re.IGNORECASE)
-_RE_DETAIL = re.compile(r"(?:DETAIL|局部放大|放大圖)\s*([A-Z0-9])?", re.IGNORECASE)
+_RE_SECTION = re.compile(
+    r"(?:\b(?:SECTION|SEC\.)\s*([A-Z]\s*-\s*[A-Z]|[A-Z])\b|\b([A-Z]\s*-\s*[A-Z])\s*(?:SECTION|SEC\.)\b|(?:剖面|剖視)\s*([A-Z]\s*-\s*[A-Z]|[A-Z])?|([A-Z]\s*-\s*[A-Z])\s*(?:剖面|剖視))",
+    re.IGNORECASE,
+)
+_RE_DETAIL = re.compile(r"(?:\bDETAIL\s*([A-Z0-9])?\b|(?:局部放大|放大圖)\s*([A-Z0-9])?)", re.IGNORECASE)
+_RE_SHORT_SYM_TEXT = re.compile(r"^(?:[A-Za-z]{1,2}\d?|\d{1,2}[A-Za-z]?)$")
+_RE_TOL_VALUE = re.compile(r"(?:%%[pP]|±|\+/-)\s*(\d+(?:\.\d+)?)")
+_RE_RANGE_BELOW = re.compile(
+    r"^(?:(?:<=?|≦|UNDER|UP\s*TO)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:BELOW|OR\s*LESS|以下))$",
+    re.IGNORECASE,
+)
+_RE_RANGE_ABOVE = re.compile(
+    r"^(?:(?:>=?|≧|OVER|ABOVE)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:ABOVE|OVER|UP|以上))$",
+    re.IGNORECASE,
+)
+_RE_RANGE_SPAN = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(?:~|～|\-|–|—|TO|至)\s*(\d+(?:\.\d+)?)(?:\s*mm)?$",
+    re.IGNORECASE,
+)
 
 
 def _clean_mtext(text: str) -> str:
     if not text:
         return ""
-    s = str(text)
+    s = decode_autocad_mif(str(text))
     s = s.replace("\\P", " ").replace("\\p", " ")
-    s = re.sub(r"\\f[^;]+;", "", s)
-    s = re.sub(r"\\F[^;]+;", "", s)
-    s = re.sub(r"\\H[^;]+;", "", s)
-    s = re.sub(r"\\C\d+;", "", s)
-    s = re.sub(r"\\W[^;]+;", "", s)
-    s = re.sub(r"\\A\d+;", "", s)
-    s = re.sub(r"\\px[^;]+;", "", s)
+    s = re.sub(r"\\[fFHCAWQT][^;]*;", "", s)
+    s = re.sub(r"\\p[txqi][^;]*;", "", s)
+    s = re.sub(r"\\[LlOoKk]", "", s)
     s = re.sub(r"\\S([^;]+);", r" \1 ", s)
     s = s.replace("{", "").replace("}", "")
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+def _bbox_contains_pt(bbox: Optional[Tuple[float, float, float, float]], x: float, y: float, pad: float = 0.0) -> bool:
+    if bbox is None:
+        return False
+    return (bbox[0] - pad) <= x <= (bbox[2] + pad) and (bbox[1] - pad) <= y <= (bbox[3] + pad)
+
+
+def _point_to_bbox_dist(px: float, py: float, bbox: Tuple[float, float, float, float]) -> float:
+    dx = max(bbox[0] - px, 0.0, px - bbox[2])
+    dy = max(bbox[1] - py, 0.0, py - bbox[3])
+    return math.hypot(dx, dy)
 
 
 def _norm_zero(v: float) -> float:
@@ -192,7 +236,7 @@ def _pt_xy(pt: Any) -> Optional[Tuple[float, float]]:
 # =============================================================================
 
 class DxfParserV3:
-    """Parse DXF context (Title Block/Notes/Sections) and all Dimensions cleanly."""
+    """Parse DXF context (Title Block/Notes/Tolerance Table/Sections/Callouts) and all Dimensions cleanly."""
 
     def parse_file(
         self,
@@ -202,9 +246,10 @@ class DxfParserV3:
         doc = ezdxf.readfile(dxf_path)
         msp = doc.modelspace()
         texts = self._collect_texts(doc, msp)
-        ctx = self._extract_drawing_context(dxf_path, step_path, texts)
+        ctx = self._extract_drawing_context(dxf_path, step_path, texts, msp=msp)
         dims = self._extract_dimensions(msp, doc)
-        callout_dims = self._extract_text_callouts(ctx, texts, dims)
+        self._associate_cpk_fai_symbols(doc, msp, ctx, texts, dims)
+        callout_dims = self._extract_text_callouts(msp, ctx, texts, dims)
         if callout_dims:
             dims.extend(callout_dims)
         return doc, ctx, dims
@@ -220,47 +265,92 @@ class DxfParserV3:
             if t == "TEXT":
                 raw = str(getattr(e.dxf, "text", "") or "")
                 pt = _pt_xy(getattr(e.dxf, "insert", None))
-                if pt and raw.strip():
+                cleaned = _clean_mtext(raw)
+                if pt and cleaned:
                     out.append(
                         TextAnnotation2D(
-                            text_clean=_clean_mtext(raw),
+                            text_clean=cleaned,
                             raw_text=raw,
                             x=pt[0],
                             y=pt[1],
                             layer=str(getattr(e.dxf, "layer", "") or ""),
                             height=float(getattr(e.dxf, "height", 0.0) or 0.0),
+                            rotation=float(getattr(e.dxf, "rotation", 0.0) or 0.0),
                         )
                     )
             elif t == "MTEXT":
                 raw = str(e.text if hasattr(e, "text") else getattr(e.dxf, "text", "") or "")
                 pt = _pt_xy(getattr(e.dxf, "insert", None))
-                if pt and raw.strip():
+                cleaned = _clean_mtext(raw)
+                if pt and cleaned:
                     out.append(
                         TextAnnotation2D(
-                            text_clean=_clean_mtext(raw),
+                            text_clean=cleaned,
                             raw_text=raw,
                             x=pt[0],
                             y=pt[1],
                             layer=str(getattr(e.dxf, "layer", "") or ""),
                             height=float(getattr(e.dxf, "char_height", 0.0) or 0.0),
+                            width=float(getattr(e.dxf, "width", 0.0) or 0.0),
+                            rotation=float(getattr(e.dxf, "rotation", 0.0) or 0.0),
                         )
                     )
             elif t == "INSERT":
-                # Also collect ATTRIB entities attached to title-block inserts
+                # Collect ATTRIB entities attached to title-block inserts
                 try:
                     for attrib in getattr(e, "attribs", []) or []:
                         raw = str(getattr(attrib.dxf, "text", "") or "")
                         pt = _pt_xy(getattr(attrib.dxf, "insert", None))
-                        if pt and raw.strip():
+                        cleaned = _clean_mtext(raw)
+                        if pt and cleaned:
                             out.append(
                                 TextAnnotation2D(
-                                    text_clean=_clean_mtext(raw),
+                                    text_clean=cleaned,
                                     raw_text=raw,
                                     x=pt[0],
                                     y=pt[1],
                                     layer=str(getattr(attrib.dxf, "layer", "") or ""),
+                                    height=float(getattr(attrib.dxf, "height", 0.0) or 0.0),
                                 )
                             )
+                except Exception:
+                    pass
+                # Also inspect title-block / table INSERT blocks (large blocks with >= 6 text entities)
+                try:
+                    bname = str(getattr(e.dxf, "name", "") or "")
+                    if bname and not bname.startswith("*") and doc is not None and bname in doc.blocks:
+                        blk = doc.blocks[bname]
+                        blk_texts = [be for be in blk if be.dxftype() in ("TEXT", "MTEXT")]
+                        if len(blk_texts) >= 6:
+                            ins_pt = _pt_xy(getattr(e.dxf, "insert", None)) or (0.0, 0.0)
+                            sx = float(getattr(e.dxf, "xscale", 1.0) or 1.0)
+                            sy = float(getattr(e.dxf, "yscale", 1.0) or 1.0)
+                            rot = math.radians(float(getattr(e.dxf, "rotation", 0.0) or 0.0))
+                            cr, sr = math.cos(rot), math.sin(rot)
+                            ins_layer = str(getattr(e.dxf, "layer", "") or "")
+                            for be in blk_texts:
+                                bt = be.dxftype()
+                                raw = str(be.text if bt == "MTEXT" else getattr(be.dxf, "text", "") or "")
+                                cleaned = _clean_mtext(raw)
+                                bpt = _pt_xy(getattr(be.dxf, "insert", None))
+                                if not cleaned or bpt is None:
+                                    continue
+                                lx, ly = bpt[0] * sx, bpt[1] * sy
+                                wx = ins_pt[0] + lx * cr - ly * sr
+                                wy = ins_pt[1] + lx * sr + ly * cr
+                                bh = float(
+                                    getattr(be.dxf, "char_height" if bt == "MTEXT" else "height", 0.0) or 0.0
+                                ) * abs(sy)
+                                out.append(
+                                    TextAnnotation2D(
+                                        text_clean=cleaned,
+                                        raw_text=raw,
+                                        x=wx,
+                                        y=wy,
+                                        layer=str(getattr(be.dxf, "layer", "") or ins_layer),
+                                        height=bh,
+                                    )
+                                )
                 except Exception:
                     pass
         return out
@@ -270,6 +360,7 @@ class DxfParserV3:
         dxf_path: str,
         step_path: str,
         texts: List[TextAnnotation2D],
+        msp=None,
     ) -> DrawingContextV3:
         bn = os.path.basename(dxf_path)
         stem = os.path.splitext(bn)[0]
@@ -393,7 +484,327 @@ class DxfParserV3:
         self._classify_part_family(ctx, step_path, all_corpus_text)
         # 5. Classify 4-tier drawing_domain gate (CORE_MECHANICAL vs HARDWARE / ASSEMBLY / NON_MECHANICAL)
         self._classify_drawing_domain(ctx)
+        # 6. Detect sheet border/frame layers (including mojibake layer names), revision & notes tables,
+        #    and parse structured General Tolerance Table (GAP-10).
+        self._detect_frame_layers_and_tables(msp, texts, ctx)
+        ctx.general_tolerance_table = self._parse_general_tolerance_table(texts, ctx)
         return ctx
+
+    @staticmethod
+    def _detect_frame_layers_and_tables(
+        msp,
+        texts: List[TextAnnotation2D],
+        ctx: DrawingContextV3,
+    ) -> None:
+        if not texts:
+            return
+        xs = [t.x for t in texts]
+        ys = [t.y for t in texts]
+        xmin, xmax = min(xs), max(xs)
+        ymin, ymax = min(ys), max(ys)
+        span_x = max(1.0, xmax - xmin)
+        span_y = max(1.0, ymax - ymin)
+
+        # Dynamically detect frame/border layers by counting boilerplate title-block/table headers per layer
+        # (handles non-UTF8 / mojibake layer names cleanly without hardcoding specific strings).
+        frame_header_hits: Dict[str, int] = defaultdict(int)
+        header_tokens = {
+            "REVISIONS", "REV.", "DESCRIPTION", "APPROVAL", "CHECKED", "DESIGN",
+            "TITLE:", "TITLE", "SCALE:", "SCALE", "UNIT.", "UNIT", "PART NO.",
+            "RANGE", "TOLERANCE", "30 BELOW", "201 ABOVE", "DATE",
+        }
+        for t in texts:
+            tu = t.text_clean.strip().upper()
+            if tu in header_tokens or tu.startswith("SHEET "):
+                if t.layer and t.layer != "0":
+                    frame_header_hits[t.layer] += 1
+
+        detected_layers = [lay for lay, cnt in frame_header_hits.items() if cnt >= 3]
+
+        # Also inspect long sheet-border lines if msp is available
+        if msp is not None:
+            long_line_hits: Dict[str, int] = defaultdict(int)
+            for e in msp:
+                if e.dxftype() != "LINE":
+                    continue
+                lay = str(getattr(e.dxf, "layer", "") or "")
+                if not lay or lay == "0":
+                    continue
+                try:
+                    s, en = e.dxf.start, e.dxf.end
+                    dx = abs(float(en.x) - float(s.x))
+                    dy = abs(float(en.y) - float(s.y))
+                    if (dx > span_x * 0.55 and dy < span_y * 0.03) or (
+                        dy > span_y * 0.55 and dx < span_x * 0.03
+                    ):
+                        long_line_hits[lay] += 1
+                except Exception:
+                    continue
+            for lay, cnt in long_line_hits.items():
+                if cnt >= 2 and lay not in detected_layers:
+                    detected_layers.append(lay)
+
+        ctx.frame_layers = detected_layers
+
+        # Detect top-right REVISIONS table bbox tightly from actual revision-table text rows
+        rev_anchors = [
+            t for t in texts
+            if re.match(r"^(?:REVISIONS?|REV\.?\s*HISTORY|ECN\s*NO\.?)$", t.text_clean.strip(), re.IGNORECASE)
+        ]
+        if rev_anchors:
+            ra = max(rev_anchors, key=lambda t: t.y)
+            # Gather all header/row texts belonging to the revisions table (on frame/signature layer or near ra.y)
+            rev_band_y_min = ra.y - span_y * 0.14
+            rev_band_x_min = ra.x - span_x * 0.22
+            rev_txts = [
+                t for t in texts
+                if t.x >= rev_band_x_min and t.y >= rev_band_y_min and t.y <= ra.y + span_y * 0.04
+                and (
+                    t.layer in detected_layers
+                    or any(tok in t.layer.lower() for tok in ("圖框", "图框", "簽名", "签名", "sign", "rev", "ecn"))
+                    or re.match(
+                        r"^(?:REVISIONS?|REV\.?|DESCRIPTION|DESIGN|DATE|CHECKED|APPROVAL|R\d{2}|Initial\s*Release)",
+                        t.text_clean.strip(),
+                        re.IGNORECASE,
+                    )
+                )
+            ]
+            if rev_txts:
+                pad_r = max(ra.height, span_y * 0.008, 2.0)
+                ctx.revision_table_bbox = (
+                    min(t.x for t in rev_txts) - pad_r * 2.0,
+                    min(t.y for t in rev_txts) - pad_r * 1.5,
+                    xmax + span_x * 0.02,
+                    ymax + span_y * 0.02,
+                )
+            else:
+                ctx.revision_table_bbox = (
+                    ra.x - span_x * 0.16,
+                    ra.y - span_y * 0.08,
+                    xmax + span_x * 0.02,
+                    ymax + span_y * 0.02,
+                )
+
+        # Detect main NOTES block bbox (top-left or left/bottom-left numbered notes paragraph)
+        notes_anchors = [
+            t for t in texts
+            if re.match(r"^(?:NOTES?|備註|备注|注意(?:事項)?)\s*[:：]?", t.text_clean.strip(), re.IGNORECASE)
+            and (len(t.text_clean) >= 18 or "NOTES" in t.text_clean.upper() or "備註" in t.text_clean or "备注" in t.text_clean)
+        ]
+        if notes_anchors:
+            na = max(notes_anchors, key=lambda t: (len(t.text_clean), t.y))
+            raw_lines = max(2, na.raw_text.count("\\P") + na.raw_text.count("\\p") + na.raw_text.count("\n") + 1)
+            char_h = max(na.height, span_y * 0.009, 1.5)
+            est_h = min(span_y * 0.35, max(char_h * raw_lines * 1.65, span_y * 0.06))
+            est_w = min(span_x * 0.32, max(na.width, span_x * 0.22))
+            ctx.notes_bbox = (
+                na.x - char_h * 1.5,
+                na.y - est_h,
+                na.x + est_w,
+                na.y + char_h * 2.0,
+            )
+
+    @staticmethod
+    def _parse_range_bounds(label: str) -> Optional[Tuple[float, float, str]]:
+        """Parse a tolerance range label into (low_mm, high_mm, normalized_label)."""
+        s = re.sub(r"\s+", " ", str(label or "").strip())
+        if not s or len(s) > 32:
+            return None
+        m_b = _RE_RANGE_BELOW.match(s)
+        if m_b:
+            hi = float(m_b.group(1) or m_b.group(2))
+            if 0.0 < hi <= 5000.0:
+                return (0.0, hi, s)
+        m_s = _RE_RANGE_SPAN.match(s)
+        if m_s:
+            lo, hi = float(m_s.group(1)), float(m_s.group(2))
+            if 0.0 <= lo < hi <= 10000.0:
+                return (lo, hi, s)
+        m_a = _RE_RANGE_ABOVE.match(s)
+        if m_a:
+            lo = float(m_a.group(1) or m_a.group(2))
+            if 0.0 < lo <= 10000.0:
+                return (lo, 1e9, s)
+        return None
+
+    def _parse_general_tolerance_table(
+        self,
+        texts: List[TextAnnotation2D],
+        ctx: DrawingContextV3,
+    ) -> List[Dict[str, Any]]:
+        """Extract structured general tolerance table rows:
+        [{"range_label": str, "tol_label": str, "tol_mm": float}, ...] sorted ascending.
+        Supports both two-column (`RANGE | TOLERANCE`, `30 BELOW / 31~50 / ...`) and
+        two-row / inline ISO 2768 (`0~6 / 6~30 / 30~120 / ...`, `未註公差`) tables.
+        """
+        if not texts:
+            return []
+
+        xs = [t.x for t in texts]
+        ys = [t.y for t in texts]
+        span_x = max(1.0, max(xs) - min(xs))
+        span_y = max(1.0, max(ys) - min(ys))
+
+        # Locate table header anchor(s) if present
+        range_hdrs = [
+            t for t in texts
+            if re.match(r"^(?:RANGE(?:\s*\(mm\))?|尺寸範圍|長度範圍|基本尺寸)$", t.text_clean.strip(), re.IGNORECASE)
+        ]
+        tol_hdrs = [
+            t for t in texts
+            if re.match(r"^(?:TOLERANCE|TOL\.?|公差|未註公差|未注公差|一般公差)$", t.text_clean.strip(), re.IGNORECASE)
+        ]
+
+        # Collect candidate range cells and pure tolerance-value cells
+        range_cells: List[Tuple[TextAnnotation2D, float, float, str]] = []
+        tol_cells: List[Tuple[TextAnnotation2D, float, str]] = []
+
+        for t in texts:
+            s = t.text_clean.strip()
+            rb = self._parse_range_bounds(s)
+            if rb is not None:
+                range_cells.append((t, rb[0], rb[1], rb[2]))
+                continue
+            # Standalone ±value cell (short cell, not a full dimension like "17.70±0.05")
+            if len(s) <= 16:
+                m_tv = _RE_TOL_VALUE.fullmatch(s)
+                if m_tv:
+                    val = float(m_tv.group(1))
+                    if 0.001 <= val <= 5.0:
+                        tol_cells.append((t, val, f"±{val:g}"))
+
+        # Filter to the cluster near RANGE / TOLERANCE headers when available
+        if range_hdrs and range_cells:
+            rh = range_hdrs[0]
+            # Prefer a RANGE header that actually has a TOLERANCE header nearby
+            if tol_hdrs:
+                best_pair = min(
+                    ((math.hypot(r.x - th.x, r.y - th.y), r, th) for r in range_hdrs for th in tol_hdrs),
+                    key=lambda item: item[0],
+                )
+                rh = best_pair[1]
+            rad_x = span_x * 0.30
+            rad_y = span_y * 0.30
+            near_r = [rc for rc in range_cells if abs(rc[0].x - rh.x) <= rad_x and abs(rc[0].y - rh.y) <= rad_y]
+            near_t = [tc for tc in tol_cells if abs(tc[0].x - rh.x) <= rad_x and abs(tc[0].y - rh.y) <= rad_y]
+            if len(near_r) >= 2 and len(near_t) >= 2:
+                range_cells = near_r
+                tol_cells = near_t
+
+        matched: List[Tuple[float, float, Dict[str, Any]]] = []
+        used_tols: set[int] = set()
+        table_pts_x: List[float] = []
+        table_pts_y: List[float] = []
+
+        if range_cells and tol_cells:
+            # Estimate typical cell height/width from text heights
+            med_h = max(1.0, sorted(max(rc[0].height, 0.5) for rc in range_cells)[len(range_cells) // 2])
+            row_y_tol = max(med_h * 1.4, span_y * 0.015)
+            max_dx = max(med_h * 35.0, span_x * 0.22)
+            col_x_tol = max(med_h * 3.5, span_x * 0.035)
+            max_dy = max(med_h * 14.0, span_y * 0.10)
+
+            # Determine orientation: vertical stack (common 2-col table) vs horizontal row (ISO 2768)
+            r_xs = [rc[0].x for rc in range_cells]
+            r_ys = [rc[0].y for rc in range_cells]
+            is_vertical_col = (max(r_ys) - min(r_ys)) >= (max(r_xs) - min(r_xs))
+
+            for rt, lo, hi, rlbl in range_cells:
+                best_idx = -1
+                best_score = 1e18
+                for ti, (tt, tval, tlbl) in enumerate(tol_cells):
+                    if ti in used_tols:
+                        continue
+                    dx = tt.x - rt.x
+                    dy = tt.y - rt.y
+                    if is_vertical_col:
+                        if abs(dy) <= row_y_tol and 0.0 < abs(dx) <= max_dx:
+                            # Prefer tolerance column to the right of range column
+                            dir_pen = 0.0 if dx > 0 else max_dx * 0.5
+                            score = abs(dy) * 5.0 + abs(dx) + dir_pen
+                            if score < best_score:
+                                best_score = score
+                                best_idx = ti
+                    else:
+                        if abs(dx) <= col_x_tol and 0.0 < abs(dy) <= max_dy:
+                            # Prefer tolerance row below range row
+                            dir_pen = 0.0 if dy < 0 else max_dy * 0.5
+                            score = abs(dx) * 5.0 + abs(dy) + dir_pen
+                            if score < best_score:
+                                best_score = score
+                                best_idx = ti
+                if best_idx >= 0:
+                    used_tols.add(best_idx)
+                    tt, tval, tlbl = tol_cells[best_idx]
+                    table_pts_x.extend([rt.x, tt.x])
+                    table_pts_y.extend([rt.y, tt.y])
+                    matched.append(
+                        (
+                            lo,
+                            hi,
+                            {
+                                "range_label": rlbl,
+                                "tol_label": tlbl,
+                                "tol_mm": round(tval, 4),
+                            },
+                        )
+                    )
+
+        # Fallback: inline general tolerance text inside Notes or single MTEXT (e.g. "0~6:±0.1 6~30:±0.15")
+        if len(matched) < 2:
+            inline_re = re.compile(
+                r"(\d+(?:\.\d+)?\s*(?:BELOW|以下|ABOVE|以上|[~～\-]\s*\d+(?:\.\d+)?)|[<>≤≥]\s*\d+(?:\.\d+)?)\s*[:：=\s]+\s*(?:%%[pP]|±|\+/-)\s*(\d+(?:\.\d+)?)",
+                re.IGNORECASE,
+            )
+            seen_lbls: set[str] = set()
+            inline_matched: List[Tuple[float, float, Dict[str, Any]]] = []
+            for t in texts:
+                s = t.text_clean
+                if not any(k in s.upper() for k in ("TOLERANCE", "RANGE", "公差", "BELOW", "ABOVE", "~", "±", "%%P")):
+                    continue
+                for m in inline_re.finditer(s):
+                    rb = self._parse_range_bounds(m.group(1))
+                    if rb is None:
+                        continue
+                    val = float(m.group(2))
+                    if not (0.001 <= val <= 5.0):
+                        continue
+                    key = rb[2].upper()
+                    if key in seen_lbls:
+                        continue
+                    seen_lbls.add(key)
+                    inline_matched.append(
+                        (
+                            rb[0],
+                            rb[1],
+                            {
+                                "range_label": rb[2],
+                                "tol_label": f"±{val:g}",
+                                "tol_mm": round(val, 4),
+                            },
+                        )
+                    )
+            if len(inline_matched) > len(matched):
+                matched = inline_matched
+
+        if table_pts_x and table_pts_y:
+            pad_t = max(span_x, span_y) * 0.025
+            ctx.general_tol_bbox = (
+                min(table_pts_x) - pad_t,
+                min(table_pts_y) - pad_t,
+                max(table_pts_x) + pad_t * 2.0,
+                max(table_pts_y) + pad_t,
+            )
+
+        matched.sort(key=lambda item: (item[0], item[1]))
+        deduped: List[Dict[str, Any]] = []
+        seen_r: set[str] = set()
+        for _, _, row in matched:
+            k = row["range_label"].upper()
+            if k not in seen_r:
+                seen_r.add(k)
+                deduped.append(row)
+        return deduped
 
     @staticmethod
     def _classify_drawing_domain(ctx: DrawingContextV3) -> None:
@@ -545,6 +956,8 @@ class DxfParserV3:
         # it preserves exact dimpost prefixes (e.g. "9-40°", "6*(60°)", "(B)%%c37.6{\S+0.05^ -0;}")
         # that are omitted from entity.dxf.text when default <> is used.
         block_raw_text = ""
+        block_text_boxes: List[Tuple[float, float, float, float]] = []
+        block_text_h = 0.0
         if doc is not None:
             try:
                 bname = getattr(entity.dxf, "geometry", None)
@@ -556,10 +969,45 @@ class DxfParserV3:
                             s = str(be.text if hasattr(be, "text") else getattr(be.dxf, "text", "") or "")
                             if s.strip():
                                 parts.append(s)
+                                ch = float(getattr(be.dxf, "char_height", 0.0) or 0.0)
+                                block_text_h = max(block_text_h, ch)
+                                bpt = _pt_xy(getattr(be.dxf, "insert", None))
+                                if bpt is not None:
+                                    b_clean = _clean_mtext(s)
+                                    rot_deg = float(getattr(be.dxf, "rotation", 0.0) or 0.0)
+                                    # Also check text_direction vector on MTEXT if rotation == 0
+                                    if abs(rot_deg) < 1e-3:
+                                        td = _pt_xy(getattr(be.dxf, "text_direction", None))
+                                        if td is not None and math.hypot(td[0], td[1]) > 1e-4:
+                                            rot_deg = math.degrees(math.atan2(td[1], td[0]))
+                                    est_h = max(ch, 1.5)
+                                    est_w = max(est_h * 1.5, len(b_clean) * est_h * 0.65)
+                                    rad = math.radians(rot_deg)
+                                    ca, sa = abs(math.cos(rad)), abs(math.sin(rad))
+                                    bw = est_w * ca + est_h * sa
+                                    bh = est_w * sa + est_h * ca
+                                    block_text_boxes.append(
+                                        (bpt[0] - bw * 0.55, bpt[1] - bh * 0.55, bpt[0] + bw * 0.55, bpt[1] + bh * 0.55)
+                                    )
                         elif bt == "TEXT":
                             s = str(getattr(be.dxf, "text", "") or "")
                             if s.strip():
                                 parts.append(s)
+                                ch = float(getattr(be.dxf, "height", 0.0) or 0.0)
+                                block_text_h = max(block_text_h, ch)
+                                bpt = _pt_xy(getattr(be.dxf, "insert", None))
+                                if bpt is not None:
+                                    b_clean = _clean_mtext(s)
+                                    rot_deg = float(getattr(be.dxf, "rotation", 0.0) or 0.0)
+                                    est_h = max(ch, 1.5)
+                                    est_w = max(est_h * 1.5, len(b_clean) * est_h * 0.65)
+                                    rad = math.radians(rot_deg)
+                                    ca, sa = abs(math.cos(rad)), abs(math.sin(rad))
+                                    bw = est_w * ca + est_h * sa
+                                    bh = est_w * sa + est_h * ca
+                                    block_text_boxes.append(
+                                        (bpt[0] - bw * 0.55, bpt[1] - bh * 0.55, bpt[0] + bw * 0.55, bpt[1] + bh * 0.55)
+                                    )
                     if parts:
                         block_raw_text = " ".join(parts)
             except Exception:
@@ -659,6 +1107,7 @@ class DxfParserV3:
 
         # CPK marker & Reference dimension detection (check both raw_text and rendered block text)
         cpk_marker = ""
+        cpk_symbol = ""
         is_critical_cpk = False
         m_cpk = _RE_CPK_MARKER.search(clean_text) or (_RE_CPK_MARKER.search(block_clean_text) if block_clean_text else None)
         cpk_src = clean_text if _RE_CPK_MARKER.search(clean_text) else block_clean_text
@@ -668,6 +1117,8 @@ class DxfParserV3:
             remainder = cpk_src[m_cpk.end():].strip()
             if remainder:
                 cpk_marker = candidate_mark
+                lead_ch = m_cpk.group(0).strip()[:1]
+                cpk_symbol = f"<{candidate_mark}>" if lead_ch == "<" else f"({candidate_mark})"
                 is_critical_cpk = True
         if any(sym in clean_text for sym in ("★", "◆", "◇", "CPK", "FAI")):
             is_critical_cpk = True
@@ -867,6 +1318,45 @@ class DxfParserV3:
         if dim_span_2d < 1e-4:
             dim_span_2d = nominal / max(1e-4, dimlfac)
 
+        # Build rendered text bounding box for spatial CPK/FAI symbol association
+        dim_text_h = block_text_h
+        if dim_text_h <= 1e-4:
+            try:
+                ov_h = entity.override().get("dimtxt", 0.0)
+                dim_text_h = float(ov_h or 0.0)
+            except Exception:
+                dim_text_h = 0.0
+        if dim_text_h <= 1e-4:
+            dim_text_h = 3.0
+
+        text_bbox: Optional[Tuple[float, float, float, float]] = None
+        if block_text_boxes:
+            text_bbox = (
+                min(b[0] for b in block_text_boxes),
+                min(b[1] for b in block_text_boxes),
+                max(b[2] for b in block_text_boxes),
+                max(b[3] for b in block_text_boxes),
+            )
+        if "text_midpoint" in pts:
+            tmx, tmy = pts["text_midpoint"]
+            est_w = max(dim_text_h * 2.0, len(clean_text or f"{nominal:g}") * dim_text_h * 0.65)
+            est_h = max(dim_text_h * 1.4, 1.5)
+            rot_deg = dim_angle_deg if dim_angle_deg is not None else 0.0
+            rad = math.radians(rot_deg)
+            ca, sa = abs(math.cos(rad)), abs(math.sin(rad))
+            bw = est_w * ca + est_h * sa
+            bh = est_w * sa + est_h * ca
+            tm_box = (tmx - bw * 0.55, tmy - bh * 0.55, tmx + bw * 0.55, tmy + bh * 0.55)
+            if text_bbox is None:
+                text_bbox = tm_box
+            else:
+                text_bbox = (
+                    min(text_bbox[0], tm_box[0]),
+                    min(text_bbox[1], tm_box[1]),
+                    max(text_bbox[2], tm_box[2]),
+                    max(text_bbox[3], tm_box[3]),
+                )
+
         return ParsedDimensionV3(
             entity_handle=str(getattr(entity.dxf, "handle", "") or ""),
             dim_type=dim_type,
@@ -891,19 +1381,350 @@ class DxfParserV3:
             points=pts,
             dim_angle_deg=dim_angle_deg,
             dim_span_2d=round(dim_span_2d, 4),
+            cpk_symbol=cpk_symbol,
+            text_bbox=text_bbox,
+            dim_text_height=round(dim_text_h, 4),
         )
+
+    # ------------------------------------------------------------------
+    # Spatial CPK Hexagon & FAI Circle Symbol Association (GAP-06)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _unique_poly_vertices(pts: List[Tuple[float, float]], eps: float = 0.05) -> List[Tuple[float, float]]:
+        uniq: List[Tuple[float, float]] = []
+        for px, py in pts:
+            if not any(math.hypot(px - ux, py - uy) <= eps for ux, uy in uniq):
+                uniq.append((px, py))
+        return uniq
+
+    @staticmethod
+    def _is_valid_symbol_label(txt: str) -> bool:
+        s = txt.strip()
+        if not s or len(s) > 3:
+            return False
+        su = s.upper()
+        # Exclude legend placeholders (XX / xx) and revision tags (R00..R99)
+        if su in {"XX", "X", "REV", "OK", "NG"} or re.match(r"^R\d{2}$", su):
+            return False
+        return bool(_RE_SHORT_SYM_TEXT.match(s))
+
+    def _associate_cpk_fai_symbols(
+        self,
+        doc,
+        msp,
+        ctx: DrawingContextV3,
+        texts: List[TextAnnotation2D],
+        dims: List[ParsedDimensionV3],
+    ) -> None:
+        """Detect spatial CPK hexagons (<A>, <1>) and FAI/inspection circles ((B), (03))
+        from modelspace polylines/circles and INSERT blocks, then associate each symbol
+        with its nearest DIMENSION text via scale-adaptive spatial proximity.
+        """
+        if not dims:
+            return
+
+        frame_layers = set(ctx.frame_layers or [])
+        tb = ctx.title_block_bbox
+        rev_b = ctx.revision_table_bbox
+        notes_b = ctx.notes_bbox
+        gtol_b = ctx.general_tol_bbox
+
+        def _in_excluded_region(x: float, y: float) -> bool:
+            return (
+                _bbox_contains_pt(tb, x, y, pad=1.0)
+                or _bbox_contains_pt(rev_b, x, y, pad=1.0)
+                or _bbox_contains_pt(notes_b, x, y, pad=1.5)
+                or _bbox_contains_pt(gtol_b, x, y, pad=1.0)
+            )
+
+        # Short alphanumeric texts eligible to sit inside a hexagon or circle symbol
+        short_texts: List[TextAnnotation2D] = []
+        for t in texts:
+            if t.layer in frame_layers:
+                continue
+            lay_l = t.layer.lower()
+            if any(tok in lay_l for tok in ("圖框", "图框", "簽名", "签名", "title", "border", "frame", "section", "剖面")):
+                continue
+            if _in_excluded_region(t.x, t.y):
+                continue
+            if self._is_valid_symbol_label(t.text_clean):
+                short_texts.append(t)
+
+        # Candidate markers: (cx, cy, kind ['HEX'|'CIR'], label, sym_size)
+        markers: List[Tuple[float, float, str, str, float]] = []
+
+        def _find_enclosed_text(cx: float, cy: float, radius: float) -> Optional[str]:
+            best_txt: Optional[str] = None
+            best_d = radius
+            for st in short_texts:
+                d = math.hypot(st.x - cx, st.y - cy)
+                if d <= best_d:
+                    best_d = d
+                    best_txt = st.text_clean.strip()
+            return best_txt
+
+        # 1. Scan modelspace LWPOLYLINE (CPK hexagons) & CIRCLE (FAI balloons)
+        for e in msp:
+            et = e.dxftype()
+            lay = str(getattr(e.dxf, "layer", "") or "")
+            if lay in frame_layers or any(tok in lay.lower() for tok in ("圖框", "图框", "title", "border", "frame", "ecn")):
+                continue
+            if et == "LWPOLYLINE":
+                try:
+                    pts = [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
+                    if len(pts) < 5 or len(pts) > 12:
+                        continue
+                    xs = [p[0] for p in pts]
+                    ys = [p[1] for p in pts]
+                    w, h = max(xs) - min(xs), max(ys) - min(ys)
+                    max_wh = max(w, h)
+                    min_wh = min(w, h)
+                    if not (0.25 <= max_wh <= 22.0 and min_wh >= 0.15):
+                        continue
+                    if max_wh / max(min_wh, 1e-4) > 3.5:
+                        continue
+                    uniq = self._unique_poly_vertices(pts, eps=max(0.02, max_wh * 0.04))
+                    # Classic 6-vertex hexagon (including pointed capsule hexagons with 6 unique corners)
+                    if not (5 <= len(uniq) <= 7):
+                        continue
+                    cx, cy = (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5
+                    if _in_excluded_region(cx, cy):
+                        continue
+                    lbl = _find_enclosed_text(cx, cy, max_wh * 0.85)
+                    if lbl:
+                        markers.append((cx, cy, "HEX", lbl, max_wh))
+                except Exception:
+                    continue
+            elif et == "CIRCLE":
+                try:
+                    r = abs(float(e.dxf.radius))
+                    if not (0.15 <= r <= 8.0):
+                        continue
+                    c = e.dxf.center
+                    cx, cy = float(c.x), float(c.y)
+                    if _in_excluded_region(cx, cy):
+                        continue
+                    lbl = _find_enclosed_text(cx, cy, r * 1.45)
+                    if lbl:
+                        markers.append((cx, cy, "CIR", lbl, r * 2.0))
+                except Exception:
+                    continue
+            elif et == "INSERT":
+                try:
+                    bname = str(getattr(e.dxf, "name", "") or "")
+                    bname_u = bname.upper()
+                    if any(tok in bname_u for tok in ("修改", "REV", "TRIANGLE", "基準", "DATUM")):
+                        continue
+                    ins_pt = _pt_xy(getattr(e.dxf, "insert", None))
+                    if ins_pt is None or not bname or doc is None or bname not in doc.blocks:
+                        continue
+                    sx = float(getattr(e.dxf, "xscale", 1.0) or 1.0)
+                    sy = float(getattr(e.dxf, "yscale", 1.0) or 1.0)
+                    rot = math.radians(float(getattr(e.dxf, "rotation", 0.0) or 0.0))
+                    cr, sr = math.cos(rot), math.sin(rot)
+                    s_avg = max(1e-4, (abs(sx) + abs(sy)) * 0.5)
+
+                    def _to_world(lx: float, ly: float) -> Tuple[float, float]:
+                        ax, ay = lx * sx, ly * sy
+                        return (ins_pt[0] + ax * cr - ay * sr, ins_pt[1] + ax * sr + ay * cr)
+
+                    blk = doc.blocks[bname]
+                    blk_ents = list(blk)
+                    if len(blk_ents) > 15:
+                        continue
+
+                    # Gather attributes + internal texts
+                    blk_labels: List[str] = []
+                    for att in getattr(e, "attribs", []) or []:
+                        atxt = _clean_mtext(str(getattr(att.dxf, "text", "") or ""))
+                        if self._is_valid_symbol_label(atxt):
+                            blk_labels.append(atxt)
+                    for be in blk_ents:
+                        bt = be.dxftype()
+                        if bt in ("TEXT", "MTEXT"):
+                            raw = str(be.text if bt == "MTEXT" else getattr(be.dxf, "text", "") or "")
+                            cl = _clean_mtext(raw)
+                            if self._is_valid_symbol_label(cl):
+                                blk_labels.append(cl)
+
+                    if not blk_labels:
+                        continue
+                    lbl = blk_labels[0]
+
+                    # Inspect geometry inside block (circle vs 6-vertex hexagon; skip 3-vertex rev triangles)
+                    found_kind: Optional[str] = None
+                    wcx, wcy, sym_sz = ins_pt[0], ins_pt[1], 4.0
+                    for be in blk_ents:
+                        bt = be.dxftype()
+                        if bt == "LWPOLYLINE":
+                            bpts = [(float(p[0]), float(p[1])) for p in be.get_points("xy")]
+                            if len(bpts) < 3:
+                                continue
+                            bxs = [p[0] for p in bpts]
+                            bys = [p[1] for p in bpts]
+                            bw = (max(bxs) - min(bxs)) * abs(sx)
+                            bh = (max(bys) - min(bys)) * abs(sy)
+                            max_wh = max(bw, bh)
+                            uniq = self._unique_poly_vertices(bpts, eps=max(0.01, max(max(bxs) - min(bxs), max(bys) - min(bys)) * 0.04))
+                            if len(uniq) == 3:
+                                found_kind = None
+                                break
+                            if 5 <= len(uniq) <= 7 and 0.2 <= max_wh <= 22.0:
+                                wcx, wcy = _to_world((min(bxs) + max(bxs)) * 0.5, (min(bys) + max(bys)) * 0.5)
+                                found_kind = "HEX"
+                                sym_sz = max_wh
+                                break
+                        elif bt == "CIRCLE":
+                            r = abs(float(be.dxf.radius)) * s_avg
+                            if 0.15 <= r <= 8.0:
+                                bc = be.dxf.center
+                                wcx, wcy = _to_world(float(bc.x), float(bc.y))
+                                found_kind = "CIR"
+                                sym_sz = r * 2.0
+                                break
+
+                    if found_kind is None and any(k in bname_u for k in ("CPK", "HEX", "SPC")):
+                        found_kind = "HEX"
+                    elif found_kind is None and any(k in bname_u for k in ("FAI", "BALLOON", "CIR")):
+                        found_kind = "CIR"
+
+                    if found_kind and not _in_excluded_region(wcx, wcy):
+                        markers.append((wcx, wcy, found_kind, lbl, sym_sz))
+                except Exception:
+                    continue
+
+        if not markers:
+            return
+
+        # Deduplicate overlapping markers (same center within 0.5 * sym_size)
+        dedup_markers: List[Tuple[float, float, str, str, float]] = []
+        for m in markers:
+            if any(math.hypot(m[0] - d[0], m[1] - d[1]) <= max(0.5, min(m[4], d[4]) * 0.5) and m[3] == d[3] for d in dedup_markers):
+                continue
+            dedup_markers.append(m)
+
+        # Collect GD&T TOLERANCE frames as competing anchors so GD&T balloons don't falsely attach to far dims
+        gdt_pts: List[Tuple[float, float]] = []
+        for e in msp:
+            if e.dxftype() == "TOLERANCE":
+                pt = _pt_xy(getattr(e.dxf, "insert", None))
+                if pt is not None:
+                    gdt_pts.append(pt)
+
+        # Build candidate (distance, marker_idx, dim_idx) pairs and greedily assign 1-to-1
+        candidate_pairs: List[Tuple[float, int, int]] = []
+        for mi, (mx, my, kind, lbl, sym_sz) in enumerate(dedup_markers):
+            gdt_min_d = min((math.hypot(mx - gx, my - gy) for gx, gy in gdt_pts), default=1e9)
+            for di, dim in enumerate(dims):
+                if dim.text_bbox is not None:
+                    d_box = _point_to_bbox_dist(mx, my, dim.text_bbox)
+                elif "text_midpoint" in dim.points:
+                    tmx, tmy = dim.points["text_midpoint"]
+                    d_box = math.hypot(mx - tmx, my - tmy)
+                else:
+                    continue
+                if "text_midpoint" in dim.points:
+                    tmx, tmy = dim.points["text_midpoint"]
+                    d_mid = math.hypot(mx - tmx, my - tmy)
+                else:
+                    d_mid = d_box
+
+                th = max(dim.dim_text_height, 0.3)
+                # Scale-adaptive thresholds: handle both tiny 1:1 shaft sheets (sym_sz~0.6mm)
+                # and standard mm sheets (sym_sz~5mm, dim_text_h~3-5mm).
+                if sym_sz < 1.5 and th < 1.5:
+                    max_box_r = max(4.5 * max(sym_sz, th), 2.5)
+                    max_mid_r = max(7.5 * max(sym_sz, th), 4.5)
+                else:
+                    max_box_r = max(22.0, 5.2 * th)
+                    max_mid_r = max(36.0, 8.5 * th)
+
+                if d_box <= max_box_r and d_mid <= max_mid_r:
+                    # Skip if a GD&T frame sits much closer to this symbol than the dimension text box
+                    if gdt_min_d < max(12.0, 3.0 * sym_sz) and gdt_min_d * 1.15 < d_box:
+                        continue
+                    # Score combines distance to text box edge (primary) + small tie-break on text midpoint
+                    score = d_box + 0.15 * d_mid
+                    candidate_pairs.append((score, mi, di))
+
+        candidate_pairs.sort(key=lambda item: item[0])
+        used_markers: set[int] = set()
+        used_dims: set[int] = set()
+        for _, mi, di in candidate_pairs:
+            if mi in used_markers or di in used_dims:
+                continue
+            used_markers.add(mi)
+            used_dims.add(di)
+            _, _, kind, lbl, _ = dedup_markers[mi]
+            dim = dims[di]
+            dim.is_critical_cpk = True
+            dim.cpk_symbol = f"<{lbl}>" if kind == "HEX" else f"({lbl})"
+            if not dim.cpk_marker:
+                dim.cpk_marker = lbl
+
+    # ------------------------------------------------------------------
+    # Local Process Callout & Leader Extraction (GAP-07)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _collect_leader_tips(msp) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """Collect (tip_xy, tail_xy) pairs from LEADER, MULTILEADER, and short DIM-layer leader polylines."""
+        leaders: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+        for e in msp:
+            et = e.dxftype()
+            if et == "LEADER":
+                try:
+                    verts = [(float(v[0]), float(v[1])) for v in e.vertices]
+                    if len(verts) >= 2:
+                        leaders.append((verts[0], verts[-1]))
+                except Exception:
+                    continue
+            elif et == "MULTILEADER":
+                try:
+                    ctx_data = getattr(e, "context", None)
+                    if ctx_data is not None and hasattr(ctx_data, "leaders"):
+                        for ldr in ctx_data.leaders:
+                            for line in getattr(ldr, "lines", []) or []:
+                                vts = getattr(line, "vertices", []) or []
+                                if vts:
+                                    tip = (float(vts[0][0]), float(vts[0][1]))
+                                    tail = (float(vts[-1][0]), float(vts[-1][1]))
+                                    leaders.append((tip, tail))
+                except Exception:
+                    continue
+            elif et == "LWPOLYLINE":
+                lay_l = str(getattr(e.dxf, "layer", "") or "").lower()
+                if not e.closed and any(tok in lay_l for tok in ("dim", "標註", "标注", "callout", "leader")):
+                    try:
+                        pts = [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
+                        if 2 <= len(pts) <= 4:
+                            # Both ends can be tested when matching to callout text
+                            leaders.append((pts[0], pts[-1]))
+                    except Exception:
+                        continue
+        return leaders
 
     def _extract_text_callouts(
         self,
+        msp,
         ctx: DrawingContextV3,
         texts: List[TextAnnotation2D],
         existing_dims: List[ParsedDimensionV3],
     ) -> List[ParsedDimensionV3]:
-        """Universal extractor for view-area MTEXT/TEXT leader callouts (chamfers like C0.1 / C or R0.1,
-        fillets like R0.2 / 4-R0.5, and process callouts like Ra0.08S / NO BURR / 壓花 P0.5).
-        Strictly excludes Title Block, REVISIONS table, and numbered NOTES paragraphs.
+        """Universal extractor for view-area MTEXT/TEXT/LEADER/MULTILEADER callouts:
+        1. Geometric chamfer/radius text callouts (C0.1, R0.2) -> ParsedDimensionV3.
+        2. Local manufacturing/process/surface/feature callouts -> structured dicts on ctx.process_callouts:
+           {"text": str, "x": float, "y": float, "leader_tip": [x, y] | None, "view_type": str, "layer": str}.
+        Strictly excludes Title Block, REVISIONS table, General Tolerance table, and main NOTES block.
         """
         tb = ctx.title_block_bbox
+        rev_b = ctx.revision_table_bbox
+        notes_b = ctx.notes_bbox
+        gtol_b = ctx.general_tol_bbox
+        frame_layers = set(ctx.frame_layers or [])
+        leaders = self._collect_leader_tips(msp) if msp is not None else []
+
         existing_chamfers = {round(d.nominal_value, 2) for d in existing_dims if d.dimension_category == "CHAMFER"}
         existing_radii = {round(d.nominal_value, 2) for d in existing_dims if d.dimension_category == "RADIUS"}
 
@@ -915,36 +1736,130 @@ class DxfParserV3:
             r"^(?:(\d{1,2})\s*[-xX×*]\s*)?R\s*(\d+\.\d+|[1-9]\d*(?:\.\d+)?)\s*(?:MAX\.?|MIN\.?|TYP\.?)?$",
             re.IGNORECASE,
         )
-        re_proc_rough = re.compile(r"\bR[azy]\s*\d+(?:\.\d+)?[A-Za-z]?\b", re.IGNORECASE)
-        re_proc_knurl = re.compile(r"(?:壓花|压花|KNURL|P\s*0\.\d+)", re.IGNORECASE)
-        re_proc_burr = re.compile(r"(?:NO\s*BURR|去毛邊|去毛刺|不可有毛邊)", re.IGNORECASE)
+        re_proc_semantic = re.compile(
+            r"(?:\bR[azy]\s*\d+(?:\.\d+)?[A-Za-z]?\b|"
+            r"壓花|压花|KNURL|P\s*0\.\d+|NO\s*BURR|去毛邊|去毛刺|不可有毛邊|"
+            r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|熱處理|热处理|研磨|"
+            r"反光點|反光点|補土槽|补土槽|凹下|凸字|凹字|字樣|字样|刻字|印字|雷雕|LOGO|深度\s*\d|"
+            r"進膠|进胶|澆口|浇口|頂針|顶针|分模線|分模线|拔模|沉頭|攻牙|倒角|焊|鉚|"
+            r"^\d{1,2}\s*[*×xX\-]\s*[\u4e00-\u9fffA-Za-z])",
+            re.IGNORECASE,
+        )
+        re_noise_text = re.compile(
+            r"(?:^(?:NOTES?|備註|备注|REVISIONS?|TOLERANCE|RANGE|SHEET|SCALE|UNIT|DESIGN|CHECKED|APPROVAL|DATE|DRAWN|PART\s*NO|MODEL|TITLE|MATERIAL|PROPRIETARY|THIRD\s*ANGLE|3RD\s*ANGLE)\b|"
+            r"^(?:R\d{2}|A[0-4]|1\s*:\s*\d+|\d+\s*:\s*1|MM|INCH)$|"
+            r"^(?:[\d\.\+\-\s~～±/]+|(?:%%[pPcCdD])[\d\.]+)$|"
+            r"Initial\s*Release|變更|發行|修正|更新|首件尺寸量測|禁用物質|RoHS|無鹵)",
+            re.IGNORECASE,
+        )
 
         out: List[ParsedDimensionV3] = []
         seen_local: set[Tuple[str, float]] = set()
-        seen_proc: List[str] = []
+        process_callouts: List[Dict[str, Any]] = []
+        seen_proc_keys: set[str] = set()
 
-        for idx, t in enumerate(texts):
-            # Exclude Title Block region
-            if tb is not None and tb[0] <= t.x <= tb[2] and tb[1] <= t.y <= tb[3]:
+        # Also extract MULTILEADER text directly if not already in `texts`
+        extra_texts: List[Tuple[TextAnnotation2D, Optional[List[float]]]] = []
+        if msp is not None:
+            for e in msp:
+                if e.dxftype() != "MULTILEADER":
+                    continue
+                try:
+                    ctx_data = getattr(e, "context", None)
+                    mtext_obj = getattr(ctx_data, "mtext", None) if ctx_data else None
+                    if mtext_obj is None:
+                        continue
+                    raw = str(getattr(mtext_obj, "default_content", "") or "")
+                    cleaned = _clean_mtext(raw)
+                    loc = _pt_xy(getattr(mtext_obj, "insert", None))
+                    if not cleaned or loc is None:
+                        continue
+                    tip_xy: Optional[List[float]] = None
+                    for ldr in getattr(ctx_data, "leaders", []) or []:
+                        for line in getattr(ldr, "lines", []) or []:
+                            vts = getattr(line, "vertices", []) or []
+                            if vts:
+                                tip_xy = [round(float(vts[0][0]), 3), round(float(vts[0][1]), 3)]
+                                break
+                        if tip_xy:
+                            break
+                    extra_texts.append(
+                        (
+                            TextAnnotation2D(
+                                text_clean=cleaned,
+                                raw_text=raw,
+                                x=loc[0],
+                                y=loc[1],
+                                layer=str(getattr(e.dxf, "layer", "") or ""),
+                                height=float(getattr(mtext_obj, "char_height", 0.0) or 0.0),
+                            ),
+                            tip_xy,
+                        )
+                    )
+                except Exception:
+                    continue
+
+        def _match_leader_tip(tx: float, ty: float, th: float, text_len: int) -> Optional[List[float]]:
+            if not leaders:
+                return None
+            # Estimate approximate text anchor horizontal span so leaders ending near left/right edge match
+            est_w = max(th * 2.0, min(80.0, text_len * max(th, 2.0) * 0.6))
+            max_r = max(22.0, 5.0 * max(th, 2.5))
+            best_tip: Optional[Tuple[float, float]] = None
+            best_d = max_r
+            for tip, tail in leaders:
+                # Check distance from tail to text anchor (or midpoint of text box)
+                d_tail = min(
+                    math.hypot(tail[0] - tx, tail[1] - ty),
+                    math.hypot(tail[0] - (tx + est_w * 0.5), tail[1] - ty),
+                )
+                d_tip = min(
+                    math.hypot(tip[0] - tx, tip[1] - ty),
+                    math.hypot(tip[0] - (tx + est_w * 0.5), tip[1] - ty),
+                )
+                if d_tail <= best_d:
+                    best_d = d_tail
+                    best_tip = tip
+                elif d_tip <= best_d:
+                    # For manual DIM polylines whose vertex order may be reversed (text -> part)
+                    best_d = d_tip
+                    best_tip = tail
+            return [round(best_tip[0], 3), round(best_tip[1], 3)] if best_tip is not None else None
+
+        combined_items: List[Tuple[TextAnnotation2D, Optional[List[float]]]] = [(t, None) for t in texts] + extra_texts
+
+        for idx, (t, preset_tip) in enumerate(combined_items):
+            # Exclude frame, signature, ECN, section layers
+            if t.layer in frame_layers:
                 continue
+            lay_l = t.layer.lower()
+            if any(tok in lay_l for tok in ("圖框", "图框", "簽名", "签名", "sign", "ecn", "title", "border", "frame", "section", "剖面")):
+                continue
+            # Exclude Title Block, Revisions table, General Tolerance table, and main NOTES block
+            if (
+                _bbox_contains_pt(tb, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(rev_b, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(gtol_b, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(notes_b, t.x, t.y, pad=1.0)
+            ):
+                continue
+
             txt = t.text_clean.strip()
-            if not txt or len(txt) > 48:
+            if not txt or len(txt) < 2 or len(txt) > 120:
                 continue
-            # Exclude numbered NOTES paragraphs and table headers
-            if re.match(r"^\d{1,2}\s*[\.、\)]", txt) or any(
-                k in txt.upper() for k in ("NOTES", "REVISIONS", "FORCECON", "TOLERANCE", "RANGE", "SHEET", "SCALE")
-            ):
+            # Exclude numbered NOTES paragraphs and section/detail labels
+            if re.match(r"^\d{1,2}\s*[\.、\)]", txt):
+                continue
+            if _RE_SECTION.search(txt) or _RE_DETAIL.search(txt):
+                continue
+            if re_noise_text.search(txt):
+                continue
+            if self._is_valid_symbol_label(txt):
+                continue
+            if self._parse_range_bounds(txt) is not None:
                 continue
 
-            # 1. Manufacturing / Process callouts (saved on DrawingContextV3 for reference/notes; skip revision logs)
-            if (re_proc_rough.search(txt) or re_proc_burr.search(txt) or re_proc_knurl.search(txt)) and not re.search(
-                r"(?:修正|更新|變更|發行|RELEASE|REV\.?)", txt, re.IGNORECASE
-            ):
-                clean_proc = re.sub(r"%%[dD]", "°", txt)
-                if clean_proc not in seen_proc and len(seen_proc) < 8:
-                    seen_proc.append(clean_proc)
-
-            # 2. Geometric Chamfer leader callouts (e.g. "C or R0.1", "C0.3", "2-C0.5", "0.5x45°")
+            # 1. Geometric Chamfer leader callouts (e.g. "C or R0.1", "C0.3", "2-C0.5", "0.5x45°")
             m_ch = re_chamfer_txt.match(txt)
             if m_ch:
                 pat_cnt = int(m_ch.group(1)) if m_ch.group(1) else 1
@@ -980,7 +1895,7 @@ class DxfParserV3:
                     )
                 continue
 
-            # 3. Geometric Radius/Fillet leader callouts (e.g. "R0.2", "4-R0.5", excluding revision tags R00/R01)
+            # 2. Geometric Radius/Fillet leader callouts (e.g. "R0.2", "4-R0.5", excluding revision tags R00/R01)
             if re.match(r"^R0\d$", txt, re.IGNORECASE):
                 continue
             m_rad = re_radius_txt.match(txt)
@@ -1016,8 +1931,39 @@ class DxfParserV3:
                             dim_span_2d=round(val * 2.0, 4),
                         )
                     )
+                continue
 
-        ctx.process_callouts = seen_proc
+            # 3. Local Manufacturing / Process / Surface / Feature Callouts (GAP-07)
+            if len(txt) < 3:
+                continue
+            leader_tip = preset_tip if preset_tip is not None else _match_leader_tip(t.x, t.y, t.height, len(txt))
+            has_semantic = bool(re_proc_semantic.search(txt))
+            if (has_semantic or leader_tip is not None) and not re.search(
+                r"(?:修正|更新|變更|發行|RELEASE|REV\.?|PROPRIETARY|CONFIDENTIAL)", txt, re.IGNORECASE
+            ):
+                # Skip plain person names (2-3 CJK chars with no digits/engineering tokens and no leader)
+                if leader_tip is None and not has_semantic:
+                    continue
+                if re.fullmatch(r"[\u4e00-\u9fff]{2,3}", txt) and not has_semantic:
+                    continue
+                clean_proc = re.sub(r"%%[dD]", "°", txt)
+                clean_proc = re.sub(r"%%[pP]", "±", clean_proc)
+                clean_proc = re.sub(r"%%[cC]", "Ø", clean_proc)
+                dedup_k = re.sub(r"\s+", "", clean_proc).lower()
+                if dedup_k not in seen_proc_keys and len(process_callouts) < 20:
+                    seen_proc_keys.add(dedup_k)
+                    process_callouts.append(
+                        {
+                            "text": clean_proc,
+                            "x": round(t.x, 3),
+                            "y": round(t.y, 3),
+                            "leader_tip": leader_tip,
+                            "view_type": "unknown",
+                            "layer": t.layer,
+                        }
+                    )
+
+        ctx.process_callouts = process_callouts
         return out
 
     @staticmethod
