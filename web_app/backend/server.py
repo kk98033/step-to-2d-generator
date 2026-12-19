@@ -52,6 +52,7 @@ from web_app.backend.v3_aag_api import (
     router as v3_aag_router,
 )
 from web_app.backend.v3_kb_admin_api import router as v3_kb_admin_router
+from web_app.backend.v4_lab_api import router as v4_lab_router
 
 app = FastAPI(
     title="FORCECON STEP-to-2D API",
@@ -82,6 +83,7 @@ app.include_router(account_router)
 app.include_router(case_library_router)
 app.include_router(v3_aag_router)
 app.include_router(v3_kb_admin_router)
+app.include_router(v4_lab_router)
 
 @app.middleware("http")
 async def add_no_cache_header(request, call_next):
