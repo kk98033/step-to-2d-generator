@@ -170,6 +170,8 @@ export interface V3AnalysisResponse {
     reason: string;
   };
   intents: V3DimensionIntent[];
+  recommended_include_section?: boolean;
+  recommended_section_reason?: string;
   similar_drawings: V3SimilarDrawing[];
   material_options: Record<string, { label: string; general_linear_tol?: number }>;
   fit_options: Record<string, string>;
@@ -492,5 +494,326 @@ export async function renderV3Drawing(payload: {
   archive_to_personal?: boolean;
 }): Promise<V3RenderResult> {
   const res = await axios.post<V3RenderResult>('/api/v3/render', payload);
+  return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// V4 Lab API Types & Wrappers (/api/v4/*)
+// ---------------------------------------------------------------------------
+
+export interface V4LabInfoResponse {
+  engine_edition: string;
+  sandbox_isolated: boolean;
+  db_name: string;
+  db_drawings_count: number;
+  bom_count: number;
+  bom_non_blind_count: number;
+  notes_items_count: number;
+  notes_corpus_stats_available: boolean;
+  capabilities: string[];
+}
+
+export type V4NoteTier = 'L1' | 'L2' | 'L3' | 'L4';
+
+export interface V4EngineeringNoteItem {
+  note_id: string;
+  tier: V4NoteTier;
+  tier_label: string;
+  category: string;
+  text: string;
+  source_type: string;
+  source_drawing: string | null;
+  applicability_condition: string;
+  historical_support_rate: number | null;
+  support_drawing_count: number | null;
+  family_total_drawings: number | null;
+  confirmation_status: string;
+  default_include_on_drawing: boolean;
+  editable: boolean;
+  review_reason: string | null;
+}
+
+export interface V4GenerateNotesRequest {
+  model_id?: string;
+  part_id?: string;
+  reference_drawing_file?: string | null;
+  material_process?: string;
+  material_grade?: string | null;
+  part_family?: string | null;
+  selected_tolerances?: Array<Record<string, unknown>>;
+  confirmed_note_ids?: string[];
+  excluded_note_ids?: string[];
+  edited_texts?: Record<string, string>;
+}
+
+export interface V4GenerateNotesResponse {
+  schema_version: string;
+  context: {
+    part_family: string;
+    material_process: string;
+    material_grade_input: string | null;
+    material_grade_verified: string | null;
+    reference_drawing_file: string | null;
+    corpus_stats_loaded: boolean;
+  };
+  geometry_facts_3d?: {
+    bbox_size_mm?: [number, number, number] | null;
+    volume_mm3?: number | null;
+    volume_cm3?: number | null;
+    hole_patterns?: Array<Record<string, unknown>>;
+    radial_patterns?: Array<Record<string, unknown>>;
+    blade_count?: number | null;
+    [key: string]: unknown;
+  } | null;
+  mass_estimate?: {
+    status?: string;
+    material_grade?: string | null;
+    density_g_cm3?: number | null;
+    volume_cm3?: number | null;
+    estimated_mass_g?: number | null;
+    reason?: string;
+    [key: string]: unknown;
+  } | null;
+  tier_counts: Record<V4NoteTier, number>;
+  tiers: Record<V4NoteTier, V4EngineeringNoteItem[]>;
+  notes: V4EngineeringNoteItem[];
+  default_drawing_notes: string[];
+  drawing_ready_notes?: string[];
+  governance: {
+    l1_forbidden_categories: string[];
+    requires_engineer_confirmation_tiers: V4NoteTier[];
+    unconfirmed_mass_blocked: boolean;
+  };
+}
+
+export type V4DerivedMaterialStatus =
+  | 'CONFIRMED_APPLICABLE'
+  | 'HISTORICAL_REFERENCE'
+  | 'RECOMMENDED_UNCONFIRMED'
+  | 'GENERATED_VERIFIED';
+
+export interface V4CompanionDrawingRef {
+  drawing_file: string;
+  match_basis?: string;
+  rev_match?: boolean;
+  part_family?: string;
+  drawing_domain?: string;
+  dxf_available_on_disk?: boolean;
+  preview_url?: string;
+}
+
+export type V4ParametricShapeType = 'RECTANGLE' | 'ANNULAR_RING' | 'LABEL_OUTLINE';
+
+export interface V4ParametricHoleSpec {
+  cx: number;
+  cy: number;
+  diameter_mm: number;
+}
+
+export interface V4ParametricBoltCircleSpec {
+  pcd_mm: number;
+  count: number;
+  hole_diameter_mm: number;
+  start_angle_deg?: number;
+}
+
+export interface V4LabelTextFields {
+  part_no_text?: string;
+  barcode_text?: string;
+  safety_marks?: string;
+  custom_lines?: string[];
+}
+
+export interface V4Parametric2DHint {
+  shape_type: V4ParametricShapeType;
+  dimension_source?: string;
+  length_mm?: number;
+  width_mm?: number;
+  corner_radius_mm?: number;
+  thickness_mm?: number;
+  outer_diameter_mm?: number;
+  inner_diameter_mm?: number;
+  holes?: Array<V4ParametricHoleSpec | [number, number, number]>;
+  engineer_confirmed_markings?: boolean;
+  label_text_fields?: V4LabelTextFields | null;
+}
+
+export interface V4DerivedMaterialItem {
+  item_id: string;
+  bom_id: string;
+  bom_filename: string;
+  bom_product_no: string;
+  bom_product_code: string;
+  bom_revision: string;
+  level: number;
+  parent_item_id: string | null;
+  parent_item_code: string;
+  parent_part_no: string;
+  assembly: string;
+  item_code: string;
+  part_no: string;
+  part_no_norm: string;
+  rev3d: string;
+  rev2d: string;
+  name: string;
+  spec: string;
+  qty: number | null;
+  qty_raw: string;
+  unit: string;
+  section_label: string;
+  substitute_group: string;
+  is_substitute: boolean;
+  substitute_of_code: string;
+  note: string;
+  status: V4DerivedMaterialStatus;
+  evidence_basis: string;
+  applicability_warning: string;
+  companion_drawings: V4CompanionDrawingRef[];
+  supports_parametric_2d: boolean;
+  parametric_2d_hint: V4Parametric2DHint | null;
+  unknown_parameters_requiring_confirmation: string[];
+}
+
+export interface V4MatchedBomSummary {
+  bom_id: string;
+  filename?: string;
+  product_no?: string;
+  product_code?: string;
+  revision?: string;
+  match_kind?: string;
+  total_items?: number;
+  [key: string]: unknown;
+}
+
+export interface V4DerivedMaterialsRequest {
+  model_id?: string;
+  part_id?: string;
+  part_no?: string;
+  revision?: string;
+  reference_drawing_file?: string | null;
+  similar_drawings?: Array<Record<string, unknown>>;
+  part_family?: string;
+  present_3d_part_nos?: string[];
+  part_bbox_mm?: [number, number, number] | null;
+}
+
+export interface V4DerivedMaterialsResponse {
+  schema_version: string;
+  query: {
+    part_no: string;
+    revision: string;
+    reference_drawing_file: string | null;
+    part_family: string;
+    present_3d_part_nos: string[];
+    include_blind: boolean;
+  };
+  matched_boms: V4MatchedBomSummary[];
+  status_counts: Record<V4DerivedMaterialStatus, number>;
+  parametric_2d_eligible_count: number;
+  skipped_present_3d: Array<Record<string, unknown>>;
+  items: V4DerivedMaterialItem[];
+  governance: {
+    blind_holdout_isolated: boolean;
+    historical_reference_warning: string;
+    unconfirmed_label_barcode_copy_blocked: boolean;
+  };
+}
+
+export interface V4Parametric2DSheetRequest {
+  model_id?: string;
+  item_id?: string | null;
+  shape_type: V4ParametricShapeType;
+  part_name: string;
+  length_mm?: number | null;
+  width_mm?: number | null;
+  corner_radius_mm?: number;
+  thickness_mm?: number | null;
+  thickness_tolerance?: string | null;
+  outer_diameter_mm?: number | null;
+  inner_diameter_mm?: number;
+  holes?: V4ParametricHoleSpec[];
+  bolt_circle_holes?: V4ParametricBoltCircleSpec | null;
+  material?: string | null;
+  adhesive?: string | null;
+  release_liner_direction?: string | null;
+  peel_strength?: string | null;
+  print_ink?: string | null;
+  notes?: string[];
+  engineer_confirmed_markings?: boolean;
+  label_text_fields?: V4LabelTextFields | null;
+  render_visuals?: boolean;
+}
+
+export interface V4Parametric2DSheetCheck {
+  passed: boolean;
+  [key: string]: unknown;
+}
+
+export interface V4Parametric2DSheetResponse {
+  sheet_id: string;
+  item_id: string | null;
+  status: 'GENERATED_VERIFIED' | 'VERIFICATION_FAILED' | string;
+  passed: boolean;
+  files: {
+    dxf?: string;
+    svg?: string;
+    png?: string;
+    verification_json?: string;
+  };
+  verification: {
+    status: string;
+    passed: boolean;
+    dxf_path?: string;
+    checks: Record<string, V4Parametric2DSheetCheck>;
+    failures: string[];
+    measured_summary: Record<string, unknown>;
+    unknown_parameters_requiring_confirmation: string[];
+  };
+  unknown_parameters_requiring_confirmation: string[];
+  spec_used: Record<string, unknown>;
+}
+
+export interface V4CompanionPackRequest {
+  derived_items: V4DerivedMaterialItem[];
+  sheet_ids: string[];
+  include_historical_references?: boolean;
+  pack_name?: string;
+}
+
+export async function fetchV4LabInfo(): Promise<V4LabInfoResponse> {
+  const res = await axios.get<V4LabInfoResponse>('/api/v4/lab-info');
+  return res.data;
+}
+
+export async function generateV4EngineeringNotes(
+  payload: V4GenerateNotesRequest,
+): Promise<V4GenerateNotesResponse> {
+  const res = await axios.post<V4GenerateNotesResponse>('/api/v4/generate-notes', payload);
+  return res.data;
+}
+
+export async function fetchV4DerivedMaterials(
+  payload: V4DerivedMaterialsRequest,
+): Promise<V4DerivedMaterialsResponse> {
+  const res = await axios.post<V4DerivedMaterialsResponse>('/api/v4/derived-materials', payload);
+  return res.data;
+}
+
+export async function generateV4Parametric2DSheet(
+  payload: V4Parametric2DSheetRequest,
+): Promise<V4Parametric2DSheetResponse> {
+  const res = await axios.post<V4Parametric2DSheetResponse>(
+    '/api/v4/derived-materials/generate-2d',
+    payload,
+  );
+  return res.data;
+}
+
+export async function downloadV4CompanionPack(
+  payload: V4CompanionPackRequest,
+): Promise<Blob> {
+  const res = await axios.post<Blob>('/api/v4/derived-materials/download-pack', payload, {
+    responseType: 'blob',
+  });
   return res.data;
 }

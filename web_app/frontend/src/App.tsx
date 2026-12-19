@@ -4,7 +4,7 @@ import {
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
   Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw,
-  Cpu, Database, ExternalLink, X, UserRound, ShieldCheck
+  Cpu, Database, ExternalLink, FlaskConical, X, UserRound, ShieldCheck
 } from 'lucide-react';
 import axios from 'axios';
 import { AnalysisCache } from './analysisCache';
@@ -17,7 +17,7 @@ import { readRecommendationScope, saveRecommendationScope } from './recommendati
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import SystemStatus from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
-import type { EngineId } from './v3AagApi';
+import { fetchV4LabInfo, type EngineId, type V4LabInfoResponse } from './v3AagApi';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -4810,6 +4810,7 @@ function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [v4LabInfo, setV4LabInfo] = useState<V4LabInfoResponse | null>(null);
 
   useEffect(() => {
     axios.get(`${API_BASE}/api/auth/me`, { withCredentials: true })
@@ -4820,6 +4821,24 @@ function App() {
       .catch(() => setUser(null))
       .finally(() => setCheckingSession(false));
   }, []);
+
+  useEffect(() => {
+    if (!user) {
+      setV4LabInfo(null);
+      return;
+    }
+    let active = true;
+    fetchV4LabInfo()
+      .then(info => {
+        if (active) setV4LabInfo(info);
+      })
+      .catch(() => {
+        if (active) setV4LabInfo(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   useEffect(() => {
     if (user?.must_change_password && user.role !== 'ADMIN') setAccountOpen(true);
@@ -4848,6 +4867,42 @@ function App() {
           <ShieldCheck size={15} color="#60a5fa" />
           <span className="system-session-label" style={{ color: '#737373' }}>工程師工作階段</span>
           <span style={{ border: '1px solid #3a3a3a', background: '#1f1f1f', padding: '2px 6px', color: user.role === 'ADMIN' ? '#93c5fd' : '#cbd5e1' }}>{user.role}</span>
+          {v4LabInfo?.engine_edition === 'V4_LAB' && (
+            <span
+              title={`V4 實驗沙盒 · 隔離=${v4LabInfo.sandbox_isolated ? '是' : '否'} · 圖庫=${v4LabInfo.db_drawings_count} · BOM=${v4LabInfo.bom_non_blind_count}`}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '2px 8px',
+                borderRadius: 4,
+                background: '#2563eb',
+                border: '1px solid #2563eb',
+                color: '#ffffff',
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: '0.03em',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <FlaskConical size={12} />
+              <span>V4 LAB</span>
+              {v4LabInfo.sandbox_isolated && (
+                <span
+                  style={{
+                    background: '#262626',
+                    color: '#bfdbfe',
+                    padding: '0 4px',
+                    borderRadius: 2,
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                >
+                  SANDBOX
+                </span>
+              )}
+            </span>
+          )}
         </div>
         <SystemStatus />
         <button

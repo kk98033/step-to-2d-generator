@@ -11,6 +11,7 @@ import {
   Eye,
   ExternalLink,
   FileOutput,
+  Info,
   Layers,
   Loader2,
   Plus,
@@ -55,6 +56,7 @@ import {
 } from './v3AagApi';
 import { V3Viewport3D } from './V3Viewport3D';
 import { V3DrawingViewport2D, type V3CompareReferenceOption } from './V3DrawingViewport2D';
+import { V4NotesAndDerivedPanel } from './V4NotesAndDerivedPanel';
 
 interface Props {
   modelId: string;
@@ -101,6 +103,27 @@ function tierLabel(tier?: string): string {
     case 'TIER_4_ISO_STANDARD': return 'ISO 標準';
     case 'TIER_5_GENERAL': return '一般公差';
     default: return tier || '待推薦';
+  }
+}
+
+function formatSectionReason(reason?: string): string {
+  switch (reason) {
+    case 'rotational_impeller_or_casing':
+      return '旋轉葉輪／外框件，建議開啟剖面 A-A 顯示內部孔階';
+    case 'coaxial_stepped_internal_bore':
+      return '偵測到同軸階梯內孔／沉頭孔，建議開啟剖面 A-A';
+    case 'coaxial_bore_with_stepped_hub':
+      return '偵測到同軸內孔與階梯輪轂結構，建議開啟剖面 A-A';
+    case 'rotational_hollow_part':
+      return '旋轉對稱中空件，建議開啟剖面 A-A';
+    case 'solid_shaft_no_internal_bore':
+      return '實心軸件無內部同軸孔，預設不需剖面視圖';
+    case 'thin_plate_no_deep_stepped_bore':
+      return '薄板件無深階梯內孔，預設不需剖面視圖';
+    case 'no_internal_stepped_geometry':
+      return '無內部階梯幾何結構，預設不需剖面視圖';
+    default:
+      return reason || '';
   }
 }
 
@@ -237,7 +260,11 @@ export function V3AagWorkbenchPanel({
       const res = await analyseV3Part(modelId, partId, selectedCustomerId || null);
       setAnalysis(res);
       const fam = res.classification?.part_family;
-      setIncludeSection(fam === 'CASING_RING' || fam === 'IMPELLER_BLADE');
+      setIncludeSection(
+        typeof res.recommended_include_section === 'boolean'
+          ? res.recommended_include_section
+          : (fam === 'CASING_RING' || fam === 'IMPELLER_BLADE'),
+      );
       const intents = res.intents || [];
       const defaultSelected = new Set<string>();
       const initOverrides: Record<string, IntentOverride> = {};
@@ -506,14 +533,13 @@ export function V3AagWorkbenchPanel({
       setSelectedIntentIds((prev) => new Set([...prev, ...chosen.map((m) => m.intent_id)]));
     }
 
-    setAppliedDrawingNotes(preview.process_callouts || []);
     setAppliedRefDrawing(sourceDrawing);
     if (preview.material_process_ui && analysis?.material_options?.[preview.material_process_ui]) {
       setMaterialProcess(preview.material_process_ui);
     }
     setCompanyApplyModal(null);
     showToast(
-      `已套用力致原圖「${preview.part_name}${preview.title_raw ? ` (${preview.title_raw})` : ''}」的 ${chosen.length} 項特徵與公差規則`
+      `已套用公司原圖「${preview.part_name}${preview.title_raw ? ` (${preview.title_raw})` : ''}」的 ${chosen.length} 項特徵與公差規則`
       + (preview.unmatched_count > 0 ? `（另有 ${preview.unmatched_count} 項原圖尺寸可於 3D 自由點面補選）` : ''),
     );
   }, [companyApplyModal, analysis, showToast]);
@@ -653,7 +679,7 @@ export function V3AagWorkbenchPanel({
         id: ref,
         tabLabel: `${labelPrefix} ${Math.round(sd.similarity * 100)}%`,
         title: ref,
-        subtitle: `${sd.source_label || '力致歷史圖庫'} · ${sd.part_family} · 相似度 ${Math.round(sd.similarity * 100)}%`,
+        subtitle: `${sd.source_label || '公司歷史圖庫'} · ${sd.part_family} · 相似度 ${Math.round(sd.similarity * 100)}%`,
         url: getV3ReferenceDrawingUrl(ref),
         badgeText: `${Math.round(sd.similarity * 100)}% 相似`,
       });
@@ -669,6 +695,33 @@ export function V3AagWorkbenchPanel({
     }
     return opts;
   }, [appliedRefDrawing, analysis]);
+
+  const selectedTolerancesForV4 = useMemo(() => {
+    return allIntents
+      .filter((it) => selectedIntentIds.has(it.intent_id))
+      .map((it) => {
+        const ov = overrides[it.intent_id];
+        const rec = recommendations[it.intent_id];
+        const cfg = ov?.tolerance_config || rec?.tolerance_config;
+        let normalizedCfg: Record<string, unknown> = { mode: 'NONE' };
+        if (cfg) {
+          normalizedCfg = { ...cfg };
+          if (cfg.mode === 'SYMMETRIC' && typeof cfg.dev === 'number' && Number.isFinite(cfg.dev)) {
+            const d = Math.abs(cfg.dev);
+            normalizedCfg.symmetric_tol = d;
+            normalizedCfg.upper_dev = d;
+            normalizedCfg.lower_dev = -d;
+          }
+        }
+        return {
+          intent_id: it.intent_id,
+          measurement_role: it.measurement_role,
+          nominal_value: it.nominal_value,
+          tolerance_config: normalizedCfg,
+          tolerance_str: formatV3Tolerance(cfg),
+        };
+      });
+  }, [allIntents, selectedIntentIds, overrides, recommendations]);
 
   const updateOverride = (intentId: string, patch: Partial<IntentOverride>) => {
     setOverrides((prev) => ({
@@ -1037,7 +1090,7 @@ export function V3AagWorkbenchPanel({
                               </span>
                             </div>
                             <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {sd.source_label || (isCompany ? '力致歷史圖庫' : '個人歸檔')} · {sd.part_family}
+                              {sd.source_label || (isCompany ? '公司歷史圖庫' : '個人歸檔')} · {sd.part_family}
                               {sd.selections?.length ? ` · ${sd.selections.length} 標註` : ''}
                               {sd.material_raw ? ` · ${sd.material_raw}` : ''}
                             </div>
@@ -1048,11 +1101,11 @@ export function V3AagWorkbenchPanel({
                                 type="button"
                                 onClick={() =>
                                   openRefPreviewModal({
-                                    title: `${sd.source_label || (isCompany ? '力致原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
+                                    title: `${sd.source_label || (isCompany ? '公司原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
                                     subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
                                     url: primaryUrl,
                                     altUrl,
-                                    altLabel: altUrl ? '切換看力致原圖' : undefined,
+                                    altLabel: altUrl ? '切換看公司原圖' : undefined,
                                   })
                                 }
                                 style={{
@@ -1501,14 +1554,56 @@ export function V3AagWorkbenchPanel({
               })
             )}
           </div>
+
+          {/* V4 4-Tier Engineering Notes & 4-Status Derived Materials Panel */}
+          {analysis && (
+            <V4NotesAndDerivedPanel
+              key={`${modelId}:${partId}`}
+              modelId={modelId}
+              partId={partId}
+              partName={partName}
+              partFamily={analysis.classification?.part_family}
+              materialProcess={materialProcess}
+              referenceDrawingFile={appliedRefDrawing?.drawing_file || null}
+              similarDrawings={analysis.similar_drawings || []}
+              partBboxMm={analysis.aag_summary?.size || null}
+              selectedTolerances={selectedTolerancesForV4}
+              appliedDrawingNotes={appliedDrawingNotes}
+              onApplyDrawingNotes={setAppliedDrawingNotes}
+              onOpenDrawingPreview={openRefPreviewModal}
+              onToast={showToast}
+            />
+          )}
         </div>
 
         {/* Sticky Footer Render Controls */}
         <div style={{ borderTop: '1px solid #262626', background: '#171717', padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 7, flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', fontSize: 11, color: '#d4d4d4' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: '#d4d4d4' }}>
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+              title={formatSectionReason(analysis?.recommended_section_reason) || '切換是否生成剖面視圖 SECTION A-A'}
+            >
               <input type="checkbox" checked={includeSection} onChange={(e) => setIncludeSection(e.target.checked)} style={{ accentColor: '#2563eb' }} />
               <span>含剖面視圖</span>
+              {analysis?.recommended_section_reason && (
+                <span
+                  title={formatSectionReason(analysis.recommended_section_reason)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    fontSize: 9,
+                    padding: '1px 5px',
+                    borderRadius: 3,
+                    background: analysis.recommended_include_section ? '#172554' : '#262626',
+                    border: `1px solid ${analysis.recommended_include_section ? '#2563eb' : '#404040'}`,
+                    color: analysis.recommended_include_section ? '#93c5fd' : '#a3a3a3',
+                  }}
+                >
+                  <Info size={9} />
+                  <span>{analysis.recommended_include_section ? '幾何建議開啟' : '幾何建議關閉'}</span>
+                </span>
+              )}
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
               <input type="checkbox" checked={simplifiedViews} onChange={(e) => setSimplifiedViews(e.target.checked)} style={{ accentColor: '#2563eb' }} />
@@ -1519,6 +1614,16 @@ export function V3AagWorkbenchPanel({
               <span>出圖並歸檔學習（記住我的選取與公差）</span>
             </label>
           </div>
+          {analysis?.recommended_section_reason && (
+            <div style={{ fontSize: 10, color: '#a3a3a3', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span>剖面判定：{formatSectionReason(analysis.recommended_section_reason)}</span>
+              {appliedDrawingNotes.length > 0 && (
+                <span style={{ color: '#86efac', whiteSpace: 'nowrap' }}>
+                  已附掛註記 {appliedDrawingNotes.length} 條
+                </span>
+              )}
+            </div>
+          )}
 
           <button
             type="button"
@@ -1610,7 +1715,7 @@ export function V3AagWorkbenchPanel({
                               ...prev,
                               url: prev.altUrl,
                               altUrl: prev.url,
-                              altLabel: prev.altLabel === '切換看力致原圖' ? '切換看個人 V3 歸檔圖' : '切換看力致原圖',
+                              altLabel: prev.altLabel === '切換看公司原圖' ? '切換看個人 V3 歸檔圖' : '切換看公司原圖',
                             }
                           : prev,
                       );
@@ -1719,7 +1824,7 @@ export function V3AagWorkbenchPanel({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
                   <Copy size={14} color="#2563eb" />
                   <span>
-                    套用力致發行原圖規則：{companyApplyModal.preview.part_name}
+                    套用公司發行原圖規則：{companyApplyModal.preview.part_name}
                     {companyApplyModal.preview.title_raw ? ` (${companyApplyModal.preview.title_raw})` : ''}
                   </span>
                 </div>
