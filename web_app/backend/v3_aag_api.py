@@ -655,22 +655,19 @@ def preview_reference_drawing_v3(
     cache_dir.mkdir(parents=True, exist_ok=True)
     key_hash = hashlib.md5(str(dxf_path.resolve()).encode("utf-8", errors="ignore")).hexdigest()[:12]
     safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", dxf_path.stem)[:48]
-    # v2 cache uses explicit 1600x1130 px SVG Page so browser never renders tiny mm-sized SVGs
-    cached_svg = cache_dir / f"{safe_stem}_{key_hash}_v2.svg"
+    # v3_cjk cache uses explicit 1600x1130 px SVG Page + in-memory CJK font normalization
+    cached_svg = cache_dir / f"{safe_stem}_{key_hash}_v3_cjk.svg"
 
     if not cached_svg.is_file() or cached_svg.stat().st_size < 200:
-        import ezdxf
-        from ezdxf.addons.drawing import Frontend, RenderContext
-        from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration
-        from ezdxf.addons.drawing.layout import Margins, Page, Units
-        from ezdxf.addons.drawing.svg import SVGBackend
+        from drawing_v3_aag.engine.cjk_dxf_font_fix import render_dxf_to_cjk_svg
 
-        doc = ezdxf.readfile(str(dxf_path))
-        ctx = RenderContext(doc)
-        backend = SVGBackend()
-        cfg = Configuration(background_policy=BackgroundPolicy.CUSTOM, custom_bg_color="#121820")
-        Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace())
-        svg_str = backend.get_string(Page(1600, 1130, Units.px, Margins.all(18)))
+        svg_str, _cjk_telemetry = render_dxf_to_cjk_svg(
+            dxf_path,
+            width_px=1600,
+            height_px=1130,
+            margin_px=18,
+            bg_color="#121820",
+        )
         cached_svg.write_text(svg_str, encoding="utf-8")
 
     return FileResponse(str(cached_svg), media_type="image/svg+xml")

@@ -1123,7 +1123,7 @@ TOLERANCE_DEBUG_COMPONENT_ASSET_DIR = os.path.join(
 os.makedirs(SVG_CACHE_DIR, exist_ok=True)
 os.makedirs(PDF_CACHE_DIR, exist_ok=True)
 os.makedirs(AUDIT_MODEL_CACHE_DIR, exist_ok=True)
-TOLERANCE_VISUAL_CACHE_VERSION = "v2"
+TOLERANCE_VISUAL_CACHE_VERSION = "v3_cjk"
 _tolerance_debug_cache: Dict[str, Any] = {
     "source_path": None,
     "mtime": None,
@@ -1558,7 +1558,12 @@ def render_dxf_to_svg_cached(
         except Exception:
             pass
     try:
+        from drawing_v3_aag.engine.cjk_dxf_font_fix import (
+            normalize_dxf_doc_for_cjk_render,
+        )
+
         doc = ezdxf.readfile(dxf_path)
+        normalize_dxf_doc_for_cjk_render(doc)
         msp = doc.modelspace()
         if show_anchor:
             _add_tolerance_highlight(doc, msp, highlight_handle, supporting_handles)
