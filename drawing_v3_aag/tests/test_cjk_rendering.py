@@ -404,6 +404,51 @@ class TestCjkDxfFontFix(unittest.TestCase):
                     f"CRITICAL: original DXF modified on disk: {dxf_p}",
                 )
 
+    def test_inequality_symbols_fallback_and_mleader_proxy_graphic_cleared(self):
+        """Regression test (M5 visual audit):
+        1. U+2264 (≤) / U+2265 (≥) normalize to U+2266 (≦) / U+2267 (≧) when primary CJK
+           font lacks U+2264/U+2265, avoiding tofu boxes inside CJK notes.
+        2. MULTILEADER containing CJK text clears stale AutoCAD binary proxy_graphic and
+           binds style_handle to a CJK style so virtual_entities() resolve to CJK TTF.
+        """
+        doc = ezdxf.new("R2018")
+        msp = doc.modelspace()
+        mt = msp.add_mtext("參考阻值：Rc\u22640.91，Rv\u22650.50")
+        mt.dxf.char_height = 3.0
+
+        from ezdxf.render import mleader as ezdxf_mleader
+
+        ml_builder = msp.add_multileader_mtext("Standard")
+        ml_builder.set_content(r"{\fDFKai-SB|b0|i0|c136|p65;基準軸\Ftxt|c0;A}", char_height=3.0)
+        ml_builder.add_leader_line(
+            ezdxf_mleader.ConnectionSide.left,
+            [ezdxf.math.Vec2(0, 0), ezdxf.math.Vec2(10, 10)],
+        )
+        ml_builder.build(insert=ezdxf.math.Vec2(15, 15))
+        mleader = ml_builder.multileader
+        # Simulate AutoCAD cached binary proxy_graphic blob that would otherwise replay tofu TEXT
+        mleader.proxy_graphic = b"\x00\x01\x02\x03" * 8
+
+        tel = normalize_dxf_doc_for_cjk_render(doc)
+        self.assertGreaterEqual(tel["cjk_chars_found"], 5)
+        self.assertIsNone(mleader.proxy_graphic)
+
+        # Verify zero missing CJK or comparison-symbol glyphs after normalization
+        missing, samples = _count_missing_cjk_glyphs(doc)
+        self.assertEqual(missing, 0, f"Unexpected missing glyphs: {samples}")
+
+        # Verify MULTILEADER virtual entities resolve to a CJK-capable font (not None/txt.shx)
+        from ezdxf.addons.drawing.properties import RenderContext
+
+        ctx = RenderContext(doc)
+        ml_text_entities = [
+            ve for ve in mleader.virtual_entities() if ve.dxftype() in ("MTEXT", "TEXT")
+        ]
+        self.assertTrue(ml_text_entities, "MULTILEADER produced no virtual text entities")
+        for ve in ml_text_entities:
+            props = ctx.resolve_all(ve)
+            self.assertIsNotNone(props.font, "MULTILEADER virtual text resolved to None font")
+
 
 if __name__ == "__main__":
     unittest.main()

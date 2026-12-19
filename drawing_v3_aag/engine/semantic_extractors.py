@@ -249,11 +249,26 @@ def classify_part_family_aag(
     annulars = semantics["annular_composites"]
     hole_patterns = primitives["hole_patterns"]
 
+    sz_raw = [float(x) for x in (s.get("size") or (0.0, 0.0, 0.0))]
+    if len(sz_raw) == 3:
+        sz_sorted = sorted(sz_raw)
+        d_min, d_mid, d_max = sz_sorted[0], sz_sorted[1], sz_sorted[2]
+    else:
+        d_min, d_mid, d_max = 0.0, 0.0, 0.0
+
     if shaft_chains:
         best_shaft = max(shaft_chains, key=lambda c: c["overall_length"])
         ratio = best_shaft["overall_length"] / max(best_shaft["max_diameter"], 1e-6)
         dominates_part = best_shaft["overall_length"] >= aag.diagonal * 0.65 and aag.solid_count <= 1
-        if dominates_part and ratio >= 2.0 and bspline_ratio < 0.15 and len(annulars) == 0:
+        # Universal elongated-rod envelope guard: a true shaft must be elongated along its axis
+        # and compact transversely (excludes flat plates/coldplates that happen to contain a long
+        # coaxial fillet/pipe channel).
+        is_elongated_rod = (
+            d_max > 0.0
+            and (d_max / max(d_mid, 1e-6)) >= 1.45
+            and (d_min / max(d_mid, 1e-6)) >= 0.40
+        )
+        if dominates_part and is_elongated_rod and ratio >= 2.0 and bspline_ratio < 0.15 and len(annulars) == 0:
             return {
                 "part_family": "SHAFT",
                 "is_rotationally_symmetric": True,
@@ -261,13 +276,49 @@ def classify_part_family_aag(
                 "reason": f"Solid coaxial shaft chain L/D={ratio:.2f} with {len(best_shaft['segments'])} segments",
             }
 
-    if bspline_ratio >= 0.08 and (len(annulars) >= 1 or cyl_count >= 10):
-        primary_axis = annulars[0]["axis_dir"] if annulars else (0.0, 0.0, 1.0)
+    # Universal rotational-disk & non-prismatic outer-boundary guard for BSpline impellers:
+    # Real fan impellers/rotors have a circular disk envelope (d_mid/d_max >= 0.88, d_min/d_max <= 0.65)
+    # with curved outer blade tips (never 3+ full-span orthogonal flat outer box walls like a square
+    # heatsink or rectangular plate/bent heatpipe).
+    is_bspline_disk_env = (
+        d_max >= 10.0
+        and (d_mid / max(d_max, 1e-6)) >= 0.88
+        and (d_min / max(d_max, 1e-6)) <= 0.65
+    )
+    outer_box_wall_sides = 0
+    if is_bspline_disk_env and len(sz_raw) == 3:
+        bmin = s.get("bbox_min") or (0.0, 0.0, 0.0)
+        bmax = s.get("bbox_max") or (0.0, 0.0, 0.0)
+        thin_ax = min(range(3), key=lambda k: sz_raw[k])
+        maj_axes = [k for k in range(3) if k != thin_ax]
+        wall_tol = max(0.5, d_max * 0.03)
+        min_wall_area = max(1.0, d_max * sz_raw[thin_ax] * 0.02)
+        hit_sides: set[tuple[int, str]] = set()
+        for fnode in aag.faces.values():
+            if fnode.surface_type != "PLANE" or fnode.outward_normal is None or fnode.area < min_wall_area:
+                continue
+            for ax in maj_axes:
+                if abs(fnode.outward_normal[ax]) >= 0.98:
+                    coord = fnode.center[ax]
+                    if abs(coord - float(bmin[ax])) <= wall_tol:
+                        hit_sides.add((ax, "min"))
+                    elif abs(coord - float(bmax[ax])) <= wall_tol:
+                        hit_sides.add((ax, "max"))
+        outer_box_wall_sides = len(hit_sides)
+
+    if bspline_ratio >= 0.08 and is_bspline_disk_env and outer_box_wall_sides < 3 and (len(annulars) >= 1 or cyl_count >= 10):
+        if annulars:
+            primary_axis = annulars[0]["axis_dir"]
+        elif len(sz_raw) == 3:
+            thin_i = min(range(3), key=lambda k: sz_raw[k])
+            primary_axis = (1.0, 0.0, 0.0) if thin_i == 0 else ((0.0, 1.0, 0.0) if thin_i == 1 else (0.0, 0.0, 1.0))
+        else:
+            primary_axis = (0.0, 0.0, 1.0)
         return {
             "part_family": "IMPELLER_BLADE",
             "is_rotationally_symmetric": False,
             "primary_axis": primary_axis,
-            "reason": f"Freeform BSpline blades ({bspline_ratio:.0%}) around coaxial hub",
+            "reason": f"Freeform BSpline blades ({bspline_ratio:.0%}) around rotational disk (Ø{d_max:.1f})",
         }
 
     # Universal circular-arc radial blade impeller detection (blower rotors modeled with CYLINDER/TORUS blades instead of BSPLINE!)
@@ -289,6 +340,7 @@ def classify_part_family_aag(
         )
         if (
             is_disk_env
+            and outer_box_wall_sides < 3
             and cyl_count >= 300
             and cyl_ratio >= 0.42
             and plane_ratio <= 0.36

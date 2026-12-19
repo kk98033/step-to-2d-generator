@@ -61,8 +61,14 @@ _NON_LATIN_SYMBOL_RE = re.compile(
     r"\u2460-\u2473\u25B3\u25BD\u25CE\u2605\u2606\u203B]"
 )
 
-# Diameter variants missing from Windows CJK & Arial TTF cmaps (U+2205 ∅, U+2300 ⌀)
+# Diameter & comparison symbols missing from some CJK TTF cmaps (e.g. msjh.ttc lacks ∅/⌀/≤/≥ but has Ø/≦/≧)
 _MISSING_DIAMETER_CHARS = ("\u2205", "\u2300")
+_MISSING_SYMBOL_FALLBACKS: Tuple[Tuple[str, str], ...] = (
+    ("\u2205", "\u00D8"),  # ∅ -> Ø
+    ("\u2300", "\u00D8"),  # ⌀ -> Ø
+    ("\u2264", "\u2266"),  # ≤ -> ≦ (Windows msjh.ttc lacks U+2264, has U+2266)
+    ("\u2265", "\u2267"),  # ≥ -> ≧ (Windows msjh.ttc lacks U+2265, has U+2267)
+)
 
 # AutoCAD MIF escape: \M+<1..5><XXXX> (case-insensitive \M+ / \m+)
 # Official Autodesk / ODA Drawings SDK / ezdxf codepage table:
@@ -998,18 +1004,21 @@ def _normalize_missing_diameter_symbols(
     text: str,
     roles: Dict[str, Dict[str, str]],
 ) -> Tuple[str, int]:
-    """Replace unrenderable U+2205 (∅) / U+2300 (⌀) with Ø (U+00D8) if primary font lacks them."""
-    if not text or not any(ch in text for ch in _MISSING_DIAMETER_CHARS):
+    """Replace unrenderable symbols (∅/⌀ -> Ø, ≤/≥ -> ≦/≧) when primary font lacks them."""
+    if not text or not any(ch in text for ch, _ in _MISSING_SYMBOL_FALLBACKS):
         return text, 0
     primary = roles.get("primary")
     primary_fn = primary["filename"] if primary else ""
     count = 0
     out = text
-    for bad_ch in _MISSING_DIAMETER_CHARS:
+    for bad_ch, good_ch in _MISSING_SYMBOL_FALLBACKS:
         if bad_ch in out:
-            if not primary_fn or not _font_covers_chars(primary_fn, (bad_ch,)):
+            if not primary_fn or (
+                not _font_covers_chars(primary_fn, (bad_ch,))
+                and _font_covers_chars(primary_fn, (good_ch,))
+            ):
                 c = out.count(bad_ch)
-                out = out.replace(bad_ch, "\u00D8")
+                out = out.replace(bad_ch, good_ch)
                 count += c
     return out, count
 
@@ -1237,18 +1246,38 @@ def normalize_dxf_doc_for_cjk_render(
                 mt.default_content = cur3
             except Exception:
                 pass
-        if _contains_cjk_or_non_latin_sym(cur3):
+        has_cjk_ml = _contains_cjk_or_non_latin_sym(cur3)
+        if has_cjk_ml or cur3 != raw:
+            # Clear AutoCAD cached binary proxy_graphic on CJK/updated MULTILEADERs:
+            # ezdxf's virtual_entities() otherwise replays stale proxy TEXT with
+            # style='' (shx fallback -> tofu boxes), ignoring updated default_content/style.
+            try:
+                if getattr(entity, "proxy_graphic", None):
+                    entity.proxy_graphic = None
+            except Exception:
+                pass
+        if has_cjk_ml:
             cjk_total_occurrences += len(_CJK_CHAR_RE.findall(cur3)) + len(
                 _NON_LATIN_SYMBOL_RE.findall(cur3)
             )
-            if base_cjk_chars:
-                st_name = "standard"
-                st_handle = getattr(mt, "style_handle", None)
-                if st_handle and st_handle in doc.entitydb:
-                    st_ent = doc.entitydb.get(st_handle)
-                    if st_ent is not None:
-                        st_name = st_ent.dxf.get("name", "standard") or "standard"
-                _note_style_cjk(st_name, base_cjk_chars)
+            st_name = "standard"
+            st_handle = getattr(mt, "style_handle", None)
+            if st_handle and st_handle in doc.entitydb:
+                st_ent = doc.entitydb.get(st_handle)
+                if st_ent is not None:
+                    st_name = st_ent.dxf.get("name", "standard") or "standard"
+            cjk_chars_all = set(_CJK_CHAR_RE.findall(cur3)) | set(_NON_LATIN_SYMBOL_RE.findall(cur3))
+            if base_cjk_chars or cjk_chars_all:
+                _note_style_cjk(st_name, base_cjk_chars or cjk_chars_all)
+            # Also bind MULTILEADER mtext style_handle to a verified CJK style so
+            # synthesized MTEXT virtual entities resolve to a CJK-capable TTF.
+            try:
+                cjk_st_name = ensure_cjk_note_style(doc, preferred_cjk_font=preferred_cjk_font)
+                cjk_st = doc.styles.get(cjk_st_name)
+                if cjk_st is not None and getattr(cjk_st.dxf, "handle", None):
+                    mt.style_handle = cjk_st.dxf.handle
+            except Exception:
+                pass
 
     # Pass 1: Normalize entities across modelspace, paperspace, and all block definitions
     for container in _iter_all_layouts_and_blocks(doc):

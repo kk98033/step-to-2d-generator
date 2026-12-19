@@ -489,6 +489,106 @@ class TestStage2P1Geometry(unittest.TestCase):
         cap_twin = _tier_c_relative_cap(ref_nom=25.0, drawing_sim=0.92, is_high_fidelity_twin=True)
         self.assertLessEqual(cap_twin, 0.03)
 
+    def test_m5_part_family_envelope_guards_reject_flat_plates_and_square_blocks(self):
+        """Regression test (M5 cross-category visual audit):
+        1. Flat coldplate with collinear channel must NOT classify as SHAFT.
+        2. Elongated bent pipe / rectangular plate with BSpline fillets must NOT classify as IMPELLER_BLADE.
+        3. Square heatsink block with 4 outer box planar walls must NOT classify as IMPELLER_BLADE.
+        4. True rotational BSpline disk (0 outer box walls) and true elongated rod still classify correctly.
+        """
+        from types import SimpleNamespace
+        from drawing_v3_aag.engine.semantic_extractors import classify_part_family_aag
+
+        def _fake_aag(size, bspline_cnt, cyl_cnt, plane_cnt, outer_walls=0):
+            dx, dy, dz = size
+            total = max(1, bspline_cnt + cyl_cnt + plane_cnt)
+            faces = {}
+            fid = 0
+            if outer_walls >= 4:
+                wall_specs = [
+                    ((0.0, dy / 2.0, dz / 2.0), (-1.0, 0.0, 0.0), dy * dz),
+                    ((dx, dy / 2.0, dz / 2.0), (1.0, 0.0, 0.0), dy * dz),
+                    ((dx / 2.0, 0.0, dz / 2.0), (0.0, -1.0, 0.0), dx * dz),
+                    ((dx / 2.0, dy, dz / 2.0), (0.0, 1.0, 0.0), dx * dz),
+                ]
+                for ctr, nrm, area in wall_specs:
+                    fid += 1
+                    faces[f"F{fid}"] = SimpleNamespace(
+                        surface_type="PLANE",
+                        outward_normal=nrm,
+                        center=ctr,
+                        area=area,
+                    )
+            return SimpleNamespace(
+                diagonal=(dx * dx + dy * dy + dz * dz) ** 0.5,
+                solid_count=1,
+                faces=faces,
+                summary=lambda: {
+                    "face_count": total,
+                    "size": size,
+                    "bbox_min": (0.0, 0.0, 0.0),
+                    "bbox_max": size,
+                    "surface_types": {
+                        "BSPLINE": bspline_cnt,
+                        "CYLINDER": cyl_cnt,
+                        "PLANE": plane_cnt,
+                    },
+                    "cylinder_breakdown": {"concave_holes": 0, "convex_shafts": 0},
+                },
+            )
+
+        # 1. Flat coldplate (208 x 179 x 24) with long collinear shaft_chain != SHAFT
+        plate_aag = _fake_aag((208.0, 179.0, 24.0), bspline_cnt=5, cyl_cnt=40, plane_cnt=80)
+        cls_plate = classify_part_family_aag(
+            plate_aag,
+            {"hole_patterns": [{"count": 4}], "planar_pairs": [{"gap": 24.0}]},
+            {
+                "shaft_chains": [{"overall_length": 200.0, "max_diameter": 10.0, "axis_dir": (1.0, 0.0, 0.0), "segments": [1, 2]}],
+                "annular_composites": [],
+            },
+        )
+        self.assertNotEqual(cls_plate["part_family"], "SHAFT")
+
+        # 2. True elongated axisymmetric shaft (80 x 8 x 8) == SHAFT
+        rod_aag = _fake_aag((80.0, 8.0, 8.0), bspline_cnt=0, cyl_cnt=6, plane_cnt=4)
+        cls_rod = classify_part_family_aag(
+            rod_aag,
+            {"hole_patterns": [], "planar_pairs": []},
+            {
+                "shaft_chains": [{"overall_length": 78.0, "max_diameter": 8.0, "axis_dir": (1.0, 0.0, 0.0), "segments": [1, 2]}],
+                "annular_composites": [],
+            },
+        )
+        self.assertEqual(cls_rod["part_family"], "SHAFT")
+
+        # 3. Rectangular backplate (395 x 150 x 9) with BSpline fillets != IMPELLER_BLADE
+        rect_aag = _fake_aag((395.0, 150.0, 9.0), bspline_cnt=40, cyl_cnt=50, plane_cnt=60)
+        cls_rect = classify_part_family_aag(
+            rect_aag,
+            {"hole_patterns": [{"count": 8}], "planar_pairs": [{"gap": 9.0}]},
+            {"shaft_chains": [], "annular_composites": []},
+        )
+        self.assertNotEqual(cls_rect["part_family"], "IMPELLER_BLADE")
+
+        # 4. Square server heatsink (92 x 91 x 22) with 4 outer box planar walls != IMPELLER_BLADE
+        sq_aag = _fake_aag((92.0, 91.0, 22.0), bspline_cnt=80, cyl_cnt=200, plane_cnt=120, outer_walls=4)
+        cls_sq = classify_part_family_aag(
+            sq_aag,
+            {"hole_patterns": [{"count": 4}], "planar_pairs": [{"gap": 22.0}]},
+            {"shaft_chains": [], "annular_composites": []},
+        )
+        self.assertNotEqual(cls_sq["part_family"], "IMPELLER_BLADE")
+
+        # 5. True circular BSpline fan impeller (111.4 x 111.3 x 18.4, 0 outer box walls) == IMPELLER_BLADE
+        imp_aag = _fake_aag((111.4, 111.3, 18.4), bspline_cnt=120, cyl_cnt=150, plane_cnt=100, outer_walls=0)
+        cls_imp = classify_part_family_aag(
+            imp_aag,
+            {"hole_patterns": [], "planar_pairs": []},
+            {"shaft_chains": [], "annular_composites": []},
+        )
+        self.assertEqual(cls_imp["part_family"], "IMPELLER_BLADE")
+        self.assertEqual(cls_imp["primary_axis"], (0.0, 0.0, 1.0))
+
 
 if __name__ == "__main__":
     unittest.main()
