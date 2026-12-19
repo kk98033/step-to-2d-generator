@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { StrictMode, Suspense, lazy } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
@@ -11,6 +12,6 @@ const RootComponent = window.location.pathname === '/admin' || window.location.p
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <PresenceHeartbeat />
-    <Suspense fallback={<div style={{ padding: 24, color: '#ddd', background: '#171717', height: '100vh' }}>正在載入系統…</div>}><RootComponent /></Suspense>
+    <Suspense fallback={<div style={{ padding: 24, color: '#ddd', background: '#171717', height: '100vh' }}>{t("正在載入系統…")}</div>}><RootComponent /></Suspense>
   </StrictMode>,
 )

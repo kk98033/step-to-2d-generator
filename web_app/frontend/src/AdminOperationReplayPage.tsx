@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import { Canvas, useLoader } from '@react-three/fiber';
@@ -53,7 +54,7 @@ function PartPreview({ url, selected }: { url: string; selected: any }) {
 
 function ModelPanel({ url, selected }: { url?: string | null; selected: any }) {
   return <div style={{ height: 390, background: '#0a0a0a', border: '1px solid #303030', position: 'relative' }}>
-    {!url ? <div style={centerStyle}>此紀錄沒有可用的 STL 預覽</div> : <Canvas camera={{ position: [85, 65, 85], fov: 38 }}>
+    {!url ? <div style={centerStyle}>{t("此紀錄沒有可用的 STL 預覽")}</div> : <Canvas camera={{ position: [85, 65, 85], fov: 38 }}>
       <ambientLight intensity={0.9} />
       <directionalLight position={[60, 90, 40]} intensity={1.35} />
       <directionalLight position={[-45, -20, -40]} intensity={0.45} />
@@ -61,7 +62,7 @@ function ModelPanel({ url, selected }: { url?: string | null; selected: any }) {
       <gridHelper args={[120, 20, '#334155', '#1f2937']} position={[0, -38, 0]} />
       <OrbitControls makeDefault />
     </Canvas>}
-    <div style={{ position: 'absolute', left: 12, bottom: 10, color: '#737373', fontSize: 11 }}>拖曳旋轉 · 滾輪縮放 · 有 3D 錨點時以橙色標記</div>
+    <div style={{ position: 'absolute', left: 12, bottom: 10, color: '#737373', fontSize: 11 }}>{t("拖曳旋轉 · 滾輪縮放 · 有 3D 錨點時以橙色標記")}</div>
   </div>;
 }
 
@@ -131,53 +132,53 @@ export default function AdminOperationReplayPage() {
     finally { setStartingReplay(false); }
   };
 
-  if (checking) return <div style={centerStyle}>正在驗證管理員權限</div>;
+  if (checking) return <div style={centerStyle}>{t("正在驗證管理員權限")}</div>;
   if (!user) return <LoginPage onLogin={loggedIn => { setUser(loggedIn); if (loggedIn.role === 'ADMIN') load(); }} />;
-  if (user.role !== 'ADMIN') return <div style={centerStyle}>此頁面僅限管理員使用</div>;
+  if (user.role !== 'ADMIN') return <div style={centerStyle}>{t("此頁面僅限管理員使用")}</div>;
 
   const runtime = data?.runtime || {};
   const model = data?.model || {};
   const replayTerminal = job && ['completed', 'error'].includes(job.status);
   return <div style={{ minHeight: '100%', background: '#101010', color: '#e5e5e5' }}>
     <header style={{ height: 58, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 22px', background: '#171717', borderBottom: '1px solid #303030' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}><Box size={20} color="#60a5fa" /><strong>標註工作重現檢視</strong><span style={{ color: '#737373', fontSize: 12 }}>{operationId}</span></div>
-      <a href="/admin/logs" style={{ ...buttonStyle, background: '#262626', borderColor: '#444', textDecoration: 'none' }}><ArrowLeft size={15} />返回系統紀錄</a>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}><Box size={20} color="#60a5fa" /><strong>{t("標註工作重現檢視")}</strong><span style={{ color: '#737373', fontSize: 12 }}>{operationId}</span></div>
+      <a href="/admin/logs" style={{ ...buttonStyle, background: '#262626', borderColor: '#444', textDecoration: 'none' }}><ArrowLeft size={15} />{t("返回系統紀錄")}</a>
     </header>
     <main style={{ maxWidth: 1500, margin: '0 auto', padding: 24 }}>
-      {error && <div style={{ ...panelStyle, borderColor: '#7f1d1d', color: '#fecaca' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{error}</div>}
-      {!data ? <div style={panelStyle}><Loader2 size={18} className="animate-spin" /> 正在載入重現資料</div> : <>
+      {error && <div style={{ ...panelStyle, borderColor: '#7f1d1d', color: '#fecaca' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{t(error)}</div>}
+      {!data ? <div style={panelStyle}><Loader2 size={18} className="animate-spin" /> {t("正在載入重現資料")}</div> : <>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12, marginBottom: 16 }}>
-          <Summary label="原始狀態" value={data.status} tone={data.status === 'error' ? '#fca5a5' : '#86efac'} />
-          <Summary label="模型／零件" value={`${model.model_id} / ${model.part_id}`} />
-          <Summary label="選取規則" value={`${data.request.enabled_feature_record_count} / ${data.request.feature_record_count}`} />
-          <Summary label="引擎" value={data.request.candidate_engine} />
+          <Summary label={t("原始狀態")} value={data.status} tone={data.status === 'error' ? '#fca5a5' : '#86efac'} />
+          <Summary label={t("模型／零件")} value={`${model.model_id} / ${model.part_id}`} />
+          <Summary label={t("選取規則")} value={`${data.request.enabled_feature_record_count} / ${data.request.feature_record_count}`} />
+          <Summary label={t("引擎")} value={data.request.candidate_engine} />
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) minmax(390px, .75fr)', gap: 16 }}>
           <div><ModelPanel url={model.preview_url} selected={selected} />
-            <div style={{ ...panelStyle, marginTop: 16 }}><h3 style={{ marginTop: 0 }}><Settings2 size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始輸入與版本指紋</h3>
+            <div style={{ ...panelStyle, marginTop: 16 }}><h3 style={{ marginTop: 0 }}><Settings2 size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{t("原始輸入與版本指紋")}</h3>
               <InfoGrid values={[
                 ['STEP SHA-256', model.sha256 || '舊紀錄未保存'], ['STEP 大小', model.size_bytes ? `${Math.round(model.size_bytes / 1024)} KB` : '—'],
                 ['Git commit', runtime.git_commit || '舊紀錄未保存'], ['Python', runtime.python || '—'],
                 ['半剖視圖', data.request.include_half_section ? '啟用' : '停用'], ['Request hash', data.request.request_hash || '—'],
               ]} />
             </div>
-            {data.failure && <div style={{ ...panelStyle, borderColor: '#7f1d1d' }}><h3 style={{ marginTop: 0, color: '#fca5a5' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始錯誤</h3><strong>{data.failure.error_type}</strong><div style={{ marginTop: 7, color: '#fecaca' }}>{data.failure.full_error || data.failure.public_error}</div><pre style={preStyle}>{data.failure.traceback}</pre></div>}
+            {data.failure && <div style={{ ...panelStyle, borderColor: '#7f1d1d' }}><h3 style={{ marginTop: 0, color: '#fca5a5' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{t("原始錯誤")}</h3><strong>{t(data.failure.error_type)}</strong><div style={{ marginTop: 7, color: '#fecaca' }}>{t(data.failure.full_error) || t(data.failure.public_error)}</div><pre style={preStyle}>{data.failure.traceback}</pre></div>}
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={panelStyle}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}><div><strong>隔離重跑</strong><div style={subStyle}>使用目前版本；不覆蓋、不學習</div></div><button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? '建立中' : '建立重現副本'}</button></div>
-              {!data.replay_available && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: 10 }}>完整輸入或原始模型已不存在，僅能檢視紀錄。</div>}
+            <div style={panelStyle}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}><div><strong>{t("隔離重跑")}</strong><div style={subStyle}>{t("使用目前版本；不覆蓋、不學習")}</div></div><button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? t("建立中") : t("建立重現副本")}</button></div>
+              {!data.replay_available && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: 10 }}>{t("完整輸入或原始模型已不存在，僅能檢視紀錄。")}</div>}
               {job && <div style={{ marginTop: 14, borderTop: '1px solid #333', paddingTop: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', border: '1px solid #333', marginBottom: 10 }}>
-                  <div style={{ padding: 9, borderRight: '1px solid #333' }}><div style={subStyle}>原始工作</div><strong style={{ color: data.status === 'error' ? '#fca5a5' : '#86efac' }}>{data.status}</strong></div>
-                  <div style={{ padding: 9 }}><div style={subStyle}>目前版本重跑</div><strong style={{ color: job.status === 'error' ? '#fca5a5' : job.status === 'completed' ? '#86efac' : '#e5e5e5' }}>{job.status}</strong></div>
+                  <div style={{ padding: 9, borderRight: '1px solid #333' }}><div style={subStyle}>{t("原始工作")}</div><strong style={{ color: data.status === 'error' ? '#fca5a5' : '#86efac' }}>{data.status}</strong></div>
+                  <div style={{ padding: 9 }}><div style={subStyle}>{t("目前版本重跑")}</div><strong style={{ color: job.status === 'error' ? '#fca5a5' : job.status === 'completed' ? '#86efac' : '#e5e5e5' }}>{job.status}</strong></div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>{['queued','processing','finalizing'].includes(job.status) ? <Loader2 size={15} className="animate-spin" /> : job.status === 'completed' ? <CheckCircle2 size={15} color="#86efac" /> : <AlertCircle size={15} color="#fca5a5" />}<strong>{job.message || job.error || job.status}</strong></div>
-                {replayTerminal && job.job_id && <a href={`/admin/operations/${job.result?.operation_id || job.job_id}`} style={{ ...buttonStyle, display: 'inline-flex', marginTop: 10, textDecoration: 'none' }}><RefreshCw size={14} />開啟重跑結果</a>}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>{['queued','processing','finalizing'].includes(job.status) ? <Loader2 size={15} className="animate-spin" /> : job.status === 'completed' ? <CheckCircle2 size={15} color="#86efac" /> : <AlertCircle size={15} color="#fca5a5" />}<strong>{t(job.message) || t(job.error) || job.status}</strong></div>
+                {replayTerminal && job.job_id && <a href={`/admin/operations/${job.result?.operation_id || job.job_id}`} style={{ ...buttonStyle, display: 'inline-flex', marginTop: 10, textDecoration: 'none' }}><RefreshCw size={14} />{t("開啟重跑結果")}</a>}
               </div>}
             </div>
-            <div style={{ ...panelStyle, padding: 12 }}><div style={{ position: 'relative' }}><Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#737373' }} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋規則、語意或特徵" style={{ ...fieldStyle, paddingLeft: 34 }} /></div><label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, color: '#a3a3a3', fontSize: 12 }}><input type="checkbox" checked={enabledOnly} onChange={event => setEnabledOnly(event.target.checked)} />只顯示當時啟用的規則</label></div>
-            <div style={{ maxHeight: 390, overflowY: 'auto', paddingRight: 6 }}>{filteredRecords.map((record: any, index: number) => <button key={record.rule_id || record.id || index} onClick={() => setSelected(record)} style={{ ...rowButtonStyle, borderColor: selected === record ? '#2563eb' : '#303030' }}><div><strong>{record.name || record.rule_id || record.id}</strong><div style={subStyle}>{record.category || record.feature_family || '未分類'} · {record.preferred_view || '未指定視圖'}</div></div><span style={{ color: record.enabled ? '#86efac' : '#737373', fontSize: 11 }}>{record.enabled ? '啟用' : '停用'}</span></button>)}</div>
-            {selected && <div style={{ ...panelStyle, marginTop: 12 }}><h3 style={{ marginTop: 0, fontSize: 15 }}><FileText size={15} style={{ verticalAlign: -3, marginRight: 6 }} />選取規則完整參數</h3><pre style={{ ...preStyle, maxHeight: 330 }}>{JSON.stringify(selected, null, 2)}</pre></div>}
+            <div style={{ ...panelStyle, padding: 12 }}><div style={{ position: 'relative' }}><Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#737373' }} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder={t("搜尋規則、語意或特徵")} style={{ ...fieldStyle, paddingLeft: 34 }} /></div><label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, color: '#a3a3a3', fontSize: 12 }}><input type="checkbox" checked={enabledOnly} onChange={event => setEnabledOnly(event.target.checked)} />{t("只顯示當時啟用的規則")}</label></div>
+            <div style={{ maxHeight: 390, overflowY: 'auto', paddingRight: 6 }}>{filteredRecords.map((record: any, index: number) => <button key={record.rule_id || record.id || index} onClick={() => setSelected(record)} style={{ ...rowButtonStyle, borderColor: selected === record ? '#2563eb' : '#303030' }}><div><strong>{record.name || record.rule_id || record.id}</strong><div style={subStyle}>{record.category || record.feature_family || t("未分類")} · {record.preferred_view || t("未指定視圖")}</div></div><span style={{ color: record.enabled ? '#86efac' : '#737373', fontSize: 11 }}>{record.enabled ? t("啟用") : t("停用")}</span></button>)}</div>
+            {selected && <div style={{ ...panelStyle, marginTop: 12 }}><h3 style={{ marginTop: 0, fontSize: 15 }}><FileText size={15} style={{ verticalAlign: -3, marginRight: 6 }} />{t("選取規則完整參數")}</h3><pre style={{ ...preStyle, maxHeight: 330 }}>{JSON.stringify(selected, null, 2)}</pre></div>}
           </div>
         </div>
       </>}
@@ -185,8 +186,8 @@ export default function AdminOperationReplayPage() {
   </div>;
 }
 
-function Summary({ label, value, tone = '#e5e5e5' }: { label: string; value: string; tone?: string }) { return <div style={panelStyle}><div style={{ color: '#737373', fontSize: 11, marginBottom: 7 }}>{label}</div><strong style={{ color: tone, overflowWrap: 'anywhere' }}>{value}</strong></div>; }
-function InfoGrid({ values }: { values: string[][] }) { return <dl style={{ display: 'grid', gridTemplateColumns: '140px minmax(0, 1fr)', gap: '9px 12px', margin: 0 }}>{values.map(([label, value]) => <><dt key={`${label}-term`} style={{ color: '#737373', fontSize: 12 }}>{label}</dt><dd key={`${label}-value`} style={{ margin: 0, color: '#d4d4d4', fontSize: 12, overflowWrap: 'anywhere' }}>{value}</dd></>)}</dl>; }
+function Summary({ label, value, tone = '#e5e5e5' }: { label: string; value: string; tone?: string }) { return <div style={panelStyle}><div style={{ color: '#737373', fontSize: 11, marginBottom: 7 }}>{t(label)}</div><strong style={{ color: tone, overflowWrap: 'anywhere' }}>{value}</strong></div>; }
+function InfoGrid({ values }: { values: string[][] }) { return <dl style={{ display: 'grid', gridTemplateColumns: '140px minmax(0, 1fr)', gap: '9px 12px', margin: 0 }}>{values.map(([label, value]) => <><dt key={`${label}-term`} style={{ color: '#737373', fontSize: 12 }}>{t(label)}</dt><dd key={`${label}-value`} style={{ margin: 0, color: '#d4d4d4', fontSize: 12, overflowWrap: 'anywhere' }}>{value}</dd></>)}</dl>; }
 
 const centerStyle = { minHeight: '100vh', background: '#0a0a0a', color: '#ddd', display: 'grid', placeItems: 'center' } as const;
 const panelStyle = { border: '1px solid #333', background: '#171717', padding: 16, marginBottom: 0 } as const;

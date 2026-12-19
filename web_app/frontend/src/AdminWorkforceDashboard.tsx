@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import axios from 'axios';
 import { AuditRequestDetails, auditActionLabels, requestInfo } from './AuditRequestDetails';
@@ -59,7 +60,7 @@ function TrendChart({ trend }: { trend: any[] }) {
       {values.length > 1 && <polyline points={line(values)} fill="none" stroke="#60a5fa" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />}
       {active.length > 1 && <polyline points={line(active)} fill="none" stroke="#34d399" strokeWidth="1.8" vectorEffect="non-scaling-stroke" />}
     </svg>
-    <div style={{ ...muted, display: 'flex', justifyContent: 'space-between', gap: 12 }}><span><span style={{ color: '#60a5fa' }}>●</span> 曾出現人數　<span style={{ color: '#34d399' }}>●</span> 活動人數</span><span>最近 60 分鐘，峰值 {maximum} 人</span></div>
+    <div style={{ ...muted, display: 'flex', justifyContent: 'space-between', gap: 12 }}><span><span style={{ color: '#60a5fa' }}>●</span> {t("曾出現人數")}　<span style={{ color: '#34d399' }}>●</span> {t("活動人數")}</span><span>{t("最近 60 分鐘，峰值")} {maximum} {t("人")}</span></div>
   </div>;
 }
 
@@ -138,50 +139,50 @@ export default function AdminWorkforceDashboard({ view = 'all' }: { view?: 'all'
   return <>
     <section style={panel}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
-        <div><h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Users size={17} />系統即時人流與容量</h3><div style={{ ...muted, marginTop: 6 }}>在線以 90 秒內 heartbeat 為準；閒置為 5 分鐘內沒有瀏覽器互動。</div></div>
-        <button onClick={() => downloadCsv('workforce-presence.csv', [['姓名', 'Email', '狀態', '頁面', '最後活動', '工作', 'IP', '瀏覽器'], ...users.map((user: any) => [user.display_name, user.email, user.status, pageLabel(user.page), user.last_seen_at, (user.jobs || []).map((job: any) => `${job.workload}:${job.status}:${job.job_id}`).join(' | '), user.client_ip, user.user_agent])])} style={{ ...buttonStyle, background: '#262626' }}><Download size={14} />匯出人流 CSV</button>
+        <div><h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Users size={17} />{t("系統即時人流與容量")}</h3><div style={{ ...muted, marginTop: 6 }}>{t("在線以 90 秒內 heartbeat 為準；閒置為 5 分鐘內沒有瀏覽器互動。")}</div></div>
+        <button onClick={() => downloadCsv('workforce-presence.csv', [['姓名', 'Email', '狀態', '頁面', '最後活動', '工作', 'IP', '瀏覽器'], ...users.map((user: any) => [user.display_name, user.email, user.status, pageLabel(user.page), user.last_seen_at, (user.jobs || []).map((job: any) => `${job.workload}:${job.status}:${job.job_id}`).join(' | '), user.client_ip, user.user_agent])])} style={{ ...buttonStyle, background: '#262626' }}><Download size={14} />{t("匯出人流 CSV")}</button>
       </div>
-      {error && <div style={{ marginTop: 10, color: '#fca5a5' }}>{error}</div>}
+      {error && <div style={{ marginTop: 10, color: '#fca5a5' }}>{t(error)}</div>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 9, marginTop: 14 }}>
         {[
           ['在線', summary.online, '#34d399'], ['閒置', summary.idle, '#fbbf24'], ['剛離線', summary.recently_offline, '#a3a3a3'],
           ['CAD 執行中', summary.active_cad_users, '#60a5fa'], ['CAD 排隊中', summary.queued_cad_users, '#f97316'],
           ['建議同時重型容量', workforce?.capacity?.recommended_simultaneous_heavy_users ?? '—', '#e5e5e5'],
-        ].map(([label, value, color]) => <div key={String(label)} style={{ background: '#101010', border: '1px solid #292929', padding: 11 }}><div style={muted}>{label}</div><strong style={{ display: 'block', marginTop: 6, fontSize: 22, color: String(color) }}>{String(value ?? 0)}</strong></div>)}
+        ].map(([label, value, color]) => <div key={String(label)} style={{ background: '#101010', border: '1px solid #292929', padding: 11 }}><div style={muted}>{t(label)}</div><strong style={{ display: 'block', marginTop: 6, fontSize: 22, color: String(color) }}>{String(value ?? 0)}</strong></div>)}
       </div>
-      {(workforce?.alerts || []).length > 0 && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>{workforce.alerts.map((alert: any) => <div key={alert.code} style={{ border: '1px solid #92400e', background: '#21180d', color: '#fbbf24', padding: '8px 10px', fontSize: 12, display: 'flex', gap: 7 }}><AlertTriangle size={14} />{alert.message}</div>)}</div>}
+      {(workforce?.alerts || []).length > 0 && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>{workforce.alerts.map((alert: any) => <div key={alert.code} style={{ border: '1px solid #92400e', background: '#21180d', color: '#fbbf24', padding: '8px 10px', fontSize: 12, display: 'flex', gap: 7 }}><AlertTriangle size={14} />{t(alert.message)}</div>)}</div>}
       <div style={{ marginTop: 14 }}><TrendChart trend={workforce?.trend || []} /></div>
     </section>
 
     <section style={panel}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-        <h3 style={{ margin: 0 }}>使用者即時狀態</h3>
-        <div style={{ display: 'flex', gap: 8 }}><select value={presenceFilter} onChange={event => setPresenceFilter(event.target.value)} style={fieldStyle}><option value="ALL">全部</option><option value="ONLINE">在線</option><option value="IDLE">閒置</option><option value="OFFLINE">剛離線</option></select><label style={{ position: 'relative' }}><Search size={14} style={{ position: 'absolute', left: 9, top: 9, color: '#777' }} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜尋人員、模型、Job" style={{ ...fieldStyle, paddingLeft: 29, width: 240 }} /></label></div>
+        <h3 style={{ margin: 0 }}>{t("使用者即時狀態")}</h3>
+        <div style={{ display: 'flex', gap: 8 }}><select value={presenceFilter} onChange={event => setPresenceFilter(event.target.value)} style={fieldStyle}><option value="ALL">{t("全部")}</option><option value="ONLINE">{t("在線")}</option><option value="IDLE">{t("閒置")}</option><option value="OFFLINE">{t("剛離線")}</option></select><label style={{ position: 'relative' }}><Search size={14} style={{ position: 'absolute', left: 9, top: 9, color: '#777' }} /><input value={search} onChange={event => setSearch(event.target.value)} placeholder={t("搜尋人員、模型、Job")} style={{ ...fieldStyle, paddingLeft: 29, width: 240 }} /></label></div>
       </div>
-      <div style={{ overflowX: 'auto', maxHeight: 440, overflowY: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr>{['使用者', '狀態', 'IP', '目前頁面', 'CAD 工作', '排隊 / 預估', '詳細'].map(label => <th key={label} style={th}>{label}</th>)}</tr></thead><tbody>
+      <div style={{ overflowX: 'auto', maxHeight: 440, overflowY: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr>{['使用者', '狀態', 'IP', '目前頁面', 'CAD 工作', '排隊 / 預估', '詳細'].map(label => <th key={label} style={th}>{t(label)}</th>)}</tr></thead><tbody>
         {users.map((user: any) => <tr key={user.user_id}>
           <td style={td}><strong>{user.display_name}</strong><div style={muted}>{user.email || user.username}</div></td>
-          <td style={{ ...td, color: user.status === 'ONLINE' ? '#34d399' : user.status === 'IDLE' ? '#fbbf24' : '#737373' }}>{user.status === 'ONLINE' ? '在線' : user.status === 'IDLE' ? '閒置' : '剛離線'}<div style={muted}>{localTime(user.last_seen_at)}</div></td>
-          <td style={{ ...td, overflowWrap: 'anywhere' }}>{user.client_ip || '未記錄'}</td><td style={td}>{pageLabel(user.page)}</td>
-          <td style={td}>{(user.jobs || []).length ? user.jobs.map((job: any) => <div key={job.job_id}><strong>{job.workload === 'analysis' ? '分析' : '標註'} · {job.status}</strong><div style={muted}>{job.filename || job.model_id || job.part_id || job.job_id}</div></div>) : '無重型工作'}</td>
-          <td style={td}>{(user.jobs || []).map((job: any) => <div key={job.job_id}>{job.queue_position ? `第 ${job.queue_position} 位 · 約 ${duration(job.estimated_wait_seconds)}` : '執行中'}</div>)}</td>
-          <td style={td}><button aria-expanded={selectedUserId === user.user_id} onClick={() => setSelectedUserId(selectedUserId === user.user_id ? null : user.user_id)} style={{ ...buttonStyle, background: '#262626', whiteSpace: 'nowrap' }}>查看詳情</button></td>
+          <td style={{ ...td, color: user.status === 'ONLINE' ? '#34d399' : user.status === 'IDLE' ? '#fbbf24' : '#737373' }}>{user.status === 'ONLINE' ? t("在線") : user.status === 'IDLE' ? t("閒置") : t("剛離線")}<div style={muted}>{localTime(user.last_seen_at)}</div></td>
+          <td style={{ ...td, overflowWrap: 'anywhere' }}>{user.client_ip || t("未記錄")}</td><td style={td}>{pageLabel(user.page)}</td>
+          <td style={td}>{(user.jobs || []).length ? user.jobs.map((job: any) => <div key={job.job_id}><strong>{job.workload === 'analysis' ? t("分析") : t("標註")} · {job.status}</strong><div style={muted}>{job.filename || job.model_id || job.part_id || job.job_id}</div></div>) : t("無重型工作")}</td>
+          <td style={td}>{(user.jobs || []).map((job: any) => <div key={job.job_id}>{job.queue_position ? t("第 {0} 位 · 約 {1}", [job.queue_position, duration(job.estimated_wait_seconds)]) : t("執行中")}</div>)}</td>
+          <td style={td}><button aria-expanded={selectedUserId === user.user_id} onClick={() => setSelectedUserId(selectedUserId === user.user_id ? null : user.user_id)} style={{ ...buttonStyle, background: '#262626', whiteSpace: 'nowrap' }}>{t("查看詳情")}</button></td>
         </tr>)}
-        {!users.length && <tr><td style={td} colSpan={7}>目前沒有符合條件的使用者。</td></tr>}
+        {!users.length && <tr><td style={td} colSpan={7}>{t("目前沒有符合條件的使用者。")}</td></tr>}
       </tbody></table></div>
       {selectedUser && <div style={{ ...panel, marginTop: 14, borderColor: '#2563eb' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><h3 style={{ margin: 0 }}>{selectedUser.display_name} · 連線詳情</h3><button onClick={() => setSelectedUserId(null)} style={{ ...buttonStyle, background: '#262626' }}>關閉</button></div>
-        <p style={muted}>{selectedUser.email} · {selectedUser.role} · 工作階段 {selectedUser.session_count || 1} 個</p>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><h3 style={{ margin: 0 }}>{selectedUser.display_name} {t("· 連線詳情")}</h3><button onClick={() => setSelectedUserId(null)} style={{ ...buttonStyle, background: '#262626' }}>{t("關閉")}</button></div>
+        <p style={muted}>{selectedUser.email} · {selectedUser.role} {t("· 工作階段")} {selectedUser.session_count || 1} {t("個")}</p>
         {(selectedUser.connections || [selectedUser]).map((connection: any) => <div key={connection.session_id} style={{ borderTop: '1px solid #333', padding: '12px 0', fontSize: 12, overflowWrap: 'anywhere', lineHeight: 1.8 }}>
-          <strong>IP：{connection.client_ip || '未記錄'}</strong><div>瀏覽器：{connection.user_agent || '未記錄'}</div><div>頁面：{pageLabel(connection.page)} · 狀態：{connection.status}</div><div>首次上線：{localTime(connection.first_seen_at)} · 最後回報：{localTime(connection.last_seen_at)}</div><div style={muted}>工作階段識別：{connection.session_id}</div>
+          <strong>IP：{connection.client_ip || t("未記錄")}</strong><div>{t("瀏覽器：")}{connection.user_agent || t("未記錄")}</div><div>{t("頁面：")}{pageLabel(connection.page)} {t("· 狀態：")}{connection.status}</div><div>{t("首次上線：")}{localTime(connection.first_seen_at)} {t("· 最後回報：")}{localTime(connection.last_seen_at)}</div><div style={muted}>{t("工作階段識別：")}{connection.session_id}</div>
         </div>)}
-        <a href={`/admin/logs?user=${encodeURIComponent(selectedUser.email || selectedUser.username)}`} style={{ color: '#60a5fa', fontSize: 13 }}>查看此使用者的歷史操作</a>
+        <a href={`/admin/logs?user=${encodeURIComponent(selectedUser.email || selectedUser.username)}`} style={{ color: '#60a5fa', fontSize: 13 }}>{t("查看此使用者的歷史操作")}</a>
       </div>}
     </section>
 
     {view === 'all' && <section style={panel}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}><div><h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Activity size={16} />登入與系統操作 Log</h3><div style={{ ...muted, marginTop: 5 }}>保存登入／登出、到期、拒絕存取與系統操作，包含來源 IP、瀏覽器、HTTP 結果、耗時及請求編號。關閉分頁或斷線以在線逾時呈現。</div></div><div style={{ display: 'flex', gap: 8 }}><select value={logFilter} onChange={event => setLogFilter(event.target.value)} style={fieldStyle}><option value="ALL">全部紀錄</option><option value="AUTH_API">登入與 API</option><option value="LIVE">即時操作</option><option value="CAD">CAD 工作</option><option value="ADMIN">管理操作</option></select><button onClick={() => downloadCsv('workforce-activity.csv', [['時間', '類型', '使用者', '操作', '狀態', 'IP', '詳細', '請求資訊'], ...activities.map(item => [item.at, item.kind, item.user, item.action, item.status, requestInfo(item.info).client_ip, item.detail, JSON.stringify(item.info)])])} style={{ ...buttonStyle, background: '#262626' }}><Download size={14} />匯出 Log CSV</button></div></div>
-      <div style={{ overflowX: 'auto', maxHeight: 460, overflowY: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr>{['時間', '類型', '使用者', '操作', '狀態', 'IP', '詳細'].map(label => <th key={label} style={th}>{label}</th>)}</tr></thead><tbody>{activities.map((item, index) => <tr key={`${item.kind}-${item.at}-${index}`}><td style={td}><Clock3 size={13} style={{ verticalAlign: -2, marginRight: 5 }} />{localTime(item.at)}</td><td style={td}>{item.kind}</td><td style={td}>{item.user}</td><td style={td}>{item.operation_id ? <a href={`/admin/operations/${encodeURIComponent(item.operation_id)}`} style={{ color: '#60a5fa' }}>{item.action}</a> : item.action}</td><td style={td}>{item.status}</td><td style={td}>{requestInfo(item.info).client_ip || '未記錄'}</td><td style={{ ...td, maxWidth: 430, overflowWrap: 'anywhere' }}>{item.detail}<AuditRequestDetails details={item.info} /></td></tr>)}</tbody></table></div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}><div><h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Activity size={16} />{t("登入與系統操作 Log")}</h3><div style={{ ...muted, marginTop: 5 }}>{t("保存登入／登出、到期、拒絕存取與系統操作，包含來源 IP、瀏覽器、HTTP 結果、耗時及請求編號。關閉分頁或斷線以在線逾時呈現。")}</div></div><div style={{ display: 'flex', gap: 8 }}><select value={logFilter} onChange={event => setLogFilter(event.target.value)} style={fieldStyle}><option value="ALL">{t("全部紀錄")}</option><option value="AUTH_API">{t("登入與 API")}</option><option value="LIVE">{t("即時操作")}</option><option value="CAD">{t("CAD 工作")}</option><option value="ADMIN">{t("管理操作")}</option></select><button onClick={() => downloadCsv('workforce-activity.csv', [['時間', '類型', '使用者', '操作', '狀態', 'IP', '詳細', '請求資訊'], ...activities.map(item => [item.at, item.kind, item.user, item.action, item.status, requestInfo(item.info).client_ip, item.detail, JSON.stringify(item.info)])])} style={{ ...buttonStyle, background: '#262626' }}><Download size={14} />{t("匯出 Log CSV")}</button></div></div>
+      <div style={{ overflowX: 'auto', maxHeight: 460, overflowY: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}><thead><tr>{['時間', '類型', '使用者', '操作', '狀態', 'IP', '詳細'].map(label => <th key={label} style={th}>{t(label)}</th>)}</tr></thead><tbody>{activities.map((item, index) => <tr key={`${item.kind}-${item.at}-${index}`}><td style={td}><Clock3 size={13} style={{ verticalAlign: -2, marginRight: 5 }} />{localTime(item.at)}</td><td style={td}>{item.kind}</td><td style={td}>{item.user}</td><td style={td}>{item.operation_id ? <a href={`/admin/operations/${encodeURIComponent(item.operation_id)}`} style={{ color: '#60a5fa' }}>{item.action}</a> : item.action}</td><td style={td}>{item.status}</td><td style={td}>{requestInfo(item.info).client_ip || t("未記錄")}</td><td style={{ ...td, maxWidth: 430, overflowWrap: 'anywhere' }}>{t(item.detail)}<AuditRequestDetails details={item.info} /></td></tr>)}</tbody></table></div>
     </section>}
   </>;
 }

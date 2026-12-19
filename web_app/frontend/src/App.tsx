@@ -1,3 +1,5 @@
+import { t, useLanguage } from './i18n';
+import LanguageToggle from './LanguageToggle';
 import React, { useState, useEffect, useRef } from 'react';
 import { 
   FileText, File, Folder, FolderOpen, Loader2, CheckCircle, 
@@ -170,7 +172,7 @@ function SinglePartViewerWithFeatures({
       <Html center>
         <div style={{ minWidth: 210, padding: '12px 16px', borderRadius: 6, border: '1px solid #404040', background: '#171717', color: '#e5e5e5', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, fontSize: 12, boxShadow: '0 8px 24px rgba(0,0,0,0.45)' }}>
           <Loader2 size={17} color="#3b82f6" className="animate-spin" />
-          <span>正在載入 3D 模型…</span>
+          <span>{t("正在載入 3D 模型…")}</span>
         </div>
       </Html>
     );
@@ -180,7 +182,7 @@ function SinglePartViewerWithFeatures({
       <Html center>
         <div style={{ minWidth: 210, padding: '12px 16px', borderRadius: 6, border: '1px solid #7f1d1d', background: '#171717', color: '#fca5a5', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 9, fontSize: 12 }}>
           <AlertTriangle size={17} />
-          <span>{error || '3D 模型無法顯示'}</span>
+          <span>{t(error) || t("3D 模型無法顯示")}</span>
         </div>
       </Html>
     );
@@ -277,7 +279,7 @@ function SinglePartViewerWithFeatures({
             </mesh>
             <mesh><cylinderGeometry args={[radius * 1.08, radius * 1.08, length, 18]} /><meshBasicMaterial color={boxColor} wireframe transparent opacity={isHovered ? 1 : 0.75} depthTest={!isHovered} /></mesh>
             {(isHovered || selectedFeatureIds.size <= 8) && <Html position={[0, length / 2 + radius * 2, 0]} center distanceFactor={22} style={{ pointerEvents: 'auto', cursor: 'pointer', userSelect: 'none', zIndex: isHovered ? 99 : 1 }}>
-              <div onMouseEnter={() => onHoverFeature(featureId)} onMouseLeave={() => onHoverFeature(null)} onClick={() => onSelectFeature(featureId)} style={{ background: '#0f172a', border: `1px solid ${boxColor}`, color: '#e5e7eb', padding: '4px 7px', fontSize: 10, whiteSpace: 'nowrap' }}>{tag} · {feat.name || feat.label || feat.measurement_role || ''}</div>
+              <div onMouseEnter={() => onHoverFeature(featureId)} onMouseLeave={() => onHoverFeature(null)} onClick={() => onSelectFeature(featureId)} style={{ background: '#0f172a', border: `1px solid ${boxColor}`, color: '#e5e7eb', padding: '4px 7px', fontSize: 10, whiteSpace: 'nowrap' }}>{tag} · {feat.name || t(feat.label) || feat.measurement_role || ''}</div>
             </Html>}
           </group>;
         }
@@ -2177,7 +2179,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   };
 
   const renderWorkspace = () => {
-  if (!workspaceRestored) return <div style={{ padding: 24, color: '#a3a3a3', background: '#171717', height: '100%' }}>正在恢復工作位置…</div>;
+  if (!workspaceRestored) return <div style={{ padding: 24, color: '#a3a3a3', background: '#171717', height: '100%' }}>{t("正在恢復工作位置…")}</div>;
   // --- Initial Upload Page ---
   if (status === 'idle' || !status) {
     return (
@@ -2203,7 +2205,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', margin: '16px 0 8px', padding: '10px 14px', background: '#2563eb', border: '1px solid #2563eb', borderRadius: 6, color: '#fff', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
               >
                 <Database size={17} />
-                <span>公差提取視覺稽核 V2</span>
+                <span>{t("公差提取視覺稽核 V2")}</span>
                 <ExternalLink size={14} />
               </a>
               <a
@@ -2211,7 +2213,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', margin: '0 0 20px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#dbeafe', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
               >
                 <Database size={17} />
-                <span>開啟公差案例檢視器</span>
+                <span>{t("開啟公差案例檢視器")}</span>
                 <span style={{ fontSize: 9, lineHeight: 1, padding: '3px 5px', borderRadius: 3, border: '1px solid #b45309', background: '#292117', color: '#fbbf24', letterSpacing: 0.6 }}>
                   BETA
                 </span>
@@ -2221,19 +2223,19 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           )}
           {/* Mode Toggle */}
           <div style={{ display: 'flex', background: '#222', borderRadius: 8, padding: 4, marginBottom: 24 }}>
-            <button onClick={() => setUploadMode('single')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'single' ? '#3B82F6' : 'transparent', color: uploadMode === 'single' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>單一模型轉換</button>
-            <button onClick={() => setUploadMode('diff')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'diff' ? '#3B82F6' : 'transparent', color: uploadMode === 'diff' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>新舊版本 3D 比對</button>
+            <button onClick={() => setUploadMode('single')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'single' ? '#3B82F6' : 'transparent', color: uploadMode === 'single' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>{t("單一模型轉換")}</button>
+            <button onClick={() => setUploadMode('diff')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'diff' ? '#3B82F6' : 'transparent', color: uploadMode === 'diff' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>{t("新舊版本 3D 比對")}</button>
           </div>
 
           {uploadMode === 'single' ? (
             <>
-              <p style={{ color: '#999', marginBottom: 32 }}>上傳 STEP 組合件模型，自動產出 2D 工程圖</p>
+              <p style={{ color: '#999', marginBottom: 32 }}>{t("上傳 STEP 組合件模型，自動產出 2D 工程圖")}</p>
               <label style={{ display: 'block', width: '100%', border: '2px dashed #333', borderRadius: 8, padding: 32, cursor: 'pointer', marginBottom: 16, transition: 'border-color 0.2s' }}>
                 <input type="file" style={{ display: 'none' }} accept=".stp,.step" onChange={(e) => setFile(e.target.files?.[0] || null)} />
                 {file ? (
                   <span style={{ color: '#fff', fontWeight: 500 }}>{file.name}</span>
                 ) : (
-                  <span style={{ color: '#666' }}>點擊選擇 STEP 檔案</span>
+                  <span style={{ color: '#666' }}>{t("點擊選擇 STEP 檔案")}</span>
                 )}
               </label>
 
@@ -2242,22 +2244,22 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 disabled={!file}
                 style={{ width: '100%', background: file ? '#3B82F6' : '#333', color: '#fff', fontWeight: 500, padding: '12px 0', borderRadius: 8, border: 'none', cursor: file ? 'pointer' : 'not-allowed', fontSize: 15, marginBottom: 24 }}
               >
-                上傳並處理新模型
+                {t("上傳並處理新模型")}
               </button>
             </>
           ) : (
             <>
-              <p style={{ color: '#999', marginBottom: 32 }}>上傳新舊版本的 STEP 模型，自動進行 3D 布林差異分析</p>
+              <p style={{ color: '#999', marginBottom: 32 }}>{t("上傳新舊版本的 STEP 模型，自動進行 3D 布林差異分析")}</p>
               <div style={{ display: 'flex', gap: 16, marginBottom: 16 }}>
                 <label style={{ flex: 1, border: '2px dashed #333', borderRadius: 8, padding: '24px 16px', cursor: 'pointer', transition: 'border-color 0.2s' }}>
-                  <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>舊版模型 (Old)</div>
+                  <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>{t("舊版模型 (Old)")}</div>
                   <input type="file" style={{ display: 'none' }} accept=".stp,.step" onChange={(e) => setFileOld(e.target.files?.[0] || null)} />
-                  {fileOld ? <span style={{ color: '#fff', fontSize: 13, wordBreak: 'break-all' }}>{fileOld.name}</span> : <span style={{ color: '#666', fontSize: 13 }}>選擇 STEP</span>}
+                  {fileOld ? <span style={{ color: '#fff', fontSize: 13, wordBreak: 'break-all' }}>{fileOld.name}</span> : <span style={{ color: '#666', fontSize: 13 }}>{t("選擇 STEP")}</span>}
                 </label>
                 <label style={{ flex: 1, border: '2px dashed #333', borderRadius: 8, padding: '24px 16px', cursor: 'pointer', transition: 'border-color 0.2s' }}>
-                  <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>新版模型 (New)</div>
+                  <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>{t("新版模型 (New)")}</div>
                   <input type="file" style={{ display: 'none' }} accept=".stp,.step" onChange={(e) => setFileNew(e.target.files?.[0] || null)} />
-                  {fileNew ? <span style={{ color: '#fff', fontSize: 13, wordBreak: 'break-all' }}>{fileNew.name}</span> : <span style={{ color: '#666', fontSize: 13 }}>選擇 STEP</span>}
+                  {fileNew ? <span style={{ color: '#fff', fontSize: 13, wordBreak: 'break-all' }}>{fileNew.name}</span> : <span style={{ color: '#666', fontSize: 13 }}>{t("選擇 STEP")}</span>}
                 </label>
               </div>
 
@@ -2266,14 +2268,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 disabled={!fileOld || !fileNew}
                 style={{ width: '100%', background: (fileOld && fileNew) ? '#3B82F6' : '#333', color: '#fff', fontWeight: 500, padding: '12px 0', borderRadius: 8, border: 'none', cursor: (fileOld && fileNew) ? 'pointer' : 'not-allowed', fontSize: 15, marginBottom: 24 }}
               >
-                開始 3D 差異分析
+                {t("開始 3D 差異分析")}
               </button>
             </>
           )}
 
           {existingModels.length > 0 && (
             <div style={{ textAlign: 'left', borderTop: '1px solid #262626', paddingTop: 24 }}>
-              <h3 style={{ fontSize: 12, fontWeight: 600, color: '#666', marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 }}>直接載入已轉換的模型</h3>
+              <h3 style={{ fontSize: 12, fontWeight: 600, color: '#666', marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 }}>{t("直接載入已轉換的模型")}</h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
                 {existingModels.map((m: any) => (
                   <button
@@ -2295,7 +2297,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             <div style={{ textAlign: 'left', borderTop: '1px solid #262626', paddingTop: 24, marginTop: 16 }}>
               <h3 style={{ fontSize: 12, fontWeight: 600, color: '#666', marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 }}>
                 <BookOpen size={14} style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }} />
-                公司範例圖 (Reference)
+                {t("公司範例圖 (Reference)")}
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 300, overflowY: 'auto', background: '#111', padding: 8, borderRadius: 8, border: '1px solid #2d2d4a' }}>
                 <ExampleTreeNode 
@@ -2311,7 +2313,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             <div style={{ textAlign: 'left', borderTop: '1px solid #262626', paddingTop: 24, marginTop: 16 }}>
               <h3 style={{ fontSize: 12, fontWeight: 600, color: '#666', marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 }}>
                 <Folder size={14} style={{ display: 'inline', marginRight: 6, verticalAlign: 'middle' }} />
-                已批次處理 FAN 20260625
+                {t("已批次處理 FAN 20260625")}
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 300, overflowY: 'auto', background: '#111', padding: 8, borderRadius: 8, border: '1px solid #1f3b2f' }}>
                 <ExampleTreeNode
@@ -2337,10 +2339,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               onClick={() => { setStatus('idle'); setSelectedExample(null); setZoom(1); }}
               style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 6, color: '#fff', cursor: 'pointer', fontSize: 13 }}
             >
-              <ArrowLeft size={16} /> 返回
+              <ArrowLeft size={16} /> {t("返回")}
             </button>
             <BookOpen size={18} color="#a78bfa" />
-            <span style={{ fontWeight: 600, fontSize: 16 }}>{viewerTitle}</span>
+            <span style={{ fontWeight: 600, fontSize: 16 }}>{t(viewerTitle)}</span>
           </div>
           <span style={{ fontSize: 14, color: '#aaa' }}>{selectedExample.display_name}</span>
         </header>
@@ -2348,7 +2350,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           {/* Left: Example list */}
           <div style={{ width: 340, borderRight: '1px solid #262626', background: '#111', display: 'flex', flexDirection: 'column' }}>
             <div style={{ padding: 12, borderBottom: '1px solid #262626', fontSize: 11, fontWeight: 600, color: '#555', textTransform: 'uppercase', letterSpacing: 1 }}>
-              圖面目錄
+              {t("圖面目錄")}
             </div>
             <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
               {exampleTree && (
@@ -2396,8 +2398,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   <div style={{ maxWidth: 420, textAlign: 'center', background: '#171717', border: '1px solid #333', borderRadius: 8, padding: 24 }}>
                     <FileText size={40} color="#60a5fa" style={{ marginBottom: 12 }} />
                     <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>{selectedExample.filename}</div>
-                    <div style={{ fontSize: 13, color: '#888', lineHeight: 1.5, marginBottom: 18 }}>DXF 已保留原資料夾結構，可用 CAD/ODA Viewer 開啟。</div>
-                    <a href={`${API_BASE}${selectedExample.url}`} target="_blank" style={{ display: 'inline-flex', padding: '8px 14px', background: '#3B82F6', color: '#fff', borderRadius: 6, textDecoration: 'none', fontSize: 13 }}>開啟 / 下載 DXF</a>
+                    <div style={{ fontSize: 13, color: '#888', lineHeight: 1.5, marginBottom: 18 }}>{t("DXF 已保留原資料夾結構，可用 CAD/ODA Viewer 開啟。")}</div>
+                    <a href={`${API_BASE}${selectedExample.url}`} target="_blank" style={{ display: 'inline-flex', padding: '8px 14px', background: '#3B82F6', color: '#fff', borderRadius: 6, textDecoration: 'none', fontSize: 13 }}>{t("開啟 / 下載 DXF")}</a>
                   </div>
                 </div>
               ) : (
@@ -2422,7 +2424,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0A0A0A' }}>
         <div style={{ maxWidth: 440, width: '100%', background: '#171717', padding: 32, borderRadius: 12, border: '1px solid #262626', boxShadow: '0 25px 50px rgba(0,0,0,0.5)', textAlign: 'center' }}>
           <Loader2 size={48} color="#3B82F6" style={{ display: 'block', margin: '0 auto 24px', animation: 'spin 1s linear infinite' }} />
-          <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>{status === 'uploading' ? '上傳中...' : '處理中...'}</h2>
+          <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>{status === 'uploading' ? t("上傳中...") : t("處理中...")}</h2>
           <div style={{ width: '100%', background: '#333', borderRadius: 999, height: 12, marginBottom: 8, overflow: 'hidden' }}>
             <div style={{ 
               backgroundColor: '#3B82F6', 
@@ -2432,8 +2434,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               width: `${Math.max(2, percent)}%`
             }} />
           </div>
-          <p style={{ fontSize: 13, color: '#888', minHeight: 20 }}>{progressMsg}{dots}</p>
-          {queuePosition > 0 && <p style={{ fontSize: 12, color: '#60a5fa', margin: '4px 0 0' }}>佇列位置：{queuePosition}（CAD 工作數：{analysisWorkerLimit}）</p>}
+          <p style={{ fontSize: 13, color: '#888', minHeight: 20 }}>{t(progressMsg)}{dots}</p>
+          {queuePosition > 0 && <p style={{ fontSize: 12, color: '#60a5fa', margin: '4px 0 0' }}>{t("佇列位置：")}{queuePosition}{t("（CAD 工作數：")}{analysisWorkerLimit}）</p>}
           {logs.length > 0 && (
             <div style={{ marginTop: 24, textAlign: 'left', background: '#0a0a0a', border: '1px solid #333', borderRadius: 8, padding: 12, height: 160, overflowY: 'auto', fontSize: 12, color: '#aaa', fontFamily: 'monospace' }}>
               {logs.map((log, idx) => (
@@ -2449,9 +2451,9 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           )}
         </div>
         <div style={{ position: 'fixed', right: 18, bottom: 18, width: 320, maxWidth: 'calc(100vw - 36px)', padding: 13, background: '#171717', border: '1px solid #2563eb', color: '#ddd', boxShadow: '0 12px 28px rgba(0,0,0,.45)', textAlign: 'left' }}>
-          <div style={{ color: '#60a5fa', fontWeight: 700, fontSize: 12, marginBottom: 5 }}>目前模型工作</div>
-          <div style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeJobFilename || '未命名 STEP'}</div>
-          <div style={{ color: '#888', fontSize: 11, marginTop: 5 }}>{queuePosition > 0 ? `等待佇列（第 ${queuePosition} 位）` : `處理進度 ${progress.current}/${progress.total || '-'}`}</div>
+          <div style={{ color: '#60a5fa', fontWeight: 700, fontSize: 12, marginBottom: 5 }}>{t("目前模型工作")}</div>
+          <div style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeJobFilename || t("未命名 STEP")}</div>
+          <div style={{ color: '#888', fontSize: 11, marginTop: 5 }}>{queuePosition > 0 ? t("等待佇列（第 {0} 位）", [queuePosition]) : t("處理進度 {0}/{1}", [progress.current, progress.total || '-'])}</div>
         </div>
         <style>{`
           @keyframes spin { to { transform: rotate(360deg); } }
@@ -2468,13 +2470,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0A0A0A', color: '#fff' }}>
         <div style={{ maxWidth: 440, width: '100%', background: '#171717', padding: 32, borderRadius: 12, border: '1px solid #ef4444', boxShadow: '0 25px 50px rgba(239,68,68,0.1)', textAlign: 'center' }}>
           <AlertTriangle size={48} color="#ef4444" style={{ display: 'block', margin: '0 auto 24px' }} />
-          <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>處理發生錯誤</h2>
-          <p style={{ fontSize: 14, color: '#aaa', marginBottom: 24, minHeight: 40 }}>{progressMsg}</p>
+          <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>{t("處理發生錯誤")}</h2>
+          <p style={{ fontSize: 14, color: '#aaa', marginBottom: 24, minHeight: 40 }}>{t(progressMsg)}</p>
           <button 
             onClick={() => { setStatus('idle'); setFile(null); setFileOld(null); setFileNew(null); setJobId(null); }}
             style={{ width: '100%', background: '#ef4444', color: '#fff', fontWeight: 500, padding: '10px 0', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 14 }}
           >
-            返回首頁
+            {t("返回首頁")}
           </button>
         </div>
       </div>
@@ -2502,9 +2504,9 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
             <CheckCircle size={16} color="#22c55e" />
-            <span>3D 比對完成</span>
+            <span>{t("3D 比對完成")}</span>
             <button onClick={() => { setStatus('idle'); setFileOld(null); setFileNew(null); setResults(null); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13 }}>
-              <Home size={14} /> 返回首頁
+              <Home size={14} /> {t("返回首頁")}
             </button>
           </div>
         </header>
@@ -2513,58 +2515,58 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           {/* Left Panel: Tabs & Controls */}
           <div style={{ width: sidebarWidth, minWidth: 260, flexShrink: 0, borderRight: '1px solid #262626', background: '#111', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'flex', borderBottom: '1px solid #262626', background: '#0a0a0a' }}>
-              <div onClick={() => setActiveTab('layers')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'layers' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'layers' ? '#fff' : '#666' }}>圖層與模式</div>
-              <div onClick={() => setActiveTab('data')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'data' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'data' ? '#fff' : '#666' }}>數據差異</div>
-              <div onClick={() => setActiveTab('tree')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'tree' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'tree' ? '#fff' : '#666' }}>模型樹</div>
+              <div onClick={() => setActiveTab('layers')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'layers' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'layers' ? '#fff' : '#666' }}>{t("圖層與模式")}</div>
+              <div onClick={() => setActiveTab('data')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'data' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'data' ? '#fff' : '#666' }}>{t("數據差異")}</div>
+              <div onClick={() => setActiveTab('tree')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'tree' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'tree' ? '#fff' : '#666' }}>{t("模型樹")}</div>
             </div>
             
             <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
               {activeTab === 'layers' && (
                 <>
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>顯示模式 (View Mode)</h3>
+                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>{t("顯示模式 (View Mode)")}</h3>
                   <div style={{ display: 'flex', gap: 8, marginBottom: 24 }}>
-                    <button onClick={() => setViewMode('overlay')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'overlay' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>一般疊加</button>
-                    <button onClick={() => setViewMode('wireframe')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wireframe' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>實體+線框</button>
-                    <button onClick={() => setViewMode('wiper')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wiper' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>X光滑桿</button>
+                    <button onClick={() => setViewMode('overlay')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'overlay' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>{t("一般疊加")}</button>
+                    <button onClick={() => setViewMode('wireframe')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wireframe' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>{t("實體+線框")}</button>
+                    <button onClick={() => setViewMode('wiper')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wiper' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>{t("X光滑桿")}</button>
                   </div>
 
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>圖層控制 (Layers)</h3>
+                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>{t("圖層控制 (Layers)")}</h3>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', cursor: 'pointer' }}>
                     <input type="checkbox" checked={visibleLayers.added} onChange={(e) => setVisibleLayers(prev => ({ ...prev, added: e.target.checked }))} />
                     <div style={{ width: 12, height: 12, background: '#22c55e', borderRadius: 2 }} />
-                    <span style={{ fontSize: 14 }}>新版模型 (New)</span>
+                    <span style={{ fontSize: 14 }}>{t("新版模型 (New)")}</span>
                   </label>
                   <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', cursor: 'pointer' }}>
                     <input type="checkbox" checked={visibleLayers.removed} onChange={(e) => setVisibleLayers(prev => ({ ...prev, removed: e.target.checked }))} />
                     <div style={{ width: 12, height: 12, background: '#ef4444', borderRadius: 2 }} />
-                    <span style={{ fontSize: 14 }}>舊版模型 (Old)</span>
+                    <span style={{ fontSize: 14 }}>{t("舊版模型 (Old)")}</span>
                   </label>
                   
                   <div style={{ marginTop: 24, padding: 12, background: '#1a1a1a', borderRadius: 8, fontSize: 12, color: '#888', lineHeight: 1.5 }}>
-                    <p style={{ marginBottom: 8 }}><strong>綠色</strong>代表新版模型。</p>
-                    <p style={{ marginBottom: 8 }}><strong>紅色</strong>代表舊版模型。</p>
-                    <p style={{ margin: 0 }}>目前為快速視覺疊圖，實際新增或移除區域需由工程師判讀。</p>
+                    <p style={{ marginBottom: 8 }}><strong>{t("綠色")}</strong>{t("代表新版模型。")}</p>
+                    <p style={{ marginBottom: 8 }}><strong>{t("紅色")}</strong>{t("代表舊版模型。")}</p>
+                    <p style={{ margin: 0 }}>{t("目前為快速視覺疊圖，實際新增或移除區域需由工程師判讀。")}</p>
                   </div>
                 </>
               )}
 
               {activeTab === 'data' && results?.stats && (
                 <>
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>幾何數據差異報表</h3>
+                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>{t("幾何數據差異報表")}</h3>
                   <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>總體積變化 (Volume)</div>
+                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{t("總體積變化 (Volume)")}</div>
                     <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
                       {results.stats.diff.volume > 0 ? <span style={{ color: '#22c55e' }}>+{results.stats.diff.volume.toFixed(2)} mm³</span> : <span style={{ color: '#ef4444' }}>{results.stats.diff.volume.toFixed(2)} mm³</span>}
                     </div>
                   </div>
                   <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>總表面積變化 (Area)</div>
+                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>{t("總表面積變化 (Area)")}</div>
                     <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
                       {results.stats.diff.area > 0 ? <span style={{ color: '#22c55e' }}>+{results.stats.diff.area.toFixed(2)} mm²</span> : <span style={{ color: '#ef4444' }}>{results.stats.diff.area.toFixed(2)} mm²</span>}
                     </div>
                   </div>
                   <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>外觀長寬高 (Bounding Box)</div>
+                    <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>{t("外觀長寬高 (Bounding Box)")}</div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: 8, fontSize: 13 }}>
                       <span style={{ color: '#aaa' }}>X:</span>
                       <span>{results.stats.new.bbox[0].toFixed(2)} ({results.stats.diff.bbox[0] > 0 ? '+' : ''}{results.stats.diff.bbox[0].toFixed(2)})</span>
@@ -2580,23 +2582,23 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               {activeTab === 'tree' && (
                 <div style={{ display: 'flex', gap: 16, height: '100%', overflow: 'hidden' }}>
                   <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>舊版模型樹</h3>
+                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t("舊版模型樹")}</h3>
                     <div 
                       ref={treeOldRef} 
                       onScroll={handleTreeOldScroll}
                       style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8, background: '#1a1a1a', borderRadius: 8, scrollBehavior: 'auto' }}
                     >
-                      {diffedTreeOld ? <TreeNode node={diffedTreeOld} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>無資料</div>}
+                      {diffedTreeOld ? <TreeNode node={diffedTreeOld} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>{t("無資料")}</div>}
                     </div>
                   </div>
                   <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>新版模型樹</h3>
+                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{t("新版模型樹")}</h3>
                     <div 
                       ref={treeNewRef} 
                       onScroll={handleTreeNewScroll}
                       style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8, background: '#1a1a1a', borderRadius: 8, scrollBehavior: 'auto' }}
                     >
-                      {diffedTreeNew ? <TreeNode node={diffedTreeNew} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>無資料</div>}
+                      {diffedTreeNew ? <TreeNode node={diffedTreeNew} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>{t("無資料")}</div>}
                     </div>
                   </div>
                 </div>
@@ -2636,8 +2638,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             {viewMode === 'wiper' && (
               <div style={{ position: 'absolute', bottom: 32, left: '50%', transform: 'translateX(-50%)', width: '60%', maxWidth: 400, background: 'rgba(0,0,0,0.7)', padding: '16px 24px', borderRadius: 12, backdropFilter: 'blur(10px)', border: '1px solid #333' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#aaa', marginBottom: 8, fontWeight: 600 }}>
-                  <span style={{ color: '#ef4444' }}>舊版 (Old)</span>
-                  <span style={{ color: '#22c55e' }}>新版 (New)</span>
+                  <span style={{ color: '#ef4444' }}>{t("舊版 (Old)")}</span>
+                  <span style={{ color: '#22c55e' }}>{t("新版 (New)")}</span>
                 </div>
                 <input 
                   type="range" 
@@ -2697,9 +2699,9 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
           <CheckCircle size={16} color="#22c55e" />
-          <span>處理完成 ({Object.keys(partsMap).length} 零件)</span>
+          <span>{t("處理完成 (")}{Object.keys(partsMap).length} {t("零件)")}</span>
           <button onClick={() => { setStatus('idle'); setFile(null); setSelectedPart(null); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
-            <Home size={14} /> 返回首頁
+            <Home size={14} /> {t("返回首頁")}
           </button>
         </div>
       </header>
@@ -2710,7 +2712,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         {/* Left Panel: Tree View */}
         <div style={{ width: sidebarWidth, minWidth: 200, flexShrink: 0, background: '#111', display: 'flex', flexDirection: 'column' }}>
           <div style={{ padding: 12, borderBottom: '1px solid #262626', fontSize: 11, fontWeight: 600, color: '#555', textTransform: 'uppercase', letterSpacing: 1 }}>
-            模型目錄
+            {t("模型目錄")}
           </div>
           <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8 }}>
             {results?.tree && (
@@ -2734,7 +2736,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Layers size={15} color="#2563eb" />
                 <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                  智慧特徵標註 · V3 AAG 引擎（最新版）
+                  {t("智慧特徵標註 · V3 AAG 引擎（最新版）")}
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -2744,7 +2746,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     onClick={() => { setViewTab('main'); setShowFeatureLayer(false); }}
                     style={{ fontSize: 12, padding: '3px 10px', background: '#262626', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontWeight: 500 }}
                   >
-                    合圖
+                    {t("合圖")}
                   </button>
                 )}
                 {featureLayerUrl && (
@@ -2754,7 +2756,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     style={{ fontSize: 12, padding: '3px 10px', background: '#262626', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 500 }}
                   >
                     <Layers size={13} />
-                    <span>特徵圖層 (3D)</span>
+                    <span>{t("特徵圖層 (3D)")}</span>
                   </button>
                 )}
                 <button
@@ -2763,7 +2765,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   style={{ fontSize: 12, padding: '3px 10px', background: '#2563eb', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, fontWeight: 700 }}
                 >
                   <Wand2 size={13} />
-                  <span>智慧特徵標註</span>
+                  <span>{t("智慧特徵標註")}</span>
                 </button>
               </div>
             </div>
@@ -2793,16 +2795,16 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 <>
                   <Layers size={15} color="#3b82f6" />
                   <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                    智慧特徵標註 (Smart Annotation)
+                    {t("智慧特徵標註 (Smart Annotation)")}
                   </span>
                 </>
               ) : viewTab === 'features3d' ? (
                 <>
                   <Layers size={15} color="#06b6d4" />
-                  <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>3D 特徵圖層 (3D Feature Layer)</span>
+                  <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>{t("3D 特徵圖層 (3D Feature Layer)")}</span>
                 </>
               ) : (
-                <span style={{ fontSize: 13, fontWeight: 500, color: '#f5f5f5' }}>2D 工程圖</span>
+                <span style={{ fontSize: 13, fontWeight: 500, color: '#f5f5f5' }}>{t("2D 工程圖")}</span>
               )}
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -2820,7 +2822,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     fontWeight: viewTab === 'main' ? 700 : 500,
                   }}
                 >
-                  合圖
+                  {t("合圖")}
                 </button>
               )}
               {featureLayerUrl && (
@@ -2841,7 +2843,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   }}
                 >
                   <Layers size={13} />
-                  <span>特徵圖層 (3D)</span>
+                  <span>{t("特徵圖層 (3D)")}</span>
                 </button>
               )}
               {/* 智慧特徵標註分頁按鈕 */}
@@ -2862,11 +2864,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 }}
               >
                 <Wand2 size={13} />
-                <span>智慧特徵標註</span>
+                <span>{t("智慧特徵標註")}</span>
               </button>
 
               {viewTab === 'smart_annotation' && drawingHistory.length > 0 && <select
-                aria-label="已生成圖面紀錄"
+                aria-label={t("已生成圖面紀錄")}
                 value={customDrawingResult?.operation_id || ''}
                 onChange={event => {
                   const entry = drawingHistory.find(item => item.operation_id === event.target.value);
@@ -2877,7 +2879,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 }}
                 style={{ maxWidth: 210, background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', padding: '5px 8px', fontSize: 11 }}
               >
-                <option value="">已生成圖面（{drawingHistory.length}）</option>
+                <option value="">{t("已生成圖面（")}{drawingHistory.length}）</option>
                 {drawingHistory.map(entry => <option key={entry.operation_id} value={entry.operation_id}>
                   {new Date(entry.completed_at).toLocaleString('zh-TW', { hour12: false })}
                 </option>)}
@@ -2886,19 +2888,19 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               <span style={{ width: 1, height: 16, background: '#333', margin: '0 4px' }} />
 
               {frontViewUrl && (
-                <a href={`${API_BASE}${frontViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>前視圖</a>
+                <a href={`${API_BASE}${frontViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>{t("前視圖")}</a>
               )}
               {backViewUrl && (
-                <a href={`${API_BASE}${backViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>背面視圖</a>
+                <a href={`${API_BASE}${backViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>{t("背面視圖")}</a>
               )}
               {topViewUrl && (
-                <a href={`${API_BASE}${topViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>俯視圖</a>
+                <a href={`${API_BASE}${topViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>{t("俯視圖")}</a>
               )}
               {rightViewUrl && (
-                <a href={`${API_BASE}${rightViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>右側視圖</a>
+                <a href={`${API_BASE}${rightViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>{t("右側視圖")}</a>
               )}
               {leftViewUrl && (
-                <a href={`${API_BASE}${leftViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>左側視圖</a>
+                <a href={`${API_BASE}${leftViewUrl}?t=${Date.now()}`} target="_blank" rel="noreferrer" style={{ fontSize: 12, padding: '2px 8px', background: '#333', borderRadius: 4, color: '#ccc', textDecoration: 'none' }}>{t("左側視圖")}</a>
               )}
             </div>
           </div>
@@ -2912,14 +2914,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   <div style={{ padding: '8px 16px', background: '#171717', borderBottom: '1px solid #262626', display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 10 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', minWidth: 0 }}>
                       <span style={{ fontSize: 12, fontWeight: 700, color: '#f5f5f5' }}>
-                        客製工程圖 ({selectedPart})
+                        {t("客製工程圖 (")}{selectedPart})
                       </span>
-                      {customDrawingResult.candidate_engine === 'experimental_v026' && <button type="button" onClick={() => { setLibraryArtifactId(customDrawingResult.artifact_id); setCaseLibraryOpen(true); }} style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', padding: '5px 9px', fontSize: 11 }}>加入我的推薦案例庫</button>}
+                      {customDrawingResult.candidate_engine === 'experimental_v026' && <button type="button" onClick={() => { setLibraryArtifactId(customDrawingResult.artifact_id); setCaseLibraryOpen(true); }} style={{ background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', padding: '5px 9px', fontSize: 11 }}>{t("加入我的推薦案例庫")}</button>}
                       <span style={{ fontSize: 11, background: '#166534', color: '#86efac', padding: '2px 8px', borderRadius: 4, fontWeight: 600 }}>
-                        已完成標註
+                        {t("已完成標註")}
                       </span>
                       <span style={{ fontSize: 10, background: '#262626', color: '#bfdbfe', padding: '2px 7px', borderRadius: 4, border: '1px solid #1e3a8a' }}>
-                        {customDrawingResult.candidate_engine === 'experimental_v026' ? '新版繪圖引擎' : '現行繪圖引擎'}
+                        {customDrawingResult.candidate_engine === 'experimental_v026' ? t("新版繪圖引擎") : t("現行繪圖引擎")}
                       </span>
                       {customDrawingResult.candidate_engine === 'experimental_v026' && customDrawingResult.multiview_layout && (
                         <span
@@ -2949,7 +2951,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                           setDrawingPan({ x: 0, y: 0 });
                           setAnnotationZoom(1);
                         }}
-                        title="清除當前圖紙並返回 3D 模型重新調整特徵標註"
+                        title={t("清除當前圖紙並返回 3D 模型重新調整特徵標註")}
                         style={{
                           display: 'flex',
                           alignItems: 'center',
@@ -2968,20 +2970,20 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         onMouseLeave={(e) => (e.currentTarget.style.background = '#334155')}
                       >
                         <RotateCcw size={13} />
-                        <span>返回 3D 檢視</span>
+                        <span>{t("返回 3D 檢視")}</span>
                       </button>
 
                       {/* Zoom Controls & Pan Reset */}
                       <div style={{ display: 'flex', gap: 4, background: '#1f1f1f', padding: '2px 6px', borderRadius: 4, border: '1px solid #333' }}>
-                        <button onClick={() => setAnnotationZoom(z => Math.max(0.4, Number((z - 0.2).toFixed(2))))} title="縮小" style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: 4 }}><ZoomOut size={14} /></button>
+                        <button onClick={() => setAnnotationZoom(z => Math.max(0.4, Number((z - 0.2).toFixed(2))))} title={t("縮小")} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: 4 }}><ZoomOut size={14} /></button>
                         <span style={{ fontSize: 11, color: '#94a3b8', minWidth: 36, textAlign: 'center', lineHeight: '22px' }}>{Math.round(annotationZoom * 100)}%</span>
-                        <button onClick={() => setAnnotationZoom(z => Math.min(4.0, Number((z + 0.2).toFixed(2))))} title="放大" style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: 4 }}><ZoomIn size={14} /></button>
+                        <button onClick={() => setAnnotationZoom(z => Math.min(4.0, Number((z + 0.2).toFixed(2))))} title={t("放大")} style={{ background: 'transparent', border: 'none', color: '#cbd5e1', cursor: 'pointer', padding: 4 }}><ZoomIn size={14} /></button>
                         <button
                           onClick={() => { setAnnotationZoom(1); setDrawingPan({ x: 0, y: 0 }); }}
-                          title="重設大小與置中"
+                          title={t("重設大小與置中")}
                           style={{ background: 'transparent', border: 'none', color: '#38bdf8', cursor: 'pointer', fontSize: 10, fontWeight: 700, padding: '0 4px' }}
                         >
-                          1x 重設
+                          {t("1x 重設")}
                         </button>
                       </div>
 
@@ -3004,7 +3006,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                           }}
                         >
                           <Download size={13} />
-                          <span>下載 DXF</span>
+                          <span>{t("下載 DXF")}</span>
                         </a>
                       )}
                       {customDrawingResult.pdf_url && (
@@ -3026,7 +3028,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                           }}
                         >
                           <FileText size={13} />
-                          <span>檢視 PDF</span>
+                          <span>{t("檢視 PDF")}</span>
                         </a>
                       )}
                       {customDrawingResult.svg_url && (
@@ -3048,7 +3050,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                           }}
                         >
                           <Layers size={13} />
-                          <span>檢視 SVG</span>
+                          <span>{t("檢視 SVG")}</span>
                         </a>
                       )}
                     </div>
@@ -3107,7 +3109,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     {/* Navigation Pan Hint */}
                     <div style={{ position: 'absolute', bottom: 12, left: 12, background: 'rgba(23, 23, 23, 0.9)', backdropFilter: 'blur(6px)', border: '1px solid #333', borderRadius: 4, padding: '4px 10px', color: '#a3a3a3', fontSize: 11, display: 'flex', alignItems: 'center', gap: 6, pointerEvents: 'none' }}>
                       <Layers size={13} color="#3b82f6" />
-                      <span>滑鼠左鍵按住拖曳平移 | 滾輪縮放 | 工具列 1x 重設</span>
+                      <span>{t("滑鼠左鍵按住拖曳平移 | 滾輪縮放 | 工具列 1x 重設")}</span>
                     </div>
                   </div>
                 </div>
@@ -3118,11 +3120,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <Layers size={15} color="#94a3b8" />
                       <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                        智慧特徵標註 — 請於右側選取欲標註特徵與視角設定
+                        {t("智慧特徵標註 — 請於右側選取欲標註特徵與視角設定")}
                       </span>
                     </div>
                     <span style={{ fontSize: 11, color: '#a3a3a3' }}>
-                      零件: <strong style={{ color: '#38bdf8' }}>{selectedPart || '未選取'}</strong>
+                      {t("零件:")} <strong style={{ color: '#38bdf8' }}>{selectedPart || t("未選取")}</strong>
                     </span>
                   </div>
 
@@ -3131,10 +3133,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       <div style={{ position: 'absolute', inset: 0, background: 'rgba(10, 10, 10, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 25, gap: 12 }}>
                         <Loader2 size={32} color="#3b82f6" className="animate-spin" />
                         <span style={{ fontSize: 13, color: '#f5f5f5', fontWeight: 600 }}>
-                          正在分析 3D 模型特徵與標註幾何規則...
+                          {t("正在分析 3D 模型特徵與標註幾何規則...")}
                         </span>
                         <span style={{ fontSize: 11, color: '#737373' }}>
-                          正在動態計算拓撲面與尺寸規格，請稍候
+                          {t("正在動態計算拓撲面與尺寸規格，請稍候")}
                         </span>
                       </div>
                     )}
@@ -3172,7 +3174,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     ) : (
                       <div style={{ flex: 1, height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', flexDirection: 'column' }}>
                         <AlertTriangle size={36} style={{ marginBottom: 12, opacity: 0.4 }} />
-                        <span style={{ fontSize: 13 }}>請從左側目錄選擇零件</span>
+                        <span style={{ fontSize: 13 }}>{t("請從左側目錄選擇零件")}</span>
                       </div>
                     )}
 
@@ -3199,7 +3201,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                             fontWeight: 500,
                           }}
                         >
-                          {v.label}
+                          {t(v.label)}
                         </button>
                       ))}
                     </div>
@@ -3208,7 +3210,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <div style={{ position: 'absolute', bottom: 20, left: '50%', transform: 'translateX(-50%)', background: '#171717', border: '1px solid #262626', borderRadius: 6, padding: '8px 16px', display: 'flex', alignItems: 'center', gap: 12, boxShadow: '0 4px 16px rgba(0,0,0,0.6)', zIndex: 10 }}>
                       <Layers size={15} color="#3b82f6" />
                       <span style={{ fontSize: 12, color: '#e5e5e5' }}>
-                        已選取 <strong style={{ color: '#38bdf8' }}>{selectedRuleIds.size}</strong> 條標註規則
+                        {t("已選取")} <strong style={{ color: '#38bdf8' }}>{selectedRuleIds.size}</strong> {t("條標註規則")}
                       </span>
                       <button
                         onClick={handleRenderCustomDrawing}
@@ -3228,7 +3230,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         }}
                       >
                         {isRenderingDrawing ? <Loader2 size={13} className="animate-spin" /> : <Layers size={13} />}
-                        <span>{isRenderingDrawing ? '生成中...' : '產出標註工程圖'}</span>
+                        <span>{isRenderingDrawing ? t("生成中...") : t("產出標註工程圖")}</span>
                       </button>
                     </div>
                   </div>
@@ -3241,10 +3243,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <div style={{ position: 'absolute', inset: 0, background: 'rgba(9, 13, 22, 0.85)', backdropFilter: 'blur(6px)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 25, gap: 12 }}>
                       <Loader2 size={38} color="#38bdf8" className="animate-spin" />
                       <span style={{ fontSize: 14, color: '#f8fafc', fontWeight: 700, letterSpacing: 0.5 }}>
-                        正在即時提取 3D 特徵圖層...
+                        {t("正在即時提取 3D 特徵圖層...")}
                       </span>
                       <span style={{ fontSize: 12, color: '#94a3b8' }}>
-                        正在分析零件拓撲面與特徵幾何，請稍候
+                        {t("正在分析零件拓撲面與特徵幾何，請稍候")}
                       </span>
                     </div>
                   )}
@@ -3309,7 +3311,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         onMouseEnter={(e) => { e.currentTarget.style.background = '#0284c7'; e.currentTarget.style.color = '#fff'; }}
                         onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(15, 23, 42, 0.85)'; e.currentTarget.style.color = '#cbd5e1'; }}
                       >
-                        {v.label}
+                        {t(v.label)}
                       </button>
                     ))}
                   </div>
@@ -3317,13 +3319,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   {/* 3D Navigation Hint */}
                   <div style={{ position: 'absolute', bottom: 12, left: 12, background: 'rgba(15, 23, 42, 0.85)', backdropFilter: 'blur(6px)', border: '1px solid #334155', borderRadius: 6, padding: '4px 10px', color: '#94a3b8', fontSize: 11, display: 'flex', alignItems: 'center', gap: 6, pointerEvents: 'none' }}>
                     <Sparkles size={13} color="#38bdf8" />
-                    <span>左鍵旋轉 | 右鍵平移 | 滾輪縮放 | 點選標籤互動</span>
+                    <span>{t("左鍵旋轉 | 右鍵平移 | 滾輪縮放 | 點選標籤互動")}</span>
                   </div>
                 </div>
               ) : (
                 <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748b', flexDirection: 'column' }}>
                   <AlertTriangle size={36} style={{ marginBottom: 12, opacity: 0.4 }} />
-                  <span style={{ fontSize: 13 }}>請從左側選擇零件以檢視 3D 特徵</span>
+                  <span style={{ fontSize: 13 }}>{t("請從左側選擇零件以檢視 3D 特徵")}</span>
                 </div>
               )
             ) : (
@@ -3336,7 +3338,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               ) : (
                 <div style={{ flex: 1, display: 'flex', color: '#555', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                   <File size={48} style={{ marginBottom: 16, opacity: 0.2 }} />
-                  <span>從左側選擇零件查看工程圖</span>
+                  <span>{t("從左側選擇零件查看工程圖")}</span>
                 </div>
               )
             )}
@@ -3381,7 +3383,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 <div style={{ height: 44, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 14px', justifyContent: 'space-between' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
                     <Layers size={15} color="#3b82f6" />
-                    <span>標註控制台</span>
+                    <span>{t("標註控制台")}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     {user.role === 'ADMIN' ? (
@@ -3411,7 +3413,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                               cursor: 'pointer',
                             }}
                           >
-                            {label}
+                            {t(label)}
                           </button>
                         ))}
                       </div>
@@ -3420,26 +3422,26 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       type="button"
                       onClick={reanalyzeWholeModel}
                       disabled={isSubmittingModelReanalysis}
-                      title="使用保留的原始 STEP，重新進入完整 CAD 模型分析佇列"
+                      title={t("使用保留的原始 STEP，重新進入完整 CAD 模型分析佇列")}
                       style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 7px', borderRadius: 4, border: '1px solid #2563eb', background: '#262626', color: '#bfdbfe', fontSize: 10, fontWeight: 600, cursor: isSubmittingModelReanalysis ? 'not-allowed' : 'pointer', opacity: isSubmittingModelReanalysis ? 0.55 : 1 }}
                     >
                       <RotateCcw size={11} className={isSubmittingModelReanalysis ? 'animate-spin' : ''} />
-                      <span>{isSubmittingModelReanalysis ? '送入佇列中' : '重新解析整個模型'}</span>
+                      <span>{isSubmittingModelReanalysis ? t("送入佇列中") : t("重新解析整個模型")}</span>
                     </button>
                     {user.role === 'ADMIN' && (
                       <button
                         type="button"
                         onClick={reanalyzeSelectedPart}
                         disabled={!selectedPart || isLoadingFeatures || isLoadingCandidateRules}
-                        title="忽略舊快取，強制刷新此零件的 3D 特徵與標註候選"
+                        title={t("忽略舊快取，強制刷新此零件的 3D 特徵與標註候選")}
                         style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 7px', borderRadius: 4, border: '1px solid #404040', background: '#262626', color: '#d4d4d4', fontSize: 10, fontWeight: 600, cursor: (!selectedPart || isLoadingFeatures || isLoadingCandidateRules) ? 'not-allowed' : 'pointer', opacity: (!selectedPart || isLoadingFeatures || isLoadingCandidateRules) ? 0.55 : 1 }}
                       >
                         <RotateCcw size={11} className={isReanalyzingPart ? 'animate-spin' : ''} />
-                        <span>{isReanalyzingPart ? '刷新中' : '刷新此零件'}</span>
+                        <span>{isReanalyzingPart ? t("刷新中") : t("刷新此零件")}</span>
                       </button>
                     )}
                     <span style={{ fontSize: 11, background: '#262626', color: '#a3a3a3', border: '1px solid #333', padding: '2px 8px', borderRadius: 4, fontWeight: 600 }}>
-                      {selectedRuleIds.size} / {candidateRules.length} 規則已選
+                      {selectedRuleIds.size} / {candidateRules.length} {t("規則已選")}
                     </span>
                   </div>
                 </div>
@@ -3456,7 +3458,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <AlertTriangle size={12} />
                       <span>
-                        已封存引擎 [Archive]：{candidateEngine === 'experimental_v026' ? 'V2 實驗引擎' : 'V1 舊版引擎'}（僅供管理員對照與回歸查核；一般工程師預設使用 V3 AAG）。
+                        {t("已封存引擎 [Archive]：")}{candidateEngine === 'experimental_v026' ? t("V2 實驗引擎") : t("V1 舊版引擎")}{t("（僅供管理員對照與回歸查核；一般工程師預設使用 V3 AAG）。")}
                       </span>
                     </span>
                     <button
@@ -3464,7 +3466,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       onClick={() => { setCandidateEngine('v3_aag'); setCustomDrawingResult(null); }}
                       style={{ background: '#2563eb', border: 'none', borderRadius: 3, color: '#ffffff', padding: '3px 8px', fontSize: 10, fontWeight: 600, cursor: 'pointer', flexShrink: 0 }}
                     >
-                      切回 V3 AAG
+                      {t("切回 V3 AAG")}
                     </button>
                   </div>
                 )}
@@ -3472,9 +3474,9 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 {candidateEngine === 'experimental_v026' && (
                   <div style={{ padding: '7px 12px', background: '#172033', borderBottom: '1px solid #1e3a8a', color: '#bfdbfe', fontSize: 10, lineHeight: 1.45, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                     <span>
-                      新版引擎已接入特徵選取與獨立多視圖產圖。
-                      {candidateEngineMeta?.analysisMethod ? ` 分析版本：${candidateEngineMeta.analysisMethod}` : ''}
-                      {candidateEngineMeta?.cached ? '（快取）' : ''}
+                      {t("新版引擎已接入特徵選取與獨立多視圖產圖。")}
+                      {candidateEngineMeta?.analysisMethod ? t(" 分析版本：{0}", [candidateEngineMeta.analysisMethod]) : ''}
+                      {candidateEngineMeta?.cached ? t("（快取）") : ''}
                     </span>
                     <label style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap', cursor: 'pointer', color: '#dbeafe' }}>
                       <input
@@ -3483,7 +3485,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         onChange={(event) => setIncludeHalfSection(event.target.checked)}
                         style={{ accentColor: '#2563eb' }}
                       />
-                      加入半剖視圖
+                      {t("加入半剖視圖")}
                     </label>
                   </div>
                 )}
@@ -3491,7 +3493,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 {/* CAD-RAG AI 智慧公差決策區塊 (CAD-RAG AI Tolerance Studio) */}
                 {!isLoadingCandidateRules && candidateRules.length === 0 && featureRecords.length > 0 && (
                   <div style={{ padding: '7px 12px', background: '#1c2430', borderBottom: '1px solid #334155', color: '#cbd5e1', fontSize: 10, lineHeight: 1.45 }}>
-                    此繪圖引擎沒有產生可繪製的標註候選；3D 視窗目前顯示共用 canonical 特徵。可由管理員按「刷新此零件」確認最新結果。
+                    {t("此繪圖引擎沒有產生可繪製的標註候選；3D 視窗目前顯示共用 canonical 特徵。可由管理員按「刷新此零件」確認最新結果。")}
                   </div>
                 )}
                 <div style={{ padding: '10px 12px', background: '#121212', borderBottom: '1px solid #262626', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -3499,7 +3501,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <Cpu size={14} color="#3b82f6" />
                       <span style={{ fontSize: 11, fontWeight: 700, color: '#f5f5f5', letterSpacing: 0.5 }}>
-                        CAD-RAG 智慧公差推薦
+                        {t("CAD-RAG 智慧公差推薦")}
                       </span>
                       <span style={{ fontSize: 9, lineHeight: 1, padding: '3px 5px', borderRadius: 3, border: '1px solid #b45309', background: '#292117', color: '#fbbf24', fontWeight: 700, letterSpacing: 0.6 }}>
                         BETA
@@ -3509,13 +3511,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, background: '#1a2234', border: '1px solid #1e3a8a', padding: '2px 6px', borderRadius: 3 }}>
                         <Database size={11} color="#60a5fa" />
                         <span style={{ fontSize: 10, color: '#93c5fd', fontWeight: 600 }}>
-                          案例庫: {toleranceStats?.total_cases ?? 70} 筆
+                          {t("案例庫:")} {toleranceStats?.total_cases ?? 70} {t("筆")}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => toggleControllerSection('cad-rag')}
-                        title={collapsedControllerSections.has('cad-rag') ? '展開智慧公差推薦' : '收合智慧公差推薦'}
+                        title={collapsedControllerSections.has('cad-rag') ? t("展開智慧公差推薦") : t("收合智慧公差推薦")}
                         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, border: '1px solid #404040', borderRadius: 3, background: '#262626', color: '#d4d4d4', cursor: 'pointer', padding: 0 }}
                       >
                         {collapsedControllerSections.has('cad-rag') ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -3527,18 +3529,18 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     <>
                   {user.role === 'ADMIN' && candidateEngine === 'experimental_v026' && <div style={{ padding: 8, border: '1px solid #404040', borderRadius: 4, background: '#171717', fontSize: 11 }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span>公差推薦引擎</span>
-                      <select aria-label="公差推薦引擎" value={experimentalTolerance ? 'native_v1' : 'current'} disabled={isRecommendingTolerances}
+                      <span>{t("公差推薦引擎")}</span>
+                      <select aria-label={t("公差推薦引擎")} value={experimentalTolerance ? 'native_v1' : 'current'} disabled={isRecommendingTolerances}
                         onChange={event => { setExperimentalTolerance(event.target.value === 'native_v1'); setAiRecommendations({}); setRecommendSummary(null); }}
                         style={{ background: '#262626', color: '#d4d4d4', border: '1px solid #404040', padding: 5, borderRadius: 3 }}>
-                        <option value="current">現行推薦（比較基準）</option><option value="native_v1">原生尺寸推薦 V1（實驗）</option>
+                        <option value="current">{t("現行推薦（比較基準）")}</option><option value="native_v1">{t("原生尺寸推薦 V1（實驗）")}</option>
                       </select>
                     </label>
-                    {experimentalTolerance && <p style={{ color: '#a3a3a3', lineHeight: 1.5, marginBottom: 0 }}>依下方來源搜尋公司歷史與明確加入的新版案例，不使用個人權重。互斥公差需確認；未驗證尺寸停止推薦。目前尚未證明未知零件的推薦精準度。</p>}
+                    {experimentalTolerance && <p style={{ color: '#a3a3a3', lineHeight: 1.5, marginBottom: 0 }}>{t("依下方來源搜尋公司歷史與明確加入的新版案例，不使用個人權重。互斥公差需確認；未驗證尺寸停止推薦。目前尚未證明未知零件的推薦精準度。")}</p>}
                   </div>}
                   <div style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '6px 8px', borderRadius: 4, border: '1px solid #78350f', background: '#211a12', color: '#fcd34d', fontSize: 10, lineHeight: 1.45 }}>
                     <AlertTriangle size={13} style={{ flex: '0 0 auto', marginTop: 1 }} />
-                    <span>Beta 決策輔助：推薦結果與歷史案例必須經工程師覆核，不可直接作為正式製造公差。</span>
+                    <span>{t("Beta 決策輔助：推薦結果與歷史案例必須經工程師覆核，不可直接作為正式製造公差。")}</span>
                   </div>
 
                   {user.role === 'ADMIN' && candidateEngine === 'experimental_v026' && experimentalTolerance ? <RecommendationScopePanel
@@ -3549,14 +3551,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     onTags={setRecommendationTagIds} onCustomer={setSourceCustomerId} onCollections={setSourceCollectionIds} onMatch={setRecommendationTagMatch}
                     onManage={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }}
                   /> : <div style={{ border: '1px solid #333', background: '#171717', padding: 8, borderRadius: 4 }}>
-                    <div style={{ fontSize: 10, color: '#d4d4d4', fontWeight: 700, marginBottom: 7 }}>現行比較推薦範圍</div>
-                    <select aria-label="現行分類符合方式" value={recommendationTagMatch} onChange={event => setRecommendationTagMatch(event.target.value as 'ANY' | 'ALL')} style={{ background: '#262626', color: '#ddd', border: '1px solid #444', fontSize: 10 }}><option value="ANY">符合任一標籤</option><option value="ALL">符合全部標籤</option></select>
+                    <div style={{ fontSize: 10, color: '#d4d4d4', fontWeight: 700, marginBottom: 7 }}>{t("現行比較推薦範圍")}</div>
+                    <select aria-label={t("現行分類符合方式")} value={recommendationTagMatch} onChange={event => setRecommendationTagMatch(event.target.value as 'ANY' | 'ALL')} style={{ background: '#262626', color: '#ddd', border: '1px solid #444', fontSize: 10 }}><option value="ANY">{t("符合任一標籤")}</option><option value="ALL">{t("符合全部標籤")}</option></select>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 7 }}>{recommendationTags.map(tag => <label key={tag.id} style={{ fontSize: 10 }}><input type="checkbox" checked={recommendationTagIds.has(tag.id)} onChange={event => setRecommendationTagIds(previous => { const next = new Set(previous); event.target.checked ? next.add(tag.id) : next.delete(tag.id); return next; })} />{tag.name}</label>)}</div>
                   </div>}
 
-                  {recommendationScopeError && <div role="alert" style={{ border: '1px solid #78350f', background: '#262626', padding: 10, borderRadius: 4, color: '#fbbf24', fontSize: 11, lineHeight: 1.6 }}>{recommendationScopeError}</div>}
+                  {recommendationScopeError && <div role="alert" style={{ border: '1px solid #78350f', background: '#262626', padding: 10, borderRadius: 4, color: '#fbbf24', fontSize: 11, lineHeight: 1.6 }}>{t(recommendationScopeError)}</div>}
                   <div style={{ border: '1px solid #333', background: '#171717', padding: 8, borderRadius: 4 }}>
-                    <div style={{ fontSize: 10, color: '#d4d4d4', fontWeight: 700, marginBottom: 7 }}>本次成品儲存標籤</div>
+                    <div style={{ fontSize: 10, color: '#d4d4d4', fontWeight: 700, marginBottom: 7 }}>{t("本次成品儲存標籤")}</div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
                       {recommendationTags.filter(tag => candidateEngine !== 'experimental_v026' || tag.dimension !== 'COMPANY_DATABASE').map(tag => {
                         const active = storageTagIds.has(tag.id);
@@ -3590,21 +3592,21 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       ) : (
                         <Sparkles size={13} />
                       )}
-                      <span>{isRecommendingTolerances ? '正在進行 CAD-RAG 檢索推論...' : '一鍵智慧推薦公差（CAD-RAG／規則）'}</span>
+                      <span>{isRecommendingTolerances ? t("正在進行 CAD-RAG 檢索推論...") : t("一鍵智慧推薦公差（CAD-RAG／規則）")}</span>
                     </button>
                   </div>
 
                   {recommendSummary && (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 10, color: '#a3a3a3', background: '#18181b', padding: '4px 8px', borderRadius: 3, border: '1px solid #27272a' }}>
-                      <span>已完成 {recommendSummary.total_rules} 條規則推薦 · 產品族 {recommendSummary.product_family || '未識別'} · 零件 {recommendSummary.part_type || 'GENERAL'}</span>
-                      <span style={{ color: '#34d399', fontWeight: 600 }}>{recommendSummary.high_confidence_count} 項高信心度匹配</span>
+                      <span>{t("已完成")} {t(recommendSummary.total_rules)} {t("條規則推薦 · 產品族")} {t(recommendSummary.product_family) || t("未識別")} {t("· 零件")} {t(recommendSummary.part_type) || 'GENERAL'}</span>
+                      <span style={{ color: '#34d399', fontWeight: 600 }}>{t(recommendSummary.high_confidence_count)} {t("項高信心度匹配")}</span>
                     </div>
                   )}
                   {recommendSummary && (
                     <div style={{ fontSize: 10, color: externalPredictionMeta ? '#93c5fd' : '#737373', background: '#18181b', padding: '4px 8px', borderRadius: 3, border: `1px solid ${externalPredictionMeta ? '#1e3a8a' : '#27272a'}` }}>
                       {externalPredictionMeta
-                        ? `外部神經模型：${externalPredictionMeta.provider} / ${externalPredictionMeta.model_name} ${externalPredictionMeta.model_version} · ${Object.keys(externalPredictionsByRule).length} 筆，可在各規則中比較後採用`
-                        : '尚未收到此外部模型／零件的神經網路公差預測；CAD-RAG 與規則結果仍可獨立使用'}
+                        ? t("外部神經模型：{0} / {1} {2} · {3} 筆，可在各規則中比較後採用", [externalPredictionMeta.provider, externalPredictionMeta.model_name, externalPredictionMeta.model_version, Object.keys(externalPredictionsByRule).length])
+                        : t("尚未收到此外部模型／零件的神經網路公差預測；CAD-RAG 與規則結果仍可獨立使用")}
                     </div>
                   )}
                     </>
@@ -3615,7 +3617,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 <div style={{ padding: '10px 12px', background: '#141414', borderBottom: '1px solid #262626' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: '#a3a3a3', textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                      風格偏好樣板 (Template Presets)
+                      {t("風格偏好樣板 (Template Presets)")}
                     </span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                       {!collapsedControllerSections.has('templates') && (
@@ -3624,13 +3626,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                           style={{ background: 'transparent', border: '1px solid #404040', borderRadius: 3, color: '#cbd5e1', fontSize: 10, padding: '2px 6px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 3, fontWeight: 500 }}
                         >
                           <Save size={11} />
-                          <span>儲存為新樣板</span>
+                          <span>{t("儲存為新樣板")}</span>
                         </button>
                       )}
                       <button
                         type="button"
                         onClick={() => toggleControllerSection('templates')}
-                        title={collapsedControllerSections.has('templates') ? '展開風格偏好樣板' : '收合風格偏好樣板'}
+                        title={collapsedControllerSections.has('templates') ? t("展開風格偏好樣板") : t("收合風格偏好樣板")}
                         style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, border: '1px solid #404040', borderRadius: 3, background: '#262626', color: '#d4d4d4', cursor: 'pointer', padding: 0 }}
                       >
                         {collapsedControllerSections.has('templates') ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
@@ -3679,13 +3681,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <CheckCircle size={12} />
-                      <span>套用樣板</span>
+                      <span>{t("套用樣板")}</span>
                     </button>
 
                     {!selectedTemplateId.endsWith('_standard_preset') && (
                       <button
                         onClick={() => handleDeleteTemplate(selectedTemplateId)}
-                        title="刪除此自訂樣板"
+                        title={t("刪除此自訂樣板")}
                         style={{
                           background: '#7f1d1d',
                           border: '1px solid #991b1b',
@@ -3724,7 +3726,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <CheckSquare size={12} />
-                      <span>全選 ({filtered.length})</span>
+                      <span>{t("全選 (")}{filtered.length})</span>
                     </button>
                     <button
                       onClick={() => deselectAllRules(filtered.map(r => r.id || r.rule_id))}
@@ -3743,11 +3745,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <Square size={12} />
-                      <span>取消全選</span>
+                      <span>{t("取消全選")}</span>
                     </button>
                     <button
                       onClick={handleResetToDefault}
-                      title="重設為預設核心特徵勾選（同特徵圖層）"
+                      title={t("重設為預設核心特徵勾選（同特徵圖層）")}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -3763,11 +3765,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <RotateCcw size={11} />
-                      <span>回復預設</span>
+                      <span>{t("回復預設")}</span>
                     </button>
                   </div>
                   <span style={{ fontSize: 10, color: '#737373' }}>
-                    顯示 {filtered.length} 條規則
+                    {t("顯示")} {filtered.length} {t("條規則")}
                   </span>
                 </div>
 
@@ -3777,7 +3779,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     type="text"
                     value={ruleSearch}
                     onChange={(e) => setRuleSearch(e.target.value)}
-                    placeholder="搜尋標註規則、軸徑、階梯、公差..."
+                    placeholder={t("搜尋標註規則、軸徑、階梯、公差...")}
                     style={{ width: '100%', boxSizing: 'border-box', padding: '5px 8px', background: '#1f1f1f', border: '1px solid #333', borderRadius: 4, color: '#f5f5f5', fontSize: 11 }}
                   />
                 </div>
@@ -3810,7 +3812,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         fontWeight: ruleFilter === tab.id ? 700 : 500
                       }}
                     >
-                      {tab.label}
+                      {t(tab.label)}
                     </button>
                   ))}
                 </div>
@@ -3820,12 +3822,12 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   {(isLoadingFeatures || isLoadingCandidateRules) ? (
                     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 30 }}>
                       <Loader2 size={24} color="#3b82f6" className="animate-spin" />
-                      <span style={{ fontSize: 12, color: '#f5f5f5', fontWeight: 600 }}>正在載入標註規則幾何...</span>
-                      <span style={{ fontSize: 10, color: '#737373' }}>分析尺寸候選特徵中</span>
+                      <span style={{ fontSize: 12, color: '#f5f5f5', fontWeight: 600 }}>{t("正在載入標註規則幾何...")}</span>
+                      <span style={{ fontSize: 10, color: '#737373' }}>{t("分析尺寸候選特徵中")}</span>
                     </div>
                   ) : filtered.length === 0 ? (
                     <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
-                      未找到符合條件的規則
+                      {t("未找到符合條件的規則")}
                     </div>
                   ) : (
                     filtered.map((rule, idx) => {
@@ -3895,7 +3897,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                               {!renderEligible && (
                                 <span style={{ fontSize: 9, padding: '2px 5px', borderRadius: 3, background: '#422006', color: '#fbbf24', border: '1px solid #92400e', fontWeight: 600 }}>
-                                  候選預覽
+                                  {t("候選預覽")}
                                 </span>
                               )}
                               {rec && (
@@ -3910,7 +3912,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                     fontWeight: 600,
                                   }}
                                 >
-                                  {rec.tier_level === 'TIER_0_ENGINEER_PREFERENCE' ? `個人 ${(rec.confidence * 100).toFixed(0)}%` : (rec.tier_level === 'TIER_1_RAG_MATCH' ? `RAG ${(rec.confidence * 100).toFixed(0)}%` : (rec.tier_level === 'TIER_2_RULE_INFERENCE' ? `推論 ${(rec.confidence * 100).toFixed(0)}%` : (rec.tier_level === 'TIER_REVIEW_CANDIDATE' ? `候選 ${(rec.confidence * 100).toFixed(0)}%` : (rec.tier_level === 'NOT_APPLICABLE' ? '不適用' : '保底'))))}
+                                  {rec.tier_level === 'TIER_0_ENGINEER_PREFERENCE' ? t("個人 {0}%", [(rec.confidence * 100).toFixed(0)]) : (rec.tier_level === 'TIER_1_RAG_MATCH' ? `RAG ${(rec.confidence * 100).toFixed(0)}%` : (rec.tier_level === 'TIER_2_RULE_INFERENCE' ? t("推論 {0}%", [(rec.confidence * 100).toFixed(0)]) : (rec.tier_level === 'TIER_REVIEW_CANDIDATE' ? t("候選 {0}%", [(rec.confidence * 100).toFixed(0)]) : (rec.tier_level === 'NOT_APPLICABLE' ? t("不適用") : t("保底")))))}
                                 </span>
                               )}
                               <span style={{ fontSize: 9, padding: '2px 6px', borderRadius: 3, background: badgeBg, color: badgeColor, fontWeight: 500 }}>
@@ -3919,7 +3921,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                               <button
                                 type="button"
                                 onClick={() => toggleRuleDetails(rId)}
-                                title={isExpanded ? '收合特徵設定' : '展開特徵設定'}
+                                title={isExpanded ? t("收合特徵設定") : t("展開特徵設定")}
                                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, border: '1px solid #404040', borderRadius: 3, background: '#262626', color: '#d4d4d4', cursor: 'pointer', padding: 0 }}
                               >
                                 {isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
@@ -3942,24 +3944,24 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                   <Cpu size={11} color="#60a5fa" />
                                   <span style={{ fontSize: 10, fontWeight: 700, color: '#93c5fd' }}>
                                     {rec.inferred_role ? `[${rec.inferred_role}] ` : ''}
-                                    尺寸 {Number(rec.nominal_value || 0).toFixed(2)} · 公差：{rec.recommended_mode === 'NONE' ? '沿用圖面一般公差' : rec.formatted_display}
+                                    {t("尺寸")} {Number(rec.nominal_value || 0).toFixed(2)} {t("· 公差：")}{rec.recommended_mode === 'NONE' ? t("沿用圖面一般公差") : rec.formatted_display}
                                   </span>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                                   <span style={{ fontSize: 9, color: rec.confidence >= 0.85 ? '#34d399' : '#93c5fd', fontWeight: 600 }}>
-                                    {(rec.confidence * 100).toFixed(0)}% 信心度
+                                    {(rec.confidence * 100).toFixed(0)}{t("% 信心度")}
                                   </span>
                                   <span style={{ fontSize: 9, color: '#cbd5e1', border: '1px solid #334155', borderRadius: 3, padding: '1px 5px', background: '#171717' }}>
-                                    查找 {rec.retrieval_trace?.retrieved_case_count || 0}／同產品族 {rec.retrieval_trace?.same_family_candidate_count || 0}／語意相容 {rec.retrieval_trace?.compatible_case_count || 0}／待驗證 {rec.retrieval_trace?.unverified_candidate_count || 0}
+                                    {t("查找")} {rec.retrieval_trace?.retrieved_case_count || 0}{t("／同產品族")} {rec.retrieval_trace?.same_family_candidate_count || 0}{t("／語意相容")} {rec.retrieval_trace?.compatible_case_count || 0}{t("／待驗證")} {rec.retrieval_trace?.unverified_candidate_count || 0}
                                   </span>
                                 </div>
                               </div>
                               <div style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.35 }}>
-                                {rec.reasoning_description}
+                                {t(rec.reasoning_description)}
                               </div>
                               {rec.engineer_placement_recommendation && (
                                 <div style={{ fontSize: 9, color: '#fbbf24', borderTop: '1px solid #334155', paddingTop: 4 }}>
-                                  個人標註位置：{[
+                                  {t("個人標註位置：")}{[
                                     rec.engineer_placement_recommendation.preferred_view,
                                     rec.engineer_placement_recommendation.side,
                                     rec.engineer_placement_recommendation.baseline,
@@ -3967,26 +3969,26 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                       ? `偏移 ${rec.engineer_placement_recommendation.offset} mm`
                                       : null,
                                   ].filter(Boolean).join(' / ')}
-                                  {' · '}{rec.engineer_placement_recommendation.source === 'ENGINEER_HISTORY' ? `依 ${rec.engineer_placement_recommendation.support_count} 筆個人案例` : '依個人設定'}
+                                  {' · '}{rec.engineer_placement_recommendation.source === 'ENGINEER_HISTORY' ? t("依 {0} 筆個人案例", [rec.engineer_placement_recommendation.support_count]) : t("依個人設定")}
                                 </div>
                               )}
                               <div style={{ fontSize: 9, color: '#94a3b8' }}>
                                 {rec.retrieval_trace?.decision_source === 'HISTORICAL_CASE'
-                                  ? `決策來源：已採用歷史案例 ${rec.retrieval_trace?.adopted_case_id || ''}，已套用 ${formatHistoricalTolerance(rec.tolerance_config)}${rec.retrieval_trace?.adoption_reason === 'SAME_FAMILY_EXACT_SEMANTIC_AND_NOMINAL' ? '（同產品族、同特徵語意、名目尺寸一致）' : ''}`
+                                  ? t("決策來源：已採用歷史案例 {0}，已套用 {1}{2}", [rec.retrieval_trace?.adopted_case_id || '', formatHistoricalTolerance(rec.tolerance_config), rec.retrieval_trace?.adoption_reason === 'SAME_FAMILY_EXACT_SEMANTIC_AND_NOMINAL' ? '（同產品族、同特徵語意、名目尺寸一致）' : ''])
                                   : rec.retrieval_trace?.decision_source === 'REVIEW_CANDIDATE'
-                                    ? `決策來源：待驗證候選 ${rec.retrieval_trace?.review_candidate_case_id || ''}；${rec.retrieval_trace?.review_candidate_nominal_transfer_compatible ? '名目尺寸相容' : '名目尺寸不同'}，需查看原始圖面後人工採用`
+                                    ? t("決策來源：待驗證候選 {0}；{1}，需查看原始圖面後人工採用", [rec.retrieval_trace?.review_candidate_case_id || '', rec.retrieval_trace?.review_candidate_nominal_transfer_compatible ? '名目尺寸相容' : '名目尺寸不同'])
                                   : rec.retrieval_trace?.decision_source === 'RULE_WITH_CASE_CONTEXT'
-                                    ? `決策來源：規則推論；案例 ${rec.retrieval_trace?.context_case_id || ''} 僅供情境參考`
-                                    : '決策來源：一般規則；未採用任何歷史案例'}
+                                    ? t("決策來源：規則推論；案例 {0} 僅供情境參考", [rec.retrieval_trace?.context_case_id || ''])
+                                    : t("決策來源：一般規則；未採用任何歷史案例")}
                               </div>
                               {rec.alternatives?.length > 0 && <div style={{ border: '1px solid #78350f', borderRadius: 4, padding: 7, fontSize: 10 }}>
-                                <div style={{ color: '#fbbf24', marginBottom: 6 }}>同一量測存在互斥公差，請核對來源用途後明確採用。</div>
+                                <div style={{ color: '#fbbf24', marginBottom: 6 }}>{t("同一量測存在互斥公差，請核對來源用途後明確採用。")}</div>
                                 {rec.alternatives.map((option: any, index: number) => <button key={index} type="button" onClick={() => updateRuleConfig(rId, { tolerance_config: option.tolerance_config, tolerance: formatHistoricalTolerance(option.tolerance_config), tolerance_source: 'MANUAL' })}
-                                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#ddd', padding: 5, marginRight: 5 }}>採用方案 {index + 1}：{formatHistoricalTolerance(option.tolerance_config)}</button>)}
+                                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#ddd', padding: 5, marginRight: 5 }}>{t("採用方案")} {index + 1}：{formatHistoricalTolerance(option.tolerance_config)}</button>)}
                               </div>}
                               {rec.evidence_cases && rec.evidence_cases.length > 0 && (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 3 }}>
-                                  <div style={{ fontSize: 9, color: '#94a3b8', fontWeight: 700 }}>查找案例與相似原因</div>
+                                  <div style={{ fontSize: 9, color: '#94a3b8', fontWeight: 700 }}>{t("查找案例與相似原因")}</div>
                                   {rec.evidence_cases.slice(0, 6).map((evidence: any, index: number) => {
                                     const breakdown = evidence.score_breakdown || {};
                                     const percent = Math.round((evidence.similarity || 0) * 100);
@@ -4015,13 +4017,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                             mode: 'pdf',
                                           });
                                         }}
-                                        title={evidence.has_source_drawing ? '開啟此案例的原始 PDF／圖面' : '此案例沒有可追溯的原始圖面'}
+                                        title={evidence.has_source_drawing ? t("開啟此案例的原始 PDF／圖面") : t("此案例沒有可追溯的原始圖面")}
                                         style={{ width: '100%', textAlign: 'left', background: '#171717', border: `1px solid ${evidence.used_for_decision ? '#047857' : (evidence.used_as_context ? '#1d4ed8' : '#334155')}`, borderRadius: 3, padding: '5px 6px', cursor: evidence.has_source_drawing ? 'pointer' : 'not-allowed', opacity: evidence.has_source_drawing ? 1 : 0.72 }}
                                       >
                                         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, color: '#dbeafe', fontSize: 9, fontWeight: 600 }}>
-                                          <span>{evidence.case_id} · {evidence.drawing || '未知圖面'} · {evidence.same_product_family ? '同產品族' : (evidence.product_family ? `跨產品族 ${evidence.product_family}` : '通用標準')}</span>
+                                          <span>{evidence.case_id} · {evidence.drawing || t("未知圖面")} · {evidence.same_product_family ? t("同產品族") : (evidence.product_family ? t("跨產品族 {0}", [evidence.product_family]) : t("通用標準"))}</span>
                                           <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: evidence.used_for_decision ? '#6ee7b7' : (evidence.used_as_context ? '#93c5fd' : '#94a3b8') }}>
-                                            {evidence.used_for_decision ? '已採用' : (evidence.engineer_review_required ? '低信賴候選・需確認' : (evidence.used_as_context ? '規則參考' : (!evidence.decision_eligible ? '待驗證' : (evidence.dimension_compatible ? '候選' : '語意不符'))))} · {percent}%
+                                            {evidence.used_for_decision ? t("已採用") : (evidence.engineer_review_required ? t("低信賴候選・需確認") : (evidence.used_as_context ? t("規則參考") : (!evidence.decision_eligible ? t("待驗證") : (evidence.dimension_compatible ? t("候選") : t("語意不符")))))} · {percent}%
                                             {evidence.has_source_drawing && <ExternalLink size={9} />}
                                           </span>
                                         </div>
@@ -4029,10 +4031,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                           {reasons.join(' · ')} · {evidence.verification_status || 'UNVERIFIED'}
                                         </div>
                                         <div style={{ color: evidence.used_for_decision ? '#6ee7b7' : '#cbd5e1', fontSize: 9, marginTop: 3, fontWeight: evidence.used_for_decision ? 700 : 500 }}>
-                                          歷史公差：{evidenceTolerance}{evidence.used_for_decision ? ' · 已選用並套用' : ''}
+                                          {t("歷史公差：")}{evidenceTolerance}{evidence.used_for_decision ? t(" · 已選用並套用") : ''}
                                         </div>
                                         <div style={{ color: evidence.has_source_drawing ? '#60a5fa' : '#64748b', fontSize: 9, marginTop: 3 }}>
-                                          {evidence.has_source_drawing ? '點擊查看原始 PDF／向量圖' : '無可追溯原始圖面'}
+                                          {evidence.has_source_drawing ? t("點擊查看原始 PDF／向量圖") : t("無可追溯原始圖面")}
                                         </div>
                                       </button>
                                     );
@@ -4042,7 +4044,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                               {rec.evidence_sources && rec.evidence_sources.length > 0 && (
                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2, paddingTop: 4, borderTop: '1px solid #1e293b' }}>
                                   <span style={{ fontSize: 9, color: '#64748b' }}>
-                                    依據: {rec.evidence_sources.join(', ')}
+                                    {t("依據:")} {rec.evidence_sources.join(', ')}
                                   </span>
                                   <button
                                     type="button"
@@ -4050,7 +4052,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                       e.stopPropagation();
                                       handleSaveAsHistoricalCase(rId);
                                     }}
-                                    title="將此審定公差存入歷史案例庫"
+                                    title={t("將此審定公差存入歷史案例庫")}
                                     style={{
                                       background: 'transparent',
                                       border: '1px solid #334155',
@@ -4065,7 +4067,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                     }}
                                   >
                                     <Save size={9} />
-                                    <span>存為案例</span>
+                                    <span>{t("存為案例")}</span>
                                   </button>
                                 </div>
                               )}
@@ -4074,14 +4076,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
                           {(rec || externalPrediction) && (
                             <div style={{ marginLeft: 22, display: 'flex', gap: 5, alignItems: 'center' }}>
-                              <span style={{ fontSize: 9, color: '#737373' }}>採用來源:</span>
+                              <span style={{ fontSize: 9, color: '#737373' }}>{t("採用來源:")}</span>
                               {rec && rec.tier_level !== 'NOT_APPLICABLE' && (
                                 <button
                                   type="button"
                                   onClick={(event) => { event.stopPropagation(); applyToleranceSource(rId, 'HISTORICAL_RAG'); }}
                                   style={{ fontSize: 9, padding: '3px 7px', borderRadius: 3, cursor: 'pointer', border: `1px solid ${selectedToleranceSource === recommendedSource ? '#2563eb' : '#334155'}`, background: selectedToleranceSource === recommendedSource ? '#1e3a8a' : '#171717', color: selectedToleranceSource === recommendedSource ? '#bfdbfe' : '#94a3b8' }}
                                 >
-                                  {rec.tier_level === 'TIER_REVIEW_CANDIDATE' ? '採用候選公差（需人工確認）' : (recommendedSource === 'ENGINEER_PERSONAL' ? '個人歷史案例' : '公司歷史案例／工程規則')}
+                                  {rec.tier_level === 'TIER_REVIEW_CANDIDATE' ? t("採用候選公差（需人工確認）") : (recommendedSource === 'ENGINEER_PERSONAL' ? t("個人歷史案例") : t("公司歷史案例／工程規則"))}
                                 </button>
                               )}
                               {rec?.tier_level === 'TIER_REVIEW_CANDIDATE' && (() => {
@@ -4102,7 +4104,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                     }}
                                     style={{ fontSize: 9, padding: '3px 7px', borderRadius: 3, cursor: 'pointer', border: '1px solid #2563eb', background: '#172554', color: '#bfdbfe' }}
                                   >
-                                    查看候選原始圖面
+                                    {t("查看候選原始圖面")}
                                   </button>
                                 ) : null;
                               })()}
@@ -4112,7 +4114,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                   onClick={(event) => { event.stopPropagation(); applyToleranceSource(rId, 'EXTERNAL_NEURAL_MODEL'); }}
                                   style={{ fontSize: 9, padding: '3px 7px', borderRadius: 3, cursor: 'pointer', border: `1px solid ${selectedToleranceSource === 'EXTERNAL_NEURAL_MODEL' ? '#2563eb' : '#334155'}`, background: selectedToleranceSource === 'EXTERNAL_NEURAL_MODEL' ? '#1e3a8a' : '#171717', color: selectedToleranceSource === 'EXTERNAL_NEURAL_MODEL' ? '#dbeafe' : '#94a3b8' }}
                                 >
-                                  神經網路預測
+                                  {t("神經網路預測")}
                                 </button>
                               )}
                             </div>
@@ -4122,10 +4124,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                             <div style={{ marginLeft: 22, background: '#131b26', border: '1px solid #1e3a8a', borderRadius: 4, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 3 }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                                 <span style={{ fontSize: 10, color: '#dbeafe', fontWeight: 700 }}>
-                                  神經模型預測 · {externalPrediction.formatted_display || externalPrediction.predicted_mode || '未提供顯示值'}
+                                  {t("神經模型預測 ·")} {externalPrediction.formatted_display || externalPrediction.predicted_mode || t("未提供顯示值")}
                                 </span>
                                 <span style={{ fontSize: 9, color: '#93c5fd', fontWeight: 600 }}>
-                                  {Math.round((externalPrediction.confidence || 0) * 100)}% 模型信心
+                                  {Math.round((externalPrediction.confidence || 0) * 100)}{t("% 模型信心")}
                                 </span>
                               </div>
                               <div style={{ fontSize: 9, color: '#93c5fd' }}>
@@ -4138,21 +4140,21 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                               )}
                               {(externalPrediction.warnings || []).length > 0 && (
                                 <div style={{ fontSize: 9, color: '#fbbf24', lineHeight: 1.4 }}>
-                                  注意：{(externalPrediction.warnings || []).join('；')}
+                                  {t("注意：")}{(externalPrediction.warnings || []).join('；')}
                                 </div>
                               )}
                               {Object.keys(externalPrediction.input_features || {}).length > 0 && (
                                 <div style={{ fontSize: 9, color: '#a3a3a3', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                                  模型輸入摘要：{JSON.stringify(externalPrediction.input_features)}
+                                  {t("模型輸入摘要：")}{JSON.stringify(externalPrediction.input_features)}
                                 </div>
                               )}
                               {Object.keys(externalPrediction.uncertainty || {}).length > 0 && (
                                 <div style={{ fontSize: 9, color: '#a3a3a3', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                                  不確定性：{JSON.stringify(externalPrediction.uncertainty)}
+                                  {t("不確定性：")}{JSON.stringify(externalPrediction.uncertainty)}
                                 </div>
                               )}
                               <div style={{ fontSize: 9, color: '#a1a1aa' }}>
-                                此結果為獨立模型輸出，不代表已由歷史案例或 STEP 幾何核實。
+                                {t("此結果為獨立模型輸出，不代表已由歷史案例或 STEP 幾何核實。")}
                               </div>
                             </div>
                           )}
@@ -4162,7 +4164,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                             <div style={{ marginLeft: 22, display: 'flex', flexDirection: 'column', gap: 6, background: '#121212', padding: '6px 8px', borderRadius: 4, border: '1px solid #262626' }}>
                               {/* Multi-View Selection Toggles */}
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <span style={{ fontSize: 10, color: '#737373', width: 48 }}>標註視圖:</span>
+                                <span style={{ fontSize: 10, color: '#737373', width: 48 }}>{t("標註視圖:")}</span>
                                 <div style={{ display: 'flex', gap: 4 }}>
                                   {[
                                     { id: 'front', label: '正視圖' },
@@ -4174,10 +4176,10 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                       <button
                                         key={v.id}
                                         type="button"
-                                        aria-label={`標註視圖 ${v.id}`}
+                                        aria-label={t("標註視圖 {0}", [v.id])}
                                         aria-pressed={isViewActive}
                                         disabled={!isViewActive && candidateEngine === 'experimental_v026' && !!rule.supported_views && !rule.supported_views.includes(v.id)}
-                                        title={candidateEngine === 'experimental_v026' && !!rule.supported_views && !rule.supported_views.includes(v.id) ? '此尺寸在該視圖無法以真實長度或既有幾何契約繪製' : v.label}
+                                        title={candidateEngine === 'experimental_v026' && !!rule.supported_views && !rule.supported_views.includes(v.id) ? t("此尺寸在該視圖無法以真實長度或既有幾何契約繪製") : t(v.label)}
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           const nextViews = isViewActive
@@ -4196,7 +4198,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                           fontWeight: isViewActive ? 600 : 400,
                                         }}
                                       >
-                                        {isViewActive ? '✓ ' : ''}{v.label}
+                                        {isViewActive ? '✓ ' : ''}{t(v.label)}
                                       </button>
                                     );
                                   })}
@@ -4205,7 +4207,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
                               {/* Multi-Side Selection Toggles (複選側向) */}
                               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                <span style={{ fontSize: 10, color: '#737373', width: 48 }}>標註側向:</span>
+                                <span style={{ fontSize: 10, color: '#737373', width: 48 }}>{t("標註側向:")}</span>
                                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                                   {[
                                     { id: 'BOTTOM', label: '底部' },
@@ -4218,7 +4220,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                       <button
                                         key={s.id}
                                         type="button"
-                                        aria-label={`標註側向 ${s.id}`}
+                                        aria-label={t("標註側向 {0}", [s.id])}
                                         aria-pressed={isSideActive}
                                         onClick={(e) => {
                                           e.stopPropagation();
@@ -4238,7 +4240,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                           fontWeight: isSideActive ? 600 : 400,
                                         }}
                                       >
-                                        {isSideActive ? '✓ ' : ''}{s.label}
+                                        {isSideActive ? '✓ ' : ''}{t(s.label)}
                                       </button>
                                     );
                                   })}
@@ -4248,7 +4250,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                               {/* Tolerance Configuration (公差設定與配合代號選擇) */}
                               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                  <span style={{ fontSize: 10, color: '#737373', width: 48 }}>公差設定:</span>
+                                  <span style={{ fontSize: 10, color: '#737373', width: 48 }}>{t("公差設定:")}</span>
                                   {(() => {
                                     const currentTolConfig = cfg.tolerance_config || rule.tolerance_config || { mode: 'NONE' };
                                     const tolMode = currentTolConfig.mode || 'NONE';
@@ -4285,22 +4287,22 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                           fontWeight: tolMode !== 'NONE' ? 600 : 400
                                         }}
                                       >
-                                        <option value="NONE">無公差 (未注 ISO 2768-m)</option>
+                                        <option value="NONE">{t("無公差 (未注 ISO 2768-m)")}</option>
                                         {(cat.includes('groove') || rId.includes('groove')) && (
-                                          <option value="GROOVE">JIS 卡簧槽標準 (+0.040 / 0.000)</option>
+                                          <option value="GROOVE">{t("JIS 卡簧槽標準 (+0.040 / 0.000)")}</option>
                                         )}
-                                        <optgroup label="ISO 286 配合公差">
-                                          <option value="h6">h6 — 軸承/精密滑動配合</option>
-                                          <option value="p6">p6 — 輪轂過盈壓配</option>
-                                          <option value="g6">g6 — 滑動間隙配合</option>
-                                          <option value="js6">js6 — 軸向對稱過渡配合</option>
-                                          <option value="h11">h11 — 自由外徑/卡簧槽</option>
-                                          <option value="H7">H7 — 基準孔精密配合</option>
-                                          <option value="H8">H8 — 基準孔一般配合</option>
+                                        <optgroup label={t("ISO 286 配合公差")}>
+                                          <option value="h6">{t("h6 — 軸承/精密滑動配合")}</option>
+                                          <option value="p6">{t("p6 — 輪轂過盈壓配")}</option>
+                                          <option value="g6">{t("g6 — 滑動間隙配合")}</option>
+                                          <option value="js6">{t("js6 — 軸向對稱過渡配合")}</option>
+                                          <option value="h11">{t("h11 — 自由外徑/卡簧槽")}</option>
+                                          <option value="H7">{t("H7 — 基準孔精密配合")}</option>
+                                          <option value="H8">{t("H8 — 基準孔一般配合")}</option>
                                         </optgroup>
-                                        <optgroup label="自訂數值偏差">
-                                          <option value="CUSTOM_SYMMETRIC">自訂對稱偏差 (±)</option>
-                                          <option value="CUSTOM_LIMITS">自訂極限偏差 (+ / -)</option>
+                                        <optgroup label={t("自訂數值偏差")}>
+                                          <option value="CUSTOM_SYMMETRIC">{t("自訂對稱偏差 (±)")}</option>
+                                          <option value="CUSTOM_LIMITS">{t("自訂極限偏差 (+ / -)")}</option>
                                         </optgroup>
                                       </select>
                                     );
@@ -4312,7 +4314,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                   if (currentTolConfig.mode === 'CUSTOM_SYMMETRIC') {
                                     return (
                                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 54 }}>
-                                        <span style={{ fontSize: 10, color: '#737373' }}>對稱偏差 ±:</span>
+                                        <span style={{ fontSize: 10, color: '#737373' }}>{t("對稱偏差 ±:")}</span>
                                         <input
                                           type="number"
                                           step="0.01"
@@ -4330,7 +4332,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                   if (currentTolConfig.mode === 'CUSTOM_LIMITS') {
                                     return (
                                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 54 }}>
-                                        <span style={{ fontSize: 10, color: '#737373' }}>上:</span>
+                                        <span style={{ fontSize: 10, color: '#737373' }}>{t("上:")}</span>
                                         <input
                                           type="number"
                                           step="0.005"
@@ -4342,7 +4344,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                                           }}
                                           style={{ width: 50, background: '#1f1f1f', border: '1px solid #333', borderRadius: 3, color: '#4ade80', fontSize: 10, padding: '2px 6px' }}
                                         />
-                                        <span style={{ fontSize: 10, color: '#737373' }}>下:</span>
+                                        <span style={{ fontSize: 10, color: '#737373' }}>{t("下:")}</span>
                                         <input
                                           type="number"
                                           step="0.005"
@@ -4393,7 +4395,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     }}
                   >
                     {isRenderingDrawing ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />}
-                    <span>{isRenderingDrawing ? '正在產出客製工程圖...' : `產出標註工程圖 (${selectedRuleIds.size} 規則)`}</span>
+                    <span>{isRenderingDrawing ? t("正在產出客製工程圖...") : t("產出標註工程圖 ({0} 規則)", [selectedRuleIds.size])}</span>
                   </button>
                 </div>
               </div>
@@ -4432,11 +4434,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 <div style={{ height: 44, borderBottom: '1px solid #1e293b', background: '#0f172a', display: 'flex', alignItems: 'center', padding: '0 14px', justifyContent: 'space-between' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: '#38bdf8' }}>
                     <Layers size={16} />
-                    <span>3D 特徵管理面板</span>
+                    <span>{t("3D 特徵管理面板")}</span>
                   </div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <span style={{ fontSize: 11, background: '#0284c7', color: '#fff', padding: '2px 8px', borderRadius: 10, fontWeight: 600 }}>
-                      {selectedFeatureIds.size} / {featureRecords.length} 顯示
+                      {selectedFeatureIds.size} / {featureRecords.length} {t("顯示")}
                     </span>
                   </div>
                 </div>
@@ -4461,7 +4463,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <CheckSquare size={13} />
-                      <span>全選 ({filtered.length})</span>
+                      <span>{t("全選 (")}{filtered.length})</span>
                     </button>
                     <button
                       onClick={() => deselectAllFeatures(filtered.map(f => f.id))}
@@ -4480,11 +4482,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                       }}
                     >
                       <Square size={13} />
-                      <span>取消全選</span>
+                      <span>{t("取消全選")}</span>
                     </button>
                   </div>
                   <span style={{ fontSize: 11, color: '#64748b' }}>
-                    已篩選: {filtered.length} 筆
+                    {t("已篩選:")} {filtered.length} {t("筆")}
                   </span>
                 </div>
 
@@ -4494,7 +4496,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                     type="text"
                     value={featureSearch}
                     onChange={(e) => setFeatureSearch(e.target.value)}
-                    placeholder="搜尋特徵名稱、ID、直徑、尺寸..."
+                    placeholder={t("搜尋特徵名稱、ID、直徑、尺寸...")}
                     style={{ width: '100%', boxSizing: 'border-box', padding: '6px 10px', background: '#0f172a', border: '1px solid #334155', borderRadius: 6, color: '#f8fafc', fontSize: 11 }}
                   />
                 </div>
@@ -4526,7 +4528,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         fontWeight: featureFilter === tab.id ? 700 : 500
                       }}
                     >
-                      {tab.label}
+                      {t(tab.label)}
                     </button>
                   ))}
                 </div>
@@ -4536,12 +4538,12 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   {isLoadingFeatures ? (
                     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, padding: 30 }}>
                       <Loader2 size={28} color="#38bdf8" className="animate-spin" />
-                      <span style={{ fontSize: 12, color: '#f8fafc', fontWeight: 600 }}>正在載入 3D 特徵幾何...</span>
-                      <span style={{ fontSize: 10, color: '#64748b' }}>分析零件拓撲結構中</span>
+                      <span style={{ fontSize: 12, color: '#f8fafc', fontWeight: 600 }}>{t("正在載入 3D 特徵幾何...")}</span>
+                      <span style={{ fontSize: 10, color: '#64748b' }}>{t("分析零件拓撲結構中")}</span>
                     </div>
                   ) : filtered.length === 0 ? (
                     <div style={{ padding: 24, textAlign: 'center', color: '#64748b', fontSize: 12 }}>
-                      未找到符合條件的特徵
+                      {t("未找到符合條件的特徵")}
                     </div>
                   ) : (
                     filtered.map((feature, idx) => {
@@ -4598,9 +4600,9 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                         </div>
 
                         <div style={{ color: '#64748b', fontSize: 10, display: 'flex', gap: 6, paddingLeft: 23 }}>
-                          <span>角色: {feature.role}</span>
+                          <span>{t("角色:")} {feature.role}</span>
                           <span>•</span>
-                          <span>公差: {feature.tolerance_key}</span>
+                          <span>{t("公差:")} {feature.tolerance_key}</span>
                         </div>
                       </div>
                     );
@@ -4611,8 +4613,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           })() : (
             <>
               <div style={{ height: 40, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 13, fontWeight: 500 }}>3D 互動檢視</span>
-                <span style={{ fontSize: 11, color: '#555' }}>選中的零件</span>
+                <span style={{ fontSize: 13, fontWeight: 500 }}>{t("3D 互動檢視")}</span>
+                <span style={{ fontSize: 11, color: '#555' }}>{t("選中的零件")}</span>
               </div>
               <div style={{ flex: 1, position: 'relative', cursor: 'move' }}>
                 {currentStlUrl ? (
@@ -4636,7 +4638,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 ) : (
                   <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#555', flexDirection: 'column' }}>
                     <AlertTriangle size={32} style={{ marginBottom: 12, opacity: 0.3 }} />
-                    <span style={{ fontSize: 13 }}>選擇零件以載入 3D 模型</span>
+                    <span style={{ fontSize: 13 }}>{t("選擇零件以載入 3D 模型")}</span>
                   </div>
                 )}
               </div>
@@ -4661,7 +4663,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             <div style={{ height: 48, flexShrink: 0, background: '#262626', borderBottom: '1px solid #404040', padding: '0 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
               <div style={{ minWidth: 0 }}>
                 <div style={{ color: '#f5f5f5', fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  參考案例：{evidenceViewer.caseId}
+                  {t("參考案例：")}{evidenceViewer.caseId}
                 </div>
                 <div style={{ color: '#a3a3a3', fontSize: 10 }}>{evidenceViewer.modelName}</div>
               </div>
@@ -4678,12 +4680,12 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                   onClick={() => setEvidenceViewer(current => current ? { ...current, mode: 'svg' } : current)}
                   style={{ background: evidenceViewer.mode === 'svg' ? '#2563eb' : '#171717', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', padding: '5px 9px', fontSize: 10, cursor: 'pointer' }}
                 >
-                  向量圖
+                  {t("向量圖")}
                 </button>
                 <button
                   type="button"
                   onClick={() => window.open(evidenceViewer.mode === 'pdf' ? evidenceViewer.pdfUrl : evidenceViewer.svgUrl, '_blank', 'noopener,noreferrer')}
-                  title="在新分頁開啟"
+                  title={t("在新分頁開啟")}
                   style={{ background: '#171717', border: '1px solid #404040', borderRadius: 3, color: '#cbd5e1', width: 28, height: 27, display: 'grid', placeItems: 'center', cursor: 'pointer' }}
                 >
                   <ExternalLink size={13} />
@@ -4691,7 +4693,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 <button
                   type="button"
                   onClick={() => setEvidenceViewer(null)}
-                  title="關閉"
+                  title={t("關閉")}
                   style={{ background: '#171717', border: '1px solid #404040', borderRadius: 3, color: '#cbd5e1', width: 28, height: 27, display: 'grid', placeItems: 'center', cursor: 'pointer' }}
                 >
                   <X size={14} />
@@ -4702,7 +4704,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               {evidenceViewer.mode === 'pdf' ? (
                 <iframe title={`PDF ${evidenceViewer.caseId}`} src={evidenceViewer.pdfUrl} style={{ width: '100%', height: '100%', border: 0, background: '#fff' }} />
               ) : (
-                <img src={evidenceViewer.svgUrl} alt={`圖面 ${evidenceViewer.modelName}`} style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#fff' }} />
+                <img src={evidenceViewer.svgUrl} alt={t("圖面 {0}", [evidenceViewer.modelName])} style={{ width: '100%', height: '100%', objectFit: 'contain', background: '#fff' }} />
               )}
             </div>
           </div>
@@ -4715,22 +4717,22 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           <div style={{ width: 440, background: '#0f172a', border: '1px solid #334155', borderRadius: 12, padding: 24, boxShadow: '0 20px 50px rgba(0,0,0,0.8)' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 16 }}>
               <Save size={20} color="#38bdf8" />
-              <h3 style={{ margin: 0, fontSize: 16, color: '#f8fafc', fontWeight: 700 }}>儲存標註偏好為新樣板</h3>
+              <h3 style={{ margin: 0, fontSize: 16, color: '#f8fafc', fontWeight: 700 }}>{t("儲存標註偏好為新樣板")}</h3>
             </div>
 
             <p style={{ fontSize: 12, color: '#94a3b8', marginBottom: 16, lineHeight: 1.5 }}>
-              系統將會記住目前已勾選的 <strong>{selectedFeatureIds.size}</strong> 處特徵類型、自訂公差與視圖偏好。下次載入任何相似的新模型時，點選「一鍵套用」即可自動批次標註！
+              {t("系統將會記住目前已勾選的")} <strong>{selectedFeatureIds.size}</strong> {t("處特徵類型、自訂公差與視圖偏好。下次載入任何相似的新模型時，點選「一鍵套用」即可自動批次標註！")}
             </p>
 
             <div style={{ marginBottom: 14 }}>
               <label style={{ display: 'block', fontSize: 12, color: '#cbd5e1', marginBottom: 6, fontWeight: 600 }}>
-                樣板名稱 (Template Name)
+                {t("樣板名稱 (Template Name)")}
               </label>
               <input
                 type="text"
                 value={newTemplateName}
                 onChange={(e) => setNewTemplateName(e.target.value)}
-                placeholder="例如：精密風扇軸標準風格、葉輪轉子精密級..."
+                placeholder={t("例如：精密風扇軸標準風格、葉輪轉子精密級...")}
                 style={{ width: '100%', boxSizing: 'border-box', padding: '8px 12px', background: '#0b1120', border: '1px solid #3b82f6', borderRadius: 6, color: '#f8fafc', fontSize: 13 }}
                 autoFocus
               />
@@ -4738,12 +4740,12 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
             <div style={{ marginBottom: 20 }}>
               <label style={{ display: 'block', fontSize: 12, color: '#cbd5e1', marginBottom: 6, fontWeight: 600 }}>
-                樣板說明 (Description)
+                {t("樣板說明 (Description)")}
               </label>
               <textarea
                 value={newTemplateDesc}
                 onChange={(e) => setNewTemplateDesc(e.target.value)}
-                placeholder="簡短描述此樣板的適用範圍或特殊公差需求..."
+                placeholder={t("簡短描述此樣板的適用範圍或特殊公差需求...")}
                 rows={3}
                 style={{ width: '100%', boxSizing: 'border-box', padding: '8px 12px', background: '#0b1120', border: '1px solid #334155', borderRadius: 6, color: '#f8fafc', fontSize: 12, resize: 'none' }}
               />
@@ -4754,14 +4756,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
                 onClick={() => setSaveTemplateModalOpen(false)}
                 style={{ padding: '8px 16px', background: '#1e293b', border: '1px solid #475569', borderRadius: 6, color: '#cbd5e1', fontSize: 13, cursor: 'pointer', fontWeight: 600 }}
               >
-                取消
+                {t("取消")}
               </button>
               <button
                 onClick={handleSaveNewTemplate}
                 disabled={!newTemplateName.trim()}
                 style={{ padding: '8px 18px', background: newTemplateName.trim() ? '#2563eb' : '#334155', border: 'none', borderRadius: 6, color: '#fff', fontSize: 13, cursor: newTemplateName.trim() ? 'pointer' : 'not-allowed', fontWeight: 700 }}
               >
-                確認儲存樣板
+                {t("確認儲存樣板")}
               </button>
             </div>
           </div>
@@ -4773,32 +4775,32 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   return <>
     {renderWorkspace()}
-    <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />我的推薦案例庫</button>
+    <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />{t("我的推薦案例庫")}</button>
     {caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin={user.role === 'ADMIN'} onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
     {(annotationJobId || annotationTask) && (
       <div role="status" className="annotation-task">
         <div className="annotation-task-heading">
           {annotationTask?.status === 'error' ? <AlertTriangle size={17} /> : terminalAnnotation ? <CheckCircle size={17} /> : <Loader2 size={17} className="animate-spin" color="#60a5fa" />}
-          <strong style={{ fontSize: 13 }}>智慧標註工作</strong>
-          <span className="annotation-task-badge">{annotationTask?.status === 'completed' ? '已完成' : annotationTask?.status === 'error' ? '失敗' : annotationQueuePosition > 0 ? '排隊中' : '執行中'}</span>
-          {terminalAnnotation && <button type="button" aria-label="關閉工作通知" onClick={() => {
+          <strong style={{ fontSize: 13 }}>{t("智慧標註工作")}</strong>
+          <span className="annotation-task-badge">{annotationTask?.status === 'completed' ? t("已完成") : annotationTask?.status === 'error' ? t("失敗") : annotationQueuePosition > 0 ? t("排隊中") : t("執行中")}</span>
+          {terminalAnnotation && <button type="button" aria-label={t("關閉工作通知")} onClick={() => {
             setAnnotationJobId(null); setAnnotationTask(null);
             window.localStorage.removeItem(`cad-annotation-job:${user.id}`);
           }} className="annotation-task-close"><X size={15} /></button>}
         </div>
-        <div className="annotation-task-message">{annotationTask?.status === 'error' ? annotationTask.error || annotationTask.message : annotationTask?.message || annotationJobMessage || '正在處理'}</div>
+        <div className="annotation-task-message">{annotationTask?.status === 'error' ? t(annotationTask.error) || t(annotationTask.message) : t(annotationTask?.message) || t(annotationJobMessage) || t("正在處理")}</div>
         {annotationTask?.status !== 'error' && <>
           <div className="annotation-task-meta">
-            <span>{annotationQueuePosition > 0 ? `等待順位：第 ${annotationQueuePosition} 位` : terminalAnnotation ? '工程圖已保存' : `Worker 上限 ${annotationWorkerLimit}`}</span>
-            <span>{annotationQueuePosition > 0 ? '等待資源' : `${Math.round(taskFraction * 100)}% · 階段進度`}</span>
+            <span>{annotationQueuePosition > 0 ? t("等待順位：第 {0} 位", [annotationQueuePosition]) : terminalAnnotation ? t("工程圖已保存") : t("Worker 上限 {0}", [annotationWorkerLimit])}</span>
+            <span>{annotationQueuePosition > 0 ? t("等待資源") : t("{0}% · 階段進度", [Math.round(taskFraction * 100)])}</span>
           </div>
-          <div className="annotation-task-track" role="progressbar" aria-label="智慧標註進度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={annotationQueuePosition > 0 ? undefined : Math.round(taskFraction * 100)}>
+          <div className="annotation-task-track" role="progressbar" aria-label={t("智慧標註進度")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={annotationQueuePosition > 0 ? undefined : Math.round(taskFraction * 100)}>
             <div className={`annotation-task-fill${annotationQueuePosition > 0 ? ' is-waiting' : ''}`} style={annotationQueuePosition > 0 ? undefined : { width: `${taskFraction * 100}%` }} />
           </div>
-          <div className="annotation-task-steps">{['等待資源', '繪製標註', '儲存成果'].map((label, index) => <span key={label} className={taskFraction >= index / 3 && annotationQueuePosition === 0 ? 'is-done' : ''}>{label}</span>)}</div>
+          <div className="annotation-task-steps">{['等待資源', '繪製標註', '儲存成果'].map((label, index) => <span key={label} className={taskFraction >= index / 3 && annotationQueuePosition === 0 ? 'is-done' : ''}>{t(label)}</span>)}</div>
         </>}
         {annotationTask?.status === 'completed' && annotationTask.result && <button type="button" onClick={openAnnotationResult} disabled={isOpeningAnnotationResult || !workspaceRestored} className="annotation-task-action">
-          {isOpeningAnnotationResult ? '載入成果中…' : '查看工程圖成果'}
+          {isOpeningAnnotationResult ? t("載入成果中…") : t("查看工程圖成果")}
         </button>}
       </div>
     )}
@@ -4807,6 +4809,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
 
 function App() {
+  useLanguage();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -4836,7 +4839,7 @@ function App() {
   };
 
   if (checkingSession) {
-    return <div style={{ minHeight: '100vh', background: '#0a0a0a', color: '#aaa', display: 'grid', placeItems: 'center' }}>正在確認登入狀態</div>;
+    return <div style={{ minHeight: '100vh', background: '#0a0a0a', color: '#aaa', display: 'grid', placeItems: 'center' }}>{t("正在確認登入狀態")}</div>;
   }
   if (!user) {
     return <LoginPage onLogin={setUser} />;
@@ -4846,14 +4849,15 @@ function App() {
       <div className="system-sessionbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 12 }}>
           <ShieldCheck size={15} color="#60a5fa" />
-          <span className="system-session-label" style={{ color: '#737373' }}>工程師工作階段</span>
+          <span className="system-session-label" style={{ color: '#737373' }}>{t("工程師工作階段")}</span>
           <span style={{ border: '1px solid #3a3a3a', background: '#1f1f1f', padding: '2px 6px', color: user.role === 'ADMIN' ? '#93c5fd' : '#cbd5e1' }}>{user.role}</span>
         </div>
         <SystemStatus />
+        <LanguageToggle />
         <button
           type="button"
           onClick={() => setAccountOpen(true)}
-          title="工程師帳號與偏好"
+          title={t("工程師帳號與偏好")}
           style={{ height: 32, display: 'flex', alignItems: 'center', gap: 7, padding: '0 12px', background: '#262626', border: '1px solid #3a3a3a', borderRadius: 4, color: '#fff', cursor: 'pointer' }}
         >
           <UserRound size={15} /> {user.display_name}
