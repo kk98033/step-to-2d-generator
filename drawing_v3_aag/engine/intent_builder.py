@@ -23,13 +23,94 @@ from .primitive_extractors import LogicalCylinder, extract_all_primitives
 from .radial_band_pattern_features import (
     build_radial_band_candidate_rules,
     detect_radial_pattern_bands,
+    enforce_physical_pattern_count,
 )
 from .semantic_extractors import extract_semantics
 
 logger = logging.getLogger(__name__)
 
 
-VIEWS = ("front", "back", "top", "right")
+ORTHO_VIEWS = ("front", "back", "top", "bottom", "left", "right")
+CANONICAL_VIEWS = ("front", "back", "top", "bottom", "left", "right", "section")
+VIEWS = ORTHO_VIEWS
+
+_OPPOSITE_VIEW: dict[str, str] = {
+    "front": "back",
+    "back": "front",
+    "top": "bottom",
+    "bottom": "top",
+    "left": "right",
+    "right": "left",
+}
+
+
+def _view_basis_6(view_name: str) -> dict[str, tuple[float, float, float]]:
+    """Return right-handed OpenCASCADE ``gp_Ax2`` basis for all 6 standard ISO/CNS orthographic views.
+
+    Matches ``auto_2d_drawing.drawing_projection.view_basis`` / ``ViewProjector`` 100%,
+    and adds the canonical ``bottom`` view (``direction=(0, -1, 0), up=(0, 0, -1)``).
+    """
+    vn = str(view_name or "front").lower()
+    if vn == "bottom":
+        # gp_Ax2(origin, direction=(0,-1,0), local_x=(0,0,-1)) -> local_y = dir x local_x = (1,0,0)
+        return {
+            "right": (0.0, 0.0, -1.0),
+            "up": (1.0, 0.0, 0.0),
+            "normal": (0.0, -1.0, 0.0),
+        }
+    return view_basis(vn)
+
+
+def _project_point_6(point: Sequence[float], view_name: str) -> tuple[float, float]:
+    """Project a 3D world point onto any of the 6 standard orthographic views."""
+    vn = str(view_name or "front").lower()
+    if vn == "bottom":
+        basis = _view_basis_6("bottom")
+        xyz = (float(point[0]), float(point[1]), float(point[2]))
+        return (
+            xyz[0] * basis["right"][0] + xyz[1] * basis["right"][1] + xyz[2] * basis["right"][2],
+            xyz[0] * basis["up"][0] + xyz[1] * basis["up"][1] + xyz[2] * basis["up"][2],
+        )
+    return project_point(point, vn)
+
+
+def _rot90_ccw_anchor_2d(anchor: dict[str, Any]) -> dict[str, Any]:
+    """Rotate a 2D anchor payload 90° CCW ``(x, y) -> (-y, x)`` to match horizontal section orientation."""
+    out = dict(anchor)
+    for k in ("center", "p1", "p2"):
+        pt = out.get(k)
+        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+            out[k] = [-float(pt[1]), float(pt[0])]
+    if "angle_start_deg" in out:
+        out["angle_start_deg"] = float(out["angle_start_deg"]) + 90.0
+    if "angle_end_deg" in out:
+        out["angle_end_deg"] = float(out["angle_end_deg"]) + 90.0
+    return out
+
+
+def _resolve_section_view_spec(classification: dict[str, Any]) -> tuple[str, bool]:
+    """Resolve the section projection view & 90° CCW rotation flag matching ``v3_renderer.py``."""
+    p_ax = classification.get("primary_axis")
+    ax_unit: Vec3 | None = None
+    if p_ax and len(p_ax) == 3:
+        ax_unit = _unit((float(p_ax[0]), float(p_ax[1]), float(p_ax[2])))
+    sec_view = "right"
+    if ax_unit is not None:
+        perp_candidates: list[tuple[float, str]] = []
+        for vname in ("right", "front", "top"):
+            vb = _view_basis_6(vname)
+            vn_n = tuple(float(v) for v in vb["normal"])
+            if abs(_dot(ax_unit, vn_n)) < 0.15:
+                vn_up = tuple(float(v) for v in vb["up"])
+                perp_candidates.append((abs(_dot(ax_unit, vn_up)), vname))
+        if perp_candidates:
+            perp_candidates.sort(key=lambda item: -item[0])
+            sec_view = perp_candidates[0][1]
+    needs_rot90 = bool(
+        ax_unit is not None
+        and abs(_dot(ax_unit, tuple(float(v) for v in _view_basis_6(sec_view)["up"]))) < 0.70
+    )
+    return sec_view, needs_rot90
 
 
 def _project_anchors_by_view(
@@ -44,16 +125,23 @@ def _project_anchors_by_view(
     prefer_side_linear: bool = False,
     prefer_view_normal: Vec3 | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], str]:
-    """Compute true-length orthographic anchors on each view and pick best view."""
+    """Compute true-length orthographic anchors on all 6 standard views and pick best view."""
     anchors_by_view: dict[str, dict[str, Any]] = {}
     scored_views: list[tuple[float, str]] = []
 
-    for view_name in VIEWS:
-        basis = view_basis(view_name)
+    # Preserve legacy primary view priority (front > top > right > back > bottom > left)
+    # so existing preferred_view routing stays 100% stable while unlocking all 6 views.
+    _circ_base = {"front": 2.00, "top": 2.00, "right": 2.00, "back": 1.85, "bottom": 1.80, "left": 1.80}
+    _side_base_pref = {"front": 3.20, "top": 2.80, "right": 2.80, "back": 2.65, "bottom": 2.55, "left": 2.55}
+    _side_base_norm = {"front": 1.60, "top": 1.40, "right": 1.40, "back": 1.32, "bottom": 1.25, "left": 1.25}
+    _lin_base = {"front": 1.50, "back": 1.35, "top": 1.30, "right": 1.10, "bottom": 1.05, "left": 1.02}
+
+    for view_name in ORTHO_VIEWS:
+        basis = _view_basis_6(view_name)
         normal = tuple(float(v) for v in basis["normal"])
         if dim_type == "DIAMETER" and axis_dir is not None and center_3d is not None and radius is not None:
             align = abs(_dot(_unit(axis_dir), normal))
-            c2 = project_point(center_3d, view_name)
+            c2 = _project_point_6(center_3d, view_name)
             if align >= 0.995:
                 # True circular view: full-span circular diameter
                 a1 = (c2[0] - radius, c2[1])
@@ -66,11 +154,11 @@ def _project_anchors_by_view(
                     "p2": [a2[0], a2[1]],
                     "projected_length": float(radius * 2.0),
                 }
-                scored_views.append(((2.0 if view_name != "back" else 1.85) + align, view_name))
+                scored_views.append((_circ_base[view_name] + align, view_name))
             elif align <= 0.08:
                 # True side-view cylinder: perpendicular to projected cylinder axis
                 ax_end = (center_3d[0] + axis_dir[0], center_3d[1] + axis_dir[1], center_3d[2] + axis_dir[2])
-                p_ax = project_point(ax_end, view_name)
+                p_ax = _project_point_6(ax_end, view_name)
                 dx, dy = p_ax[0] - c2[0], p_ax[1] - c2[1]
                 ax_len = math.hypot(dx, dy)
                 if ax_len > 1e-6:
@@ -88,24 +176,25 @@ def _project_anchors_by_view(
                     }
                     # On rotational shafts (prefer_side_linear=True), draw step diameters on the side view
                     # so each segment's diameter & tolerance points unambiguously to its own axial station!
-                    if prefer_side_linear:
-                        bonus = 3.2 if view_name == "front" else 2.8
-                    else:
-                        bonus = 1.6 if view_name == "front" else 1.4
+                    bonus = _side_base_pref[view_name] if prefer_side_linear else _side_base_norm[view_name]
                     scored_views.append((bonus, view_name))
         else:
-            q1 = project_point(p1, view_name)
-            q2 = project_point(p2, view_name)
+            q1 = _project_point_6(p1, view_name)
+            q2 = _project_point_6(p2, view_name)
             proj_len = math.hypot(q2[0] - q1[0], q2[1] - q1[1])
             if dim_type in ("RADIUS", "CHAMFER"):
-                anchors_by_view[view_name] = {
-                    "mode": dim_type,
-                    "p1": [q1[0], q1[1]],
-                    "p2": [q2[0], q2[1]],
-                    "projected_length": proj_len,
-                }
-                scored_views.append((1.2 if view_name == "front" else 1.0, view_name))
+                if nominal > 1e-6:
+                    anchors_by_view[view_name] = {
+                        "mode": dim_type,
+                        "p1": [q1[0], q1[1]],
+                        "p2": [q2[0], q2[1]],
+                        "projected_length": proj_len,
+                    }
+                    b_rc = 1.20 if view_name == "front" else (1.00 if view_name in ("back", "top", "right") else 0.90)
+                    scored_views.append((b_rc, view_name))
             elif dim_type == "ANGULAR":
+                if axis_dir is not None and abs(_dot(_unit(axis_dir), normal)) < 0.90:
+                    continue
                 mid = (0.5 * (q1[0] + q2[0]), 0.5 * (q1[1] + q2[1]))
                 base_ang = math.degrees(math.atan2(q2[1] - q1[1], q2[0] - q1[0])) if proj_len > 1e-4 else 0.0
                 anchors_by_view[view_name] = {
@@ -118,7 +207,8 @@ def _project_anchors_by_view(
                     "p2": [q2[0], q2[1]],
                     "projected_length": proj_len,
                 }
-                scored_views.append((1.3 if view_name == "front" else 1.1, view_name))
+                b_ang = 1.30 if view_name == "front" else (1.10 if view_name in ("back", "top", "right") else 0.95)
+                scored_views.append((b_ang, view_name))
             elif nominal > 1e-6 and abs(proj_len - nominal) <= max(0.03, nominal * 0.015):
                 anchors_by_view[view_name] = {
                     "mode": "TRUE_LINEAR",
@@ -126,15 +216,15 @@ def _project_anchors_by_view(
                     "p2": [q2[0], q2[1]],
                     "projected_length": proj_len,
                 }
-                bonus = 1.5 if view_name == "front" else (1.35 if view_name == "back" else (1.3 if view_name == "top" else 1.1))
+                bonus = _lin_base[view_name]
                 if prefer_view_normal is not None:
                     pvn_u = _unit(prefer_view_normal)
                     if abs(_dot(normal, pvn_u)) >= 0.90:
                         # Strongly prefer the orthographic view looking straight into circular hole mouths
-                        bonus += 0.8 if view_name != "back" else 0.55
+                        bonus += 0.80 if view_name in ("front", "top", "right") else 0.55
                 scored_views.append((bonus, view_name))
 
-    scored_views.sort(key=lambda item: (-item[0], VIEWS.index(item[1])))
+    scored_views.sort(key=lambda item: (-item[0], ORTHO_VIEWS.index(item[1])))
     supported = [v for _, v in scored_views] or ["front"]
     preferred = supported[0]
     return anchors_by_view, supported, preferred
@@ -218,7 +308,10 @@ def _make_verified_intent(
         "p1_3d": [float(v) for v in p1_3d],
         "p2_3d": [float(v) for v in p2_3d],
         "preferred_view": preferred_view,
-        "supported_views": supported_views,
+        "recommended_view": preferred_view,
+        "supported_views": list(supported_views),
+        "available_views": list(supported_views),
+        "default_views": [preferred_view],
         "default_side": default_side,
         "anchors_by_view": anchors_by_view,
         "display_geometry": display_geometry,
@@ -354,6 +447,7 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
 
         # Group rules so slot_width (e.g. 13-20.00°) and slot_half (e.g. 10.00°) SHARE the exact same
         # real 3D radial slot straddling a cardinal centerline — with extension lines anchored directly on the slot walls!
+        opp_best = _OPPOSITE_VIEW.get(best_view)
         for idx, r in enumerate(rules, start=1):
             val = float(r.get("nominal_value") or 0.0)
             if val <= 0.1:
@@ -361,12 +455,20 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             rid = str(r.get("rule_id") or f"radial_angle_{idx:02d}")
             name_s = str(r.get("name") or f"徑向槽角度 {val:.2f}°")
             sem_s = str(r.get("semantic") or "RADIAL_PATTERN_ANGLE").upper()
-            is_outer = ("外圈" in name_s) or ("OUTER" in rid.upper()) or ("OUTER" in sem_s)
+            ftype_s = str(r.get("feature_type") or "").upper()
+            is_phase = (ftype_s == "RADIAL_BAND_PHASE_ANGLE") or ("PHASE" in sem_s) or ("PHASE" in rid.upper())
+            is_outer = (
+                ("外圈" in name_s)
+                or ("OUTER" in rid.upper())
+                or ("OUTER" in str(r.get("pattern_role") or "").upper())
+            )
             is_half = ("半角" in name_s) or ("HALF" in rid.upper()) or ("HALF" in sem_s)
-            is_width = ("角寬" in name_s) or ("WIDTH" in rid.upper()) or ("WIDTH" in sem_s)
+            is_elem = (ftype_s == "RADIAL_SLOT_ELEMENT_ANGLE") or ("ELEMENT_ANGLE" in rid.upper()) or ("ELEMENT_ANGLE" in sem_s)
+            is_width = (not is_phase) and (not is_elem) and (("角寬" in name_s) or ("WIDTH" in rid.upper()) or ("FULL_ANGLE" in rid.upper()) or ("GAP_ANGLE" in sem_s and not is_half))
+            is_pitch = (ftype_s == "RADIAL_BAND_PITCH_ANGLE") or ("PITCH" in rid.upper()) or ("PITCH" in sem_s)
 
-            # Parse pattern count ONLY for counted slot width/pitch angles — NEVER put "13-" on a single symmetry half-angle!
-            if is_half:
+            # Parse pattern count ONLY for counted slot width/pitch angles — NEVER put count on single half/phase angles!
+            if is_half or is_phase:
                 pat_cnt = 1
             else:
                 pat_cnt = int(r.get("count") or r.get("pattern_count") or 1)
@@ -375,30 +477,50 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                     m_cnt = _re.search(r"(\d{1,2})\s*[-xX×]", name_s)
                     if m_cnt:
                         pat_cnt = int(m_cnt.group(1))
+                pat_cnt = enforce_physical_pattern_count(pat_cnt, val)
 
-            if is_width:
+            if is_phase:
+                arc_r = outer_part_r + 5.0
+                role = "RADIAL_BAND_PHASE_ANGLE"
+            elif is_elem:
+                arc_r = outer_part_r + 6.0
+                role = "RADIAL_SLOT_ELEMENT_ANGLE"
+            elif is_width:
                 arc_r = outer_part_r + 7.5
                 role = "RADIAL_SLOT_WIDTH_ANGLE"
             elif is_half:
                 arc_r = outer_part_r + 2.0
                 role = "RADIAL_SLOT_HALF_ANGLE"
             else:
-                arc_r = outer_part_r + 11.0
+                arc_r = outer_part_r + (13.0 if is_outer else 10.0)
                 role = "RADIAL_PATTERN_ANGLE"
 
             wall_band = outer_walls if is_outer else inner_walls
             pref_v = outer_face_side if (is_outer and best_view in ("front", "back")) else ("front" if best_view == "front" else best_view)
             f_side = outer_face_side if is_outer else ("front" if outer_face_side == "back" else "back")
-            view_center_pairs = (
-                [("front", c2_front), ("back", c2_back)]
-                if best_view in ("front", "back")
-                else [(best_view, project_point(aag.center, best_view))]
-            )
+            if best_view in ("front", "back"):
+                view_center_pairs = [("front", c2_front), ("back", c2_back)]
+            elif opp_best:
+                view_center_pairs = [
+                    (best_view, _project_point_6(aag.center, best_view)),
+                    (opp_best, _project_point_6(aag.center, opp_best)),
+                ]
+            else:
+                view_center_pairs = [(best_view, _project_point_6(aag.center, best_view))]
+
+            ref_r = float(r.get("reference_radius") or 0.0)
             anchors_ang: dict[str, Any] = {}
             for vn, c2_v in view_center_pairs:
                 sym_fallback = -90.0 if is_outer else 90.0
-                r_anchor_v: float | None = None
-                if is_width:
+                r_anchor_v: float | None = ref_r if ref_r > 1.0 else None
+                if is_phase:
+                    a0 = float(r.get("start_angle") if r.get("start_angle") is not None else 0.0)
+                    a1 = a0 + val
+                    if vn != best_view:
+                        # Mirror angle across opposite view's local Y flip
+                        a0 = (-a0) % 360.0
+                        a1 = a0 + val
+                elif is_width:
                     found = _find_real_slot_pair(wall_band, vn, c2_v, val, prefer_deg=sym_fallback)
                     if found is not None:
                         a0, a1, _mid, r_anchor_v = found
@@ -413,9 +535,9 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                     else:
                         a0, a1 = sym_fallback - val, sym_fallback
                 else:
-                    # Pitch angle (e.g. 36.00°): anchor on real wall ray if available
+                    # Pitch angle (e.g. 12-30.00°, 10-30.00°, 10-36.00°): anchor on real wall ray if available
                     a0, a1 = sym_fallback, sym_fallback + val
-                    if wall_band:
+                    if r_anchor_v is None and wall_band:
                         r_anchor_v = sum(x[0] for x in wall_band) / len(wall_band)
                 ang_payload: dict[str, Any] = {
                     "mode": "ANGULAR_RAYS",
@@ -427,6 +549,8 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 if r_anchor_v is not None and r_anchor_v > 1.0:
                     ang_payload["r_anchor"] = float(r_anchor_v)
                 anchors_ang[vn] = ang_payload
+
+            ordered_views = [pref_v] + [vn for vn, _ in view_center_pairs if vn != pref_v]
             out.append({
                 "intent_id": rid,
                 "rule_id": rid,
@@ -435,16 +559,23 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 "source_layer": "LAYER_2B_RADIAL",
                 "feature_family": "RADIAL_SLOT_PATTERN",
                 "measurement_role": role,
+                "radial_feature_type": ftype_s or ("RADIAL_BAND_PITCH_ANGLE" if is_pitch else role),
                 "dim_type": "ANGULAR",
                 "nominal_value": round(val, 6),
                 "unit": "deg",
                 "default_prefix": "",
                 "label": f"{pat_cnt}-{val:.2f}°" if pat_cnt >= 2 else f"{val:.2f}°",
                 "pattern_count": pat_cnt,
+                "reference_radius": round(ref_r, 4) if ref_r > 0.0 else None,
+                "band_index": int(r.get("band_index") or idx),
+                "cold_start_opt_out": bool(r.get("cold_start_opt_out")),
                 "face_side": f_side,
                 "face_ids": [],
                 "preferred_view": pref_v,
-                "supported_views": [vn for vn, _ in view_center_pairs],
+                "recommended_view": pref_v,
+                "supported_views": ordered_views,
+                "available_views": ordered_views,
+                "default_views": [pref_v],
                 "default_side": "BOTTOM" if is_outer else "TOP",
                 "anchors_by_view": anchors_ang,
                 "display_geometry": {
@@ -452,7 +583,7 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                     "center": list(aag.center),
                     "size": [aag.size[0] * 0.65, aag.size[1] * 0.65, aag.size[2] * 0.3],
                 },
-                "priority": 88 if (is_outer and (is_width or is_half)) else 84,
+                "priority": 88 if (is_outer and (is_width or is_half)) else (86 if is_pitch else (70 if is_phase else 84)),
                 "verification": {
                     "status": "AUTO_VERIFIED",
                     "checks": [{"name": "radial_band_resolved", "passed": True}],
@@ -902,32 +1033,43 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             # Universal circular bolt-circle angular pitch (e.g. 3×120°, 6×60°, 9×40°)
             if cnt >= 3:
                 pitch_deg = round(360.0 / cnt, 2)
-                # Pick circular view where axis is perpendicular to view plane
+                # Pick opposing circular view pair where axis is perpendicular to view plane
                 ang_view = None
                 for vn in ("front", "top", "right"):
-                    vn_n = view_basis(vn)["normal"]
+                    vn_n = _view_basis_6(vn)["normal"]
                     if abs(_dot(ax, vn_n)) >= 0.92:
                         ang_view = vn
                         break
                 if ang_view is not None:
-                    c2d = project_point(pat["pcd_center_3d"], ang_view)
-                    h_angles = sorted(
-                        math.degrees(math.atan2(project_point(hp, ang_view)[1] - c2d[1], project_point(hp, ang_view)[0] - c2d[0])) % 360.0
-                        for hp in pat["centers_3d"]
-                    )
-                    a0 = h_angles[0] if h_angles else 0.0
-                    a1 = a0 + pitch_deg
-                    if len(h_angles) >= 2:
-                        # Use actual adjacent hole pair matching pitch_deg
-                        best_pair = (h_angles[0], h_angles[1])
-                        best_err = abs((h_angles[1] - h_angles[0]) - pitch_deg)
-                        for idx_h in range(len(h_angles) - 1):
-                            err_h = abs((h_angles[idx_h + 1] - h_angles[idx_h]) - pitch_deg)
-                            if err_h < best_err:
-                                best_err = err_h
-                                best_pair = (h_angles[idx_h], h_angles[idx_h + 1])
-                        if best_err <= 2.5:
-                            a0, a1 = best_pair
+                    opp_v = _OPPOSITE_VIEW.get(ang_view)
+                    pcd_views = [ang_view] + ([opp_v] if opp_v else [])
+                    pcd_anchors: dict[str, Any] = {}
+                    for vn_p in pcd_views:
+                        c2d = _project_point_6(pat["pcd_center_3d"], vn_p)
+                        h_angles = sorted(
+                            math.degrees(math.atan2(_project_point_6(hp, vn_p)[1] - c2d[1], _project_point_6(hp, vn_p)[0] - c2d[0])) % 360.0
+                            for hp in pat["centers_3d"]
+                        )
+                        a0 = h_angles[0] if h_angles else 0.0
+                        a1 = a0 + pitch_deg
+                        if len(h_angles) >= 2:
+                            best_pair = (h_angles[0], h_angles[1])
+                            best_err = abs((h_angles[1] - h_angles[0]) - pitch_deg)
+                            for idx_h in range(len(h_angles) - 1):
+                                err_h = abs((h_angles[idx_h + 1] - h_angles[idx_h]) - pitch_deg)
+                                if err_h < best_err:
+                                    best_err = err_h
+                                    best_pair = (h_angles[idx_h], h_angles[idx_h + 1])
+                            if best_err <= 2.5:
+                                a0, a1 = best_pair
+                        pcd_anchors[vn_p] = {
+                            "mode": "ANGULAR_RAYS",
+                            "center": [float(c2d[0]), float(c2d[1])],
+                            "angle_start_deg": float(a0),
+                            "angle_end_deg": float(a1),
+                            "radius": float(pat["pcd_diameter"] * 0.5),
+                            "r_anchor": float(pat["pcd_diameter"] * 0.5),
+                        }
                     intents.append({
                         "intent_id": f"{pid}.pitch_angle",
                         "rule_id": f"{pid}.pitch_angle",
@@ -944,18 +1086,12 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                         "pattern_count": cnt,
                         "face_ids": list(dict.fromkeys(pat["face_ids"])),
                         "preferred_view": ang_view,
-                        "supported_views": [ang_view],
+                        "recommended_view": ang_view,
+                        "supported_views": pcd_views,
+                        "available_views": pcd_views,
+                        "default_views": [ang_view],
                         "default_side": "TOP",
-                        "anchors_by_view": {
-                            ang_view: {
-                                "mode": "ANGULAR_RAYS",
-                                "center": [float(c2d[0]), float(c2d[1])],
-                                "angle_start_deg": float(a0),
-                                "angle_end_deg": float(a1),
-                                "radius": float(pat["pcd_diameter"] * 0.5),
-                                "r_anchor": float(pat["pcd_diameter"] * 0.5),
-                            }
-                        },
+                        "anchors_by_view": pcd_anchors,
                         "display_geometry": {"kind": "point_set", "points": [list(p) for p in pat["centers_3d"]], "radius": max(r0, 0.5)},
                         "priority": 82,
                         "verification": {"status": "AUTO_VERIFIED", "checks": [{"name": "pcd_pitch_angle", "passed": True}]},
@@ -966,7 +1102,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             dv = _sub(p2, p1)
             span_d = float(pat["span_distance"])
             abs_dv = (abs(dv[0]), abs(dv[1]), abs(dv[2]))
-            # Engineering drafting rule (ISO/ASME/Forcecon):
+            # Engineering drafting rule (ISO/ASME/CNS):
             # - Axis-aligned hole spans (within ~10° of X/Y/Z) -> emit direct HOLE_PATTERN_PITCH.
             # - Diagonal hole pairs (e.g. 50.98 x 61.78 on a stamping dish) -> NEVER emit a 45° slanted hypotenuse!
             #   Decompose cleanly into orthogonal X/Y/Z hole-to-hole coordinate spans instead.
@@ -1113,6 +1249,58 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             side_override=_shaft_diam_side(c) if (is_shaft_part and not is_conc) else None,
         ))
 
+    # --- Layer 2A: Shallow Circular Recesses / Bosses / Orbital Pitch Circles (cold_start_opt_out=True) ---
+    for shc in primitives.get("shallow_circles", []):
+        ax = shc["axis_dir"]
+        seed = (1.0, 0.0, 0.0) if abs(ax[0]) < 0.8 else (0.0, 1.0, 0.0)
+        u = _unit((
+            seed[1] * ax[2] - seed[2] * ax[1],
+            seed[2] * ax[0] - seed[0] * ax[2],
+            seed[0] * ax[1] - seed[1] * ax[0],
+        ))
+        c = shc["center"]
+        r = float(shc["radius"])
+        d_val = float(shc["diameter"])
+        is_conc = bool(shc.get("is_concave", True))
+        sh_kind = str(shc.get("kind") or "SHALLOW_CYLINDER")
+        lbl_zh = (
+            "偏心特徵節圓徑"
+            if sh_kind == "ORBITAL_RECESS_PCD"
+            else ("淺圓凹槽徑" if is_conc else "淺圓凸台徑")
+        )
+        intents.append(_make_verified_intent(
+            intent_id=f"prim_{shc['id']}.diameter",
+            name=f"{lbl_zh} Ø{d_val:.2f}",
+            category="hole" if is_conc else "shaft",
+            source_layer="LAYER_2A_PRIMITIVE",
+            feature_family="CIRCULAR_BOSS_OR_RECESS",
+            measurement_role="SHALLOW_CIRCULAR_DIAMETER",
+            dim_type="DIAMETER",
+            nominal_value=d_val,
+            unit="mm",
+            prefix="%%c",
+            face_ids=shc["face_ids"],
+            p1_3d=(c[0] - r * u[0], c[1] - r * u[1], c[2] - r * u[2]),
+            p2_3d=(c[0] + r * u[0], c[1] + r * u[1], c[2] + r * u[2]),
+            axis_dir=ax,
+            center_3d=c,
+            radius=r,
+            display_geometry={
+                "kind": "cylinder_span",
+                "center": list(c),
+                "axis_dir": list(ax),
+                "radius": r,
+                "length": max(float(shc.get("depth") or 0.15), 0.15),
+                "is_concave": is_conc,
+            },
+            priority=62,
+            extra={
+                "shallow_kind": sh_kind,
+                "shallow_depth": float(shc.get("depth") or 0.0),
+                "cold_start_opt_out": True,
+            },
+        ))
+
     # --- Layer 2A: Universal Oblong / Stadium Slots & Keyways (slot length = d_center + 2R, width = 2R) ---
     for sl in primitives.get("oblong_slots", []):
         covered_cyl_fids.update(sl["face_ids"])
@@ -1212,14 +1400,25 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ))
 
     # --- Layer 2A: Universal Datum-to-Feature Linear Spans (sheet metal, housing steps & ribs) ---
-    for dspan in primitives.get("datum_spans", [])[:20]:
+    for dspan in primitives.get("datum_spans", [])[:30]:
+        ds_role = str(dspan["role"])
+        ds_label = (
+            "基準孔位距"
+            if ds_role == "DATUM_HOLE_COORD"
+            else (
+                "微階深/孔深"
+                if ds_role == "COAXIAL_FINE_STEP"
+                else ("基準階高" if ds_role == "DATUM_STEP_SPAN" else "基準跨距")
+            )
+        )
+        is_opt_out = bool(dspan.get("cold_start_opt_out") or float(dspan["distance"]) < 1.50)
         intents.append(_make_verified_intent(
             intent_id=f"prim_{dspan['id']}",
-            name=f"{'基準孔位距' if dspan['role'] == 'DATUM_HOLE_COORD' else ('基準階高' if dspan['role'] == 'DATUM_STEP_SPAN' else '基準跨距')} {dspan['distance']:.2f} mm",
+            name=f"{ds_label} {dspan['distance']:.2f} mm",
             category="step",
             source_layer="LAYER_2A_PRIMITIVE",
             feature_family="DATUM_SPAN",
-            measurement_role=dspan["role"],
+            measurement_role=ds_role,
             dim_type="LINEAR",
             nominal_value=dspan["distance"],
             unit="mm",
@@ -1229,7 +1428,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             p2_3d=dspan["p2"],
             axis_dir=dspan["axis_dir"],
             display_geometry={"kind": "linear_span", "start": list(dspan["p1"]), "end": list(dspan["p2"]), "radius": 0.4},
-            priority=66 if dspan["role"] == "DATUM_STEP_SPAN" else 64,
+            priority=66 if ds_role == "DATUM_STEP_SPAN" else (61 if is_opt_out else 64),
+            extra={"cold_start_opt_out": is_opt_out} if is_opt_out else None,
         ))
 
     # --- Layer 2A: Universal Non-Orthogonal Planar Dihedral Angles (e.g. 4-45° corner bevels, angled ribs) ---
@@ -1237,41 +1437,53 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ed = pang["edge_dir"]
         ang_view = None
         for vn in ("front", "top", "right"):
-            if abs(_dot(ed, view_basis(vn)["normal"])) >= 0.90:
+            if abs(_dot(ed, _view_basis_6(vn)["normal"])) >= 0.90:
                 ang_view = vn
                 break
         if ang_view is None:
             continue
-        vb = view_basis(ang_view)
-        # Project plane tangent directions perpendicular to normals onto view (u, v)
-        def _plane_dir_2d(normal_3d: Vec3) -> tuple[float, float]:
-            # Tangent vector in plane perpendicular to edge_dir: cross(edge_dir, normal_3d)
-            tx = ed[1] * normal_3d[2] - ed[2] * normal_3d[1]
-            ty = ed[2] * normal_3d[0] - ed[0] * normal_3d[2]
-            tz = ed[0] * normal_3d[1] - ed[1] * normal_3d[0]
-            u_c = _dot((tx, ty, tz), vb["right"])
-            v_c = _dot((tx, ty, tz), vb["up"])
-            return (u_c, v_c)
-
-        d1 = _plane_dir_2d(pang["na"])
-        d2 = _plane_dir_2d(pang["nb"])
-        if math.hypot(*d1) < 1e-4 or math.hypot(*d2) < 1e-4:
-            continue
-        a1_deg = math.degrees(math.atan2(d1[1], d1[0])) % 360.0
-        a2_deg = math.degrees(math.atan2(d2[1], d2[0])) % 360.0
-        # Choose ray orientation whose positive sweep equals pang["angle_deg"]
+        opp_v = _OPPOSITE_VIEW.get(ang_view)
+        ang_views = [ang_view] + ([opp_v] if opp_v else [])
         target_a = float(pang["angle_deg"])
-        best_pair = (a1_deg, a1_deg + target_a)
-        best_diff = 999.0
-        for s1 in (0.0, 180.0):
-            for s2 in (0.0, 180.0):
-                p1a = (a1_deg + s1) % 360.0
-                p2a = (a2_deg + s2) % 360.0
-                sw = (p2a - p1a) % 360.0
-                if abs(sw - target_a) < best_diff:
-                    best_diff = abs(sw - target_a)
-                    best_pair = (p1a, p1a + sw)
-        v2d = project_point(pang["vertex"], ang_view)
+        dihedral_anchors: dict[str, Any] = {}
+        for vn_d in ang_views:
+            vb = _view_basis_6(vn_d)
+            # Project plane tangent directions perpendicular to normals onto view (u, v)
+            def _plane_dir_2d(normal_3d: Vec3, _vb: dict[str, tuple[float, float, float]] = vb) -> tuple[float, float]:
+                tx = ed[1] * normal_3d[2] - ed[2] * normal_3d[1]
+                ty = ed[2] * normal_3d[0] - ed[0] * normal_3d[2]
+                tz = ed[0] * normal_3d[1] - ed[1] * normal_3d[0]
+                u_c = _dot((tx, ty, tz), _vb["right"])
+                v_c = _dot((tx, ty, tz), _vb["up"])
+                return (u_c, v_c)
+
+            d1 = _plane_dir_2d(pang["na"])
+            d2 = _plane_dir_2d(pang["nb"])
+            if math.hypot(*d1) < 1e-4 or math.hypot(*d2) < 1e-4:
+                continue
+            a1_deg = math.degrees(math.atan2(d1[1], d1[0])) % 360.0
+            a2_deg = math.degrees(math.atan2(d2[1], d2[0])) % 360.0
+            best_pair = (a1_deg, a1_deg + target_a)
+            best_diff = 999.0
+            for s1 in (0.0, 180.0):
+                for s2 in (0.0, 180.0):
+                    p1a = (a1_deg + s1) % 360.0
+                    p2a = (a2_deg + s2) % 360.0
+                    sw = (p2a - p1a) % 360.0
+                    if abs(sw - target_a) < best_diff:
+                        best_diff = abs(sw - target_a)
+                        best_pair = (p1a, p1a + sw)
+            v2d = _project_point_6(pang["vertex"], vn_d)
+            dihedral_anchors[vn_d] = {
+                "mode": "ANGULAR_RAYS",
+                "center": [float(v2d[0]), float(v2d[1])],
+                "angle_start_deg": float(best_pair[0]),
+                "angle_end_deg": float(best_pair[1]),
+                "radius": max(4.0, min(graph.size) * 0.25),
+            }
+        if not dihedral_anchors:
+            continue
+        valid_ang_views = [v for v in ang_views if v in dihedral_anchors]
         pcnt = int(pang.get("pattern_count") or 1)
         pref_cnt = f"{pcnt}x " if pcnt >= 2 else ""
         intents.append({
@@ -1289,18 +1501,13 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             "label": f"{pref_cnt}{target_a:.2f}°",
             "pattern_count": pcnt,
             "face_ids": pang["face_ids"],
-            "preferred_view": ang_view,
-            "supported_views": [ang_view],
+            "preferred_view": valid_ang_views[0],
+            "recommended_view": valid_ang_views[0],
+            "supported_views": valid_ang_views,
+            "available_views": valid_ang_views,
+            "default_views": [valid_ang_views[0]],
             "default_side": "TOP",
-            "anchors_by_view": {
-                ang_view: {
-                    "mode": "ANGULAR_RAYS",
-                    "center": [float(v2d[0]), float(v2d[1])],
-                    "angle_start_deg": float(best_pair[0]),
-                    "angle_end_deg": float(best_pair[1]),
-                    "radius": max(4.0, min(graph.size) * 0.25),
-                }
-            },
+            "anchors_by_view": dihedral_anchors,
             "display_geometry": {"kind": "bbox", "center": list(pang["vertex"]), "size": [4.0, 4.0, 4.0]},
             "priority": 67,
             "verification": {"status": "AUTO_VERIFIED", "checks": [{"name": "planar_dihedral_resolved", "passed": True}]},
@@ -1459,11 +1666,11 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     # --- Universal Broadest-Face Preferred-View Routing ---
     # On flat stamping plates / covers / dishes whose broad planar face is TOP (or RIGHT) while FRONT is a
     # razor-thin edge slice (area < 35% of broadest view), route any true-length feature onto the broad face
-    # instead of crowding planar widths/heights onto the thin edge sliver (matches ISO/Forcecon drafting!).
+    # instead of crowding planar widths/heights onto the thin edge sliver (matches ISO/CNS drafting).
     _sx, _sy, _sz = float(graph.size[0]), float(graph.size[1]), float(graph.size[2])
     _view_areas: dict[str, float] = {}
     for _vn in ("front", "top", "right"):
-        _pts = [project_point((cx, cy, cz), _vn) for cx in (0.0, _sx) for cy in (0.0, _sy) for cz in (0.0, _sz)]
+        _pts = [_project_point_6((cx, cy, cz), _vn) for cx in (0.0, _sx) for cy in (0.0, _sy) for cz in (0.0, _sz)]
         _vw = max(max(p[0] for p in _pts) - min(p[0] for p in _pts), 1e-6)
         _vh = max(max(p[1] for p in _pts) - min(p[1] for p in _pts), 1e-6)
         _view_areas[_vn] = _vw * _vh
@@ -1478,8 +1685,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             str(it.get("measurement_role") or "").upper() == "HOLE_PATTERN_PITCH"
             and h_ax
             and len(h_ax) == 3
-            and pv in ("front", "back", "top", "right")
-            and abs(_dot(_unit(h_ax), tuple(float(v) for v in view_basis(pv)["normal"]))) >= 0.90
+            and pv in ORTHO_VIEWS
+            and abs(_dot(_unit(h_ax), tuple(float(v) for v in _view_basis_6(pv)["normal"]))) >= 0.90
         ):
             continue
         if (
@@ -1495,6 +1702,46 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 ancs[_broad_view],
                 prefer_top=(str(it.get("measurement_role") or "").startswith("OVERALL_")),
             )
+
+    # --- GAP-17: Complete 6-Face + Section Anchors & Canonical View Metadata ---
+    sec_view, sec_rot90 = _resolve_section_view_spec(classification)
+    for it in intents:
+        ancs = it.get("anchors_by_view")
+        if not isinstance(ancs, dict):
+            ancs = {}
+            it["anchors_by_view"] = ancs
+        dt_u = str(it.get("dim_type") or "LINEAR").upper()
+        if "section" not in ancs and sec_view in ancs:
+            src_anc = ancs[sec_view]
+            src_mode = str(src_anc.get("mode") or "").upper()
+            # Only expose "section" when the feature is geometrically measurable in the section plane
+            section_legal = (
+                (dt_u == "DIAMETER" and src_mode == "SIDE_LINEAR_DIAMETER")
+                or (dt_u == "LINEAR" and src_mode == "TRUE_LINEAR")
+                or (dt_u in ("RADIUS", "CHAMFER"))
+            )
+            if section_legal:
+                sec_anc = _rot90_ccw_anchor_2d(src_anc) if sec_rot90 else dict(src_anc)
+                sec_anc["section_source_view"] = sec_view
+                sec_anc["rotate_90_ccw"] = sec_rot90
+                ancs["section"] = sec_anc
+
+        pv = str(it.get("preferred_view") or "front").lower()
+        if pv not in ancs and ancs:
+            pv = next(iter(ancs.keys()))
+            it["preferred_view"] = pv
+
+        # Preserve preference ordering: preferred_view first, then remaining valid ortho views, then section
+        ordered_avail: list[str] = []
+        for cand_v in [pv] + list(it.get("supported_views") or []) + list(CANONICAL_VIEWS):
+            if cand_v in ancs and cand_v not in ordered_avail:
+                ordered_avail.append(cand_v)
+        if not ordered_avail:
+            ordered_avail = [pv]
+        it["recommended_view"] = pv
+        it["available_views"] = ordered_avail
+        it["supported_views"] = list(ordered_avail)
+        it["default_views"] = [pv]
 
     intents.sort(key=lambda item: (-int(item.get("priority", 0)), str(item["intent_id"])))
     signature = build_structural_signature(graph, classification, intents)

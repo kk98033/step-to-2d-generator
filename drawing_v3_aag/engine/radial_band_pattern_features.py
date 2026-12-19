@@ -15,7 +15,17 @@ from statistics import median
 from typing import Any, Mapping, Sequence
 
 
-METHOD = "CONCENTRIC_RADIAL_PATTERN_BANDS_V1"
+METHOD = "CONCENTRIC_RADIAL_PATTERN_BANDS_V2"
+
+
+def enforce_physical_pattern_count(count: int, angle_deg: float) -> int:
+    """Enforce physical circular packing guard: count <= round(360 / angle_deg)."""
+    cnt = max(1, int(count))
+    ang = float(angle_deg)
+    if ang <= 0.05 or not math.isfinite(ang):
+        return cnt
+    max_phys = max(1, int(round(360.0 / ang)))
+    return min(cnt, max_phys)
 
 
 def circular_difference(start: float, end: float) -> float:
@@ -23,7 +33,13 @@ def circular_difference(start: float, end: float) -> float:
     return (float(end) - float(start)) % 360.0
 
 
-def cluster_angles(angles: Sequence[float], tolerance_degrees: float = 0.35) -> list[float]:
+def circular_distance(first: float, second: float) -> float:
+    """Undirected minor angular distance in degrees ``[0, 180]``."""
+    delta = abs(float(first) - float(second)) % 360.0
+    return min(delta, 360.0 - delta)
+
+
+def cluster_angles(angles: Sequence[float], tolerance_degrees: float = 0.45) -> list[float]:
     """Deduplicate circular angles while correctly merging the 0/360 seam."""
     values = sorted(float(value) % 360.0 for value in angles)
     if not values:
@@ -38,6 +54,167 @@ def cluster_angles(angles: Sequence[float], tolerance_degrees: float = 0.35) -> 
         seam = groups.pop() + [value + 360.0 for value in groups.pop(0)]
         groups.insert(0, seam)
     return sorted((sum(group) / len(group)) % 360.0 for group in groups)
+
+
+def _analyze_pitch_modes(
+    pitches: Sequence[dict[str, Any]],
+    element_count: int,
+    tolerance_degrees: float = 1.2,
+) -> list[dict[str, Any]]:
+    """Group center-to-center pitches into distinct angular pitch modes with physical count guards.
+
+    For uniform circular bands (e.g. 12 slots at 30.0°), returns one mode with count=12.
+    For segmented/non-uniform bands (e.g. two 5-rib arcs at 30° separated by 20° gaps),
+    counts only the ribs participating in that pitch mode and strictly clamps to
+    ``count <= int(round(360.0 / pitch_deg))`` so a 30° pitch can never report > 12.
+    """
+    if not pitches:
+        return []
+    clusters: list[list[tuple[int, dict[str, Any]]]] = []
+    for idx, rel in enumerate(pitches):
+        ang = float(rel["angle"])
+        if ang <= 0.1:
+            continue
+        placed = False
+        for cl in clusters:
+            med_a = median(float(item[1]["angle"]) for item in cl)
+            if abs(ang - med_a) <= tolerance_degrees:
+                cl.append((idx, rel))
+                placed = True
+                break
+        if not placed:
+            clusters.append([(idx, rel)])
+
+    modes: list[dict[str, Any]] = []
+    n_el = max(1, int(element_count))
+    for cl in clusters:
+        rels = [item[1] for item in cl]
+        mode_angle = float(median(float(r["angle"]) for r in rels))
+        if mode_angle <= 0.1:
+            continue
+        is_full_uniform = (
+            len(rels) == len(pitches)
+            and abs(len(pitches) * mode_angle - 360.0) <= max(3.0, len(pitches) * 0.35)
+        )
+        if is_full_uniform:
+            raw_count = len(pitches)
+        else:
+            # Count distinct elements participating in this pitch mode
+            elem_indices: set[int] = set()
+            for idx, _ in cl:
+                elem_indices.add(idx % n_el)
+                elem_indices.add((idx + 1) % n_el)
+            raw_count = len(elem_indices)
+        guarded_count = enforce_physical_pattern_count(raw_count, mode_angle)
+        modes.append({
+            "angle": mode_angle,
+            "count": guarded_count,
+            "interval_count": len(rels),
+            "is_uniform": is_full_uniform,
+            "relations": _representative_relations(rels),
+        })
+
+    modes.sort(key=lambda m: (-m["interval_count"], -m["count"], m["angle"]))
+    return modes
+
+
+def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Detect universal angular phase offsets relative to cardinal datum axes or coaxial bands."""
+    offsets: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, int]] = set()
+    cardinal_axes = (0.0, 90.0, 180.0, 270.0)
+
+    for pattern in patterns:
+        elements = pattern.get("element_relations") or []
+        centres = sorted(
+            float(e["center_angle"]) % 360.0
+            for e in elements
+            if e.get("center_angle") is not None
+        )
+        if len(centres) < 3:
+            continue
+        pitch = float(pattern.get("center_pitch_angle") or 0.0)
+        half_gap = pattern.get("half_gap_angle")
+        gap_ang = float(pattern.get("gap_angle") or 0.0)
+        best_sym: tuple[float, float, float, float] | None = None  # (asym_err, delta, axis_deg, target_deg)
+        for ax_deg in cardinal_axes:
+            pos_dists = [(circular_difference(ax_deg, c), c) for c in centres]
+            neg_dists = [(circular_difference(c, ax_deg), c) for c in centres]
+            d_pos, c_pos = min(pos_dists, key=lambda t: t[0])
+            d_neg, _c_neg = min(neg_dists, key=lambda t: t[0])
+            if d_pos <= 1.0 or d_neg <= 1.0:
+                continue
+            asym = abs(d_pos - d_neg)
+            delta = 0.5 * (d_pos + d_neg)
+            # Genuine symmetric phase offset straddling a cardinal datum axis
+            if asym <= 0.85 and 1.5 <= delta <= min(45.0, max(20.0, 0.55 * pitch if pitch > 0 else 45.0)):
+                # Avoid duplicating half_gap_angle of the same band
+                if half_gap is not None and abs(delta - float(half_gap)) <= 0.8:
+                    continue
+                if gap_ang > 0 and abs(delta - 0.5 * gap_ang) <= 0.8 and pattern.get("radial_role") == "OUTER_ANNULAR_SLOT_PATTERN":
+                    continue
+                cand = (asym, delta, ax_deg, c_pos)
+                if best_sym is None or (cand[0] < best_sym[0] - 0.05) or (abs(cand[0] - best_sym[0]) <= 0.05 and cand[1] < best_sym[1]):
+                    best_sym = cand
+        if best_sym is not None:
+            _asym, delta, ax_deg, target_deg = best_sym
+            k = (str(pattern["id"]), round(delta * 2.0))
+            if k not in seen_keys:
+                seen_keys.add(k)
+                offsets.append({
+                    "kind": "DATUM_AXIS_PHASE_OFFSET",
+                    "pattern_id": pattern["id"],
+                    "pattern_role": pattern["radial_role"],
+                    "reference_radius": float(pattern["reference_radius"]),
+                    "angle": round(delta, 4),
+                    "start_angle": float(ax_deg),
+                    "end_angle": float(target_deg),
+                    "relation": {
+                        "start_angle": float(ax_deg),
+                        "end_angle": float(target_deg),
+                        "angle": float(delta),
+                        "semantic": "radial_band.phase_offset_angle",
+                    },
+                })
+
+    # Inter-band phase offset between adjacent coaxial radial bands
+    for i in range(len(patterns)):
+        for j in range(i + 1, len(patterns)):
+            pa, pb = patterns[i], patterns[j]
+            ca = [float(e["center_angle"]) % 360.0 for e in (pa.get("element_relations") or []) if e.get("center_angle") is not None]
+            cb = [float(e["center_angle"]) % 360.0 for e in (pb.get("element_relations") or []) if e.get("center_angle") is not None]
+            if not ca or not cb:
+                continue
+            min_pair = min(
+                ((circular_distance(a, b), a, b) for a in ca for b in cb),
+                key=lambda t: t[0],
+            )
+            delta, a_sel, b_sel = min_pair
+            if 1.5 <= delta <= 35.0:
+                if any(abs(o["angle"] - delta) <= 0.8 for o in offsets):
+                    continue
+                k = (f"{pa['id']}_{pb['id']}", round(delta * 2.0))
+                if k not in seen_keys:
+                    seen_keys.add(k)
+                    start_a = a_sel if circular_difference(a_sel, b_sel) <= 180.0 else b_sel
+                    end_a = b_sel if start_a == a_sel else a_sel
+                    offsets.append({
+                        "kind": "INTER_BAND_PHASE_OFFSET",
+                        "pattern_id": pa["id"],
+                        "secondary_pattern_id": pb["id"],
+                        "pattern_role": pa["radial_role"],
+                        "reference_radius": 0.5 * (float(pa["reference_radius"]) + float(pb["reference_radius"])),
+                        "angle": round(delta, 4),
+                        "start_angle": float(start_a),
+                        "end_angle": float(end_a),
+                        "relation": {
+                            "start_angle": float(start_a),
+                            "end_angle": float(end_a),
+                            "angle": float(delta),
+                            "semantic": "radial_band.phase_offset_angle",
+                        },
+                    })
+    return offsets
 
 
 def build_pairwise_center_relations(center_angles: Sequence[float]) -> list[dict[str, Any]]:
@@ -217,23 +394,48 @@ def _representative_relations(relations: Sequence[dict[str, Any]]) -> list[dict[
 def detect_radial_pattern_bands(view: dict[str, Any]) -> dict[str, Any]:
     """Detect repeated radial boundaries grouped into independent concentric bands."""
     candidates, center, span = _candidate_radial_lines(view)
-    radial_bin = max(span * 0.012, 1e-6)
-    length_bin = max(span * 0.010, 1e-6)
-    grouped: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
-    for candidate in candidates:
-        grouped[(round(candidate["mid_radius"] / radial_bin), round(candidate["length"] / length_bin))].append(
-            candidate
-        )
+    radial_bin = max(span * 0.014, 1e-6)
+    length_bin = max(span * 0.012, 1e-6)
+    # Cluster by (mid_radius, length) tolerance instead of brittle round() hashing
+    # so lines sitting near a half-bin boundary never split a single concentric band in two!
+    clusters: list[dict[str, Any]] = []
+    for candidate in sorted(candidates, key=lambda item: (float(item["mid_radius"]), float(item["length"]))):
+        r_c = float(candidate["mid_radius"])
+        l_c = float(candidate["length"])
+        best_cl: dict[str, Any] | None = None
+        best_dist = float("inf")
+        for cl in clusters:
+            dr = abs(r_c - cl["mean_r"])
+            dl = abs(l_c - cl["mean_l"])
+            if dr <= radial_bin and dl <= length_bin:
+                d_norm = math.hypot(dr / radial_bin, dl / length_bin)
+                if d_norm < best_dist:
+                    best_dist = d_norm
+                    best_cl = cl
+        if best_cl is None:
+            clusters.append({
+                "mean_r": r_c,
+                "mean_l": l_c,
+                "items": [candidate],
+            })
+        else:
+            best_cl["items"].append(candidate)
+            n = len(best_cl["items"])
+            best_cl["mean_r"] = (best_cl["mean_r"] * (n - 1) + r_c) / n
+            best_cl["mean_l"] = (best_cl["mean_l"] * (n - 1) + l_c) / n
 
     patterns = []
-    for group_key, group in grouped.items():
-        angles = cluster_angles([item["angle"] for item in group])
+    for cl_idx, cl in enumerate(clusters):
+        group = cl["items"]
+        group_key = (round(cl["mean_r"] / radial_bin), round(cl["mean_l"] / length_bin))
+        # Circularly deduplicate duplicate side/fillet edges into one centroid per boundary
+        angles = cluster_angles([item["angle"] for item in group], tolerance_degrees=0.55)
         classification = classify_radial_intervals(angles)
         elements = classification.get("elements") or []
         gaps = classification.get("gaps") or []
         pitches = classification.get("center_pitches") or []
-        repetition_count = max(len(elements), len(gaps))
-        if not classification.get("resolved") or repetition_count < 4:
+        raw_repetition = max(len(elements), len(gaps))
+        if not classification.get("resolved") or raw_repetition < 4:
             continue
         angle_to_edge = {
             str(round(angle, 6)): min(
@@ -243,27 +445,78 @@ def detect_radial_pattern_bands(view: dict[str, Any]) -> dict[str, Any]:
             for angle in angles
         }
         reference_radius = sum(float(item["mid_radius"]) for item in group) / len(group)
+        element_angle = float(median(float(item["angle"]) for item in elements)) if elements else None
+        gap_angle = float(median(float(item["angle"]) for item in gaps)) if gaps else None
+
+        pitch_modes = _analyze_pitch_modes(pitches, len(elements))
+        dominant_pitch = pitch_modes[0] if pitch_modes else None
+        center_pitch_angle = (
+            float(dominant_pitch["angle"])
+            if dominant_pitch is not None
+            else (float(median(float(item["angle"]) for item in pitches)) if pitches else None)
+        )
+        pitch_pattern_count = (
+            int(dominant_pitch["count"])
+            if dominant_pitch is not None
+            else enforce_physical_pattern_count(raw_repetition, center_pitch_angle or 0.0)
+        )
+        # Physical packing guard on gap/element counts as well
+        gap_matching = (
+            sum(1 for g in gaps if abs(float(g["angle"]) - float(gap_angle)) <= 1.2)
+            if gap_angle is not None
+            else len(gaps)
+        )
+        gap_pattern_count = (
+            enforce_physical_pattern_count(gap_matching, gap_angle)
+            if gap_angle is not None
+            else pitch_pattern_count
+        )
+        elem_matching = (
+            sum(1 for e in elements if abs(float(e["angle"]) - float(element_angle)) <= 1.2)
+            if element_angle is not None
+            else len(elements)
+        )
+        element_pattern_count = (
+            enforce_physical_pattern_count(elem_matching, element_angle)
+            if element_angle is not None
+            else pitch_pattern_count
+        )
+
+        # Keep repetition_count physically guarded by the dominant pitch so downstream
+        # consumers can NEVER see an unphysical count (e.g. 14 * 30° = 420° > 360°).
+        guarded_repetition = pitch_pattern_count
+        if center_pitch_angle is not None:
+            guarded_repetition = enforce_physical_pattern_count(guarded_repetition, center_pitch_angle)
+
         patterns.append({
             "id": "",
             "group_key": list(group_key),
             "reference_radius": reference_radius,
             "reference_radius_ratio": reference_radius / max(span, 1e-9),
             "boundary_count": len(angles),
-            "repetition_count": repetition_count,
+            "raw_element_count": len(elements),
+            "repetition_count": guarded_repetition,
+            "pitch_pattern_count": pitch_pattern_count,
+            "gap_pattern_count": gap_pattern_count,
+            "element_pattern_count": element_pattern_count,
+            "pitch_modes": pitch_modes,
             "boundary_angles": angles,
             "boundary_edge_refs": angle_to_edge,
             "element_relations": _representative_relations(elements),
             "gap_relations": _representative_relations(gaps),
-            "center_pitch_relations": _representative_relations(pitches),
-            "element_angle": median(float(item["angle"]) for item in elements) if elements else None,
-            "gap_angle": median(float(item["angle"]) for item in gaps) if gaps else None,
-            "center_pitch_angle": median(float(item["angle"]) for item in pitches) if pitches else None,
+            "center_pitch_relations": (
+                dominant_pitch["relations"] if dominant_pitch is not None else _representative_relations(pitches)
+            ),
+            "element_angle": element_angle,
+            "gap_angle": gap_angle,
+            "center_pitch_angle": center_pitch_angle,
             "verification_status": "REVIEW_CANDIDATE",
         })
 
     patterns.sort(key=lambda item: float(item["reference_radius"]))
     for index, pattern in enumerate(patterns, start=1):
         pattern["id"] = f"radial_pattern_band_{index:02d}"
+        pattern["band_index"] = index
         pattern["radial_role"] = (
             "INNER_HUB_SLOT_PATTERN"
             if index == 1
@@ -288,57 +541,113 @@ def detect_radial_pattern_bands(view: dict[str, Any]) -> dict[str, Any]:
             pattern["half_gap_relations"] = []
             pattern["half_gap_angle"] = None
 
+    phase_offsets = _detect_band_phase_offsets(patterns)
+
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "method": METHOD,
         "resolved": bool(patterns),
         "center": list(center),
         "candidate_line_count": len(candidates),
         "pattern_count": len(patterns),
         "patterns": patterns,
+        "phase_offsets": phase_offsets,
     }
 
 
 def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) -> list[dict[str, Any]]:
-    """Build candidate angular dimension rules from detected concentric radial bands."""
-    rules = []
-    for pattern in result.get("patterns") or []:
+    """Build candidate angular dimension rules from ALL detected concentric radial bands."""
+    rules: list[dict[str, Any]] = []
+    for index, pattern in enumerate(result.get("patterns") or [], start=1):
         role = str(pattern["radial_role"])
+        pitch_cnt = int(pattern.get("pitch_pattern_count") or pattern.get("repetition_count") or 1)
+        gap_cnt = int(pattern.get("gap_pattern_count") or pattern.get("repetition_count") or 1)
+        elem_cnt = int(pattern.get("element_pattern_count") or pattern.get("repetition_count") or 1)
+        ref_r = float(pattern.get("reference_radius") or 0.0)
+
         if role == "INNER_HUB_SLOT_PATTERN":
             specifications = (
-                ("inner_hub_slots.pitch_angle", "hub_radial_partition.center_pitch_angle", "內圈凹槽中心節距角", "center_pitch_angle"),
-                ("inner_hub_slots.element_angle", "hub_radial_partition.element_angle", "內圈單槽角寬", "element_angle"),
+                ("inner_hub_slots.pitch_angle", "hub_radial_partition.center_pitch_angle", "內圈凹槽中心節距角", "center_pitch_angle", pitch_cnt, "RADIAL_BAND_PITCH_ANGLE", False),
+                ("inner_hub_slots.element_angle", "hub_radial_partition.element_angle", "內圈單槽角寬", "element_angle", elem_cnt, "RADIAL_SLOT_ELEMENT_ANGLE", True),
             )
+            group_id = "inner_hub_slots"
         elif role == "OUTER_ANNULAR_SLOT_PATTERN":
             specifications = (
-                ("outer_annular_slots.full_angle", "circumferential_slot_pattern.gap_angle", "外圈凹槽角寬", "gap_angle"),
-                ("outer_annular_slots.half_angle", "circumferential_slot_pattern.half_gap_angle", "外圈凹槽半角", "half_gap_angle"),
+                ("outer_annular_slots.full_angle", "circumferential_slot_pattern.gap_angle", "外圈凹槽角寬", "gap_angle", gap_cnt, "RADIAL_SLOT_WIDTH_ANGLE", False),
+                ("outer_annular_slots.half_angle", "circumferential_slot_pattern.half_gap_angle", "外圈凹槽半角", "half_gap_angle", 1, "RADIAL_SLOT_HALF_ANGLE", False),
+                ("outer_annular_slots.pitch_angle", "hub_radial_partition.center_pitch_angle", "外圈凹槽中心節距角", "center_pitch_angle", pitch_cnt, "RADIAL_BAND_PITCH_ANGLE", False),
             )
+            group_id = "outer_annular_slots"
         else:
-            continue
-        for rule_id, semantic, name, value_key in specifications:
+            # Preserve ALL intermediate concentric radial bands (never drop intermediate bands!)
+            band_tag = f"radial_band_{index:02d}"
+            specifications = (
+                (f"{band_tag}.pitch_angle", "hub_radial_partition.center_pitch_angle", f"中圈徑向槽節距角 #{index}", "center_pitch_angle", pitch_cnt, "RADIAL_BAND_PITCH_ANGLE", False),
+                (f"{band_tag}.gap_angle", "circumferential_slot_pattern.gap_angle", f"中圈徑向槽角寬 #{index}", "gap_angle", gap_cnt, "RADIAL_SLOT_WIDTH_ANGLE", True),
+            )
+            group_id = band_tag
+
+        for rule_id, semantic, name, value_key, raw_cnt, feature_type, opt_out in specifications:
             value = pattern.get(value_key)
             if value is None:
                 continue
-            prefix = f"{int(pattern['repetition_count'])}-" if rule_id.endswith("full_angle") else ""
+            val_f = float(value)
+            eff_cnt = 1 if rule_id.endswith("half_angle") else enforce_physical_pattern_count(raw_cnt, val_f)
+            prefix = f"{eff_cnt}-" if (eff_cnt >= 2 and (rule_id.endswith("full_angle") or rule_id.endswith("pitch_angle") or rule_id.endswith("gap_angle"))) else ""
             rules.append({
                 "rule_id": rule_id,
-                "feature_group_id": "outer_annular_slots" if role == "OUTER_ANNULAR_SLOT_PATTERN" else "inner_hub_slots",
+                "feature_group_id": group_id,
+                "feature_type": feature_type,
                 "pattern_id": pattern["id"],
                 "pattern_role": role,
-                "name": f"{name} {prefix}{float(value):.2f}°",
+                "band_index": index,
+                "reference_radius": ref_r,
+                "name": f"{name} {prefix}{val_f:.2f}°",
                 "category": "pattern_angle",
                 "dim_type": "ANGULAR",
                 "semantic": semantic,
-                "nominal_value": float(value),
-                "pattern_count": int(pattern["repetition_count"]),
+                "nominal_value": val_f,
+                "pattern_count": eff_cnt,
+                "cold_start_opt_out": opt_out,
                 "preferred_view": view_name,
                 "target_views": [view_name],
                 "views": [view_name],
-                "side": "BOTTOM",
+                "side": "BOTTOM" if role == "OUTER_ANNULAR_SLOT_PATTERN" else "TOP",
                 "renderer_contract": "ANGULAR_RELATION_RENDERER",
                 "verification_status": pattern["verification_status"],
             })
+
+    # Emit angular phase offset rules (datum-axis or inter-band phase shift)
+    for idx_ph, ph in enumerate(result.get("phase_offsets") or [], start=1):
+        val_f = float(ph.get("angle") or 0.0)
+        if val_f <= 0.5:
+            continue
+        ph_kind = str(ph.get("kind") or "DATUM_AXIS_PHASE_OFFSET")
+        label_zh = "徑向陣列基準偏角" if ph_kind == "DATUM_AXIS_PHASE_OFFSET" else "雙環徑向相位偏角"
+        rules.append({
+            "rule_id": f"radial_band_phase_{idx_ph:02d}",
+            "feature_group_id": "radial_phase_offsets",
+            "feature_type": "RADIAL_BAND_PHASE_ANGLE",
+            "pattern_id": str(ph.get("pattern_id") or ""),
+            "pattern_role": str(ph.get("pattern_role") or "INNER_HUB_SLOT_PATTERN"),
+            "band_index": idx_ph,
+            "reference_radius": float(ph.get("reference_radius") or 0.0),
+            "name": f"{label_zh} {val_f:.2f}°",
+            "category": "pattern_angle",
+            "dim_type": "ANGULAR",
+            "semantic": "radial_band.phase_offset_angle",
+            "nominal_value": val_f,
+            "pattern_count": 1,
+            "start_angle": float(ph.get("start_angle") or 0.0),
+            "end_angle": float(ph.get("end_angle") or val_f),
+            "cold_start_opt_out": True,
+            "preferred_view": view_name,
+            "target_views": [view_name],
+            "views": [view_name],
+            "side": "TOP",
+            "renderer_contract": "ANGULAR_RELATION_RENDERER",
+            "verification_status": "REVIEW_CANDIDATE",
+        })
     return rules
 
 

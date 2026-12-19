@@ -969,17 +969,29 @@ def extract_datum_feature_spans(
         central_axis = top_bore.axis_dir
 
     candidates: list[dict[str, Any]] = []
+    fine_candidates: list[dict[str, Any]] = []
     seen: set[tuple[int, int]] = set()
 
-    def _add_span(axis_i: int, p1: Vec3, p2: Vec3, dist: float, score: float, role: str, fids: list[str]) -> None:
-        if dist < 0.8 or abs(dist - size[axis_i]) < 0.25:
+    def _add_span(
+        axis_i: int,
+        p1: Vec3,
+        p2: Vec3,
+        dist: float,
+        score: float,
+        role: str,
+        fids: list[str],
+        *,
+        cold_start_opt_out: bool = False,
+    ) -> None:
+        if dist < 0.50 or abs(dist - size[axis_i]) < 0.25:
             return
         k = (axis_i, round(dist * 20))
         if k in seen:
             return
         seen.add(k)
         ax = tuple(1.0 if j == axis_i else 0.0 for j in range(3))
-        candidates.append({
+        is_fine = bool(cold_start_opt_out or dist < 1.50)
+        rec = {
             "axis_i": axis_i,
             "axis_dir": ax,
             "p1": p1,
@@ -988,7 +1000,12 @@ def extract_datum_feature_spans(
             "score": score,
             "role": role,
             "face_ids": fids,
-        })
+            "cold_start_opt_out": is_fine,
+        }
+        if is_fine:
+            fine_candidates.append(rec)
+        else:
+            candidates.append(rec)
 
     # A. Major planar ledges measured from outer datum planes (captures internal housing/hub step heights!)
     planes = [f for f in aag.faces.values() if f.surface_type == "PLANE" and f.outward_normal is not None and f.area >= 4.0]
@@ -1004,12 +1021,21 @@ def extract_datum_feature_spans(
             d_min = coord - bmin[axis_i]
             d_max = bmax[axis_i] - coord
             for d_val, bound_val in ((d_min, bmin[axis_i]), (d_max, bmax[axis_i])):
-                if 0.8 <= d_val <= size[axis_i] - 0.35:
+                if 0.50 <= d_val <= size[axis_i] - 0.35:
                     p1 = list(pf.center)
                     p2 = list(pf.center)
                     p1[axis_i] = bound_val
                     p2[axis_i] = coord
-                    _add_span(axis_i, tuple(p1), tuple(p2), d_val, pf.area * 1.2, "DATUM_STEP_SPAN", [pf.face_id])
+                    _add_span(
+                        axis_i,
+                        tuple(p1),
+                        tuple(p2),
+                        d_val,
+                        pf.area * 1.2,
+                        "DATUM_STEP_SPAN",
+                        [pf.face_id],
+                        cold_start_opt_out=(d_val < 1.50),
+                    )
 
             # Distance from central bore datum along lateral axes (sheet-metal datum A -> ear/edge coordinates!)
             if central_datum is not None and central_axis is not None and abs(central_axis[axis_i]) < 0.2:
@@ -1044,12 +1070,267 @@ def extract_datum_feature_spans(
                     p1[axis_i] = central_datum[axis_i]
                     _add_span(axis_i, tuple(p1), tuple(p2), d_h, sc, "DATUM_HOLE_COORD", fids)
 
+    # C. Fine coaxial cylindrical step / counterbore depths (0.50 <= depth < 1.50 mm, cold_start_opt_out=True)
+    #    Universal B-Rep detector for shallow blind counterbores, snap-fit seats, and stepped recesses.
+    for cyl in sorted(cylinders, key=lambda c: (-c.diameter, c.axial_length)):
+        if cyl.total_angular_span_deg < 270.0 or cyl.diameter < 2.0:
+            continue
+        if not (0.50 <= cyl.axial_length < 1.50):
+            continue
+        ax = cyl.axis_dir
+        dom_axis_i = max(range(3), key=lambda k: abs(ax[k]))
+        if abs(ax[dom_axis_i]) < 0.985:
+            continue
+        # Anchor directly on cylinder rim along radial offset so linear extension lines touch the step wall
+        seed = (1.0, 0.0, 0.0) if dom_axis_i != 0 else (0.0, 1.0, 0.0)
+        u_rad = _unit((
+            seed[1] * ax[2] - seed[2] * ax[1],
+            seed[2] * ax[0] - seed[0] * ax[2],
+            seed[0] * ax[1] - seed[1] * ax[0],
+        ))
+        p_lo = cyl.endpoint_3d(cyl.axial_min)
+        p_hi = cyl.endpoint_3d(cyl.axial_max)
+        p1_rim = (
+            p_lo[0] + cyl.radius * u_rad[0],
+            p_lo[1] + cyl.radius * u_rad[1],
+            p_lo[2] + cyl.radius * u_rad[2],
+        )
+        p2_rim = (
+            p_hi[0] + cyl.radius * u_rad[0],
+            p_hi[1] + cyl.radius * u_rad[1],
+            p_hi[2] + cyl.radius * u_rad[2],
+        )
+        score_c = (150.0 if cyl.is_concave else 90.0) + cyl.diameter * 4.0
+        _add_span(
+            dom_axis_i,
+            p1_rim,
+            p2_rim,
+            float(cyl.axial_length),
+            score_c,
+            "COAXIAL_FINE_STEP",
+            list(cyl.face_ids)[:4],
+            cold_start_opt_out=True,
+        )
+
     candidates.sort(key=lambda c: (-c["score"], c["distance"]))
+    fine_candidates.sort(key=lambda c: (-c["score"], c["distance"]))
+    merged = candidates[:max_spans] + fine_candidates[:10]
     out: list[dict[str, Any]] = []
-    for idx, c in enumerate(candidates[:max_spans], start=1):
+    for idx, c in enumerate(merged, start=1):
         c["id"] = f"datum_span_{idx:03d}"
         out.append(c)
     return out
+
+
+def extract_shallow_circular_features(
+    aag: BRepAAG,
+    cylinders: Sequence[LogicalCylinder],
+    conical_end_circles: Sequence[dict[str, Any]] = (),
+    primary_axis: Vec3 | None = None,
+    max_features: int = 12,
+) -> list[dict[str, Any]]:
+    """Universal extractor for shallow circular recesses/bosses and orbital pitch circles.
+
+    Captures two universal CAD patterns that standard deep-cylinder extractors skip:
+      1. Direct shallow circular recesses/bosses (cylinders with ``0.03 <= h < 0.50 mm``
+         and ``radius >= 2.5 mm``, or closed circular edges of ``radius >= 2.5 mm`` lying on
+         a planar face not already represented by a deeper cylinder).
+      2. Orbital pitch circle diameters (``PCD = 2 * r_offset``) of standalone shallow
+         off-axis circular recesses/marks/pins (``0.03 <= h <= 1.0 mm``, ``r_offset >= 2.5 mm``)
+         sitting on a rotationally symmetric hub face around the dominant coaxial axis.
+
+    All returned items carry ``cold_start_opt_out=True`` so they NEVER clutter blind
+    cold-start drawings, while remaining fully available for reference matching and manual UI pick.
+    """
+    out: list[dict[str, Any]] = []
+    seen_sigs: list[tuple[float, Vec3, Vec3]] = []  # (diameter, center, axis)
+
+    def _already_seen(diam: float, ctr: Vec3, ax: Vec3) -> bool:
+        for sd, sc, sax in seen_sigs:
+            if abs(sd - diam) <= max(0.06, diam * 0.01) and _axes_coaxial(sc, sax, ctr, ax, dist_tol=0.15):
+                return True
+        return False
+
+    # Deep cylinders (>= 0.50 mm) already represented by standard cylinder/annular/shaft extractors
+    deep_cyls = [c for c in cylinders if c.axial_length >= 0.50 and c.total_angular_span_deg >= 180.0]
+
+    def _covered_by_deep(diam: float, ctr: Vec3, ax: Vec3) -> bool:
+        for dc in deep_cyls:
+            if abs(dc.diameter - diam) <= max(0.06, diam * 0.012) and _axes_coaxial(
+                dc.axis_origin, dc.axis_dir, ctr, ax, dist_tol=max(0.10, dc.radius * 0.03)
+            ):
+                return True
+        for cec in conical_end_circles:
+            cd = float(cec.get("diameter") or 0.0)
+            cc = cec.get("center")
+            ca = cec.get("axis_dir")
+            if cc and ca and abs(cd - diam) <= max(0.06, diam * 0.012) and _axes_coaxial(
+                cc, ca, ctr, ax, dist_tol=max(0.10, cd * 0.02)
+            ):
+                return True
+        return False
+
+    # 1A. Shallow analytical cylindrical faces (0.03 <= axial_length < 0.50 mm, radius >= 2.5 mm)
+    for cyl in sorted(cylinders, key=lambda c: (-c.diameter, -c.axial_length)):
+        if cyl.radius < 2.5 or cyl.total_angular_span_deg < 240.0:
+            continue
+        if not (0.03 <= cyl.axial_length < 0.50):
+            continue
+        if primary_axis is not None and not _axes_parallel(cyl.axis_dir, primary_axis, cos_tol=0.95):
+            continue
+        if _covered_by_deep(cyl.diameter, cyl.center, cyl.axis_dir):
+            continue
+        if _already_seen(cyl.diameter, cyl.center, cyl.axis_dir):
+            continue
+        seen_sigs.append((cyl.diameter, cyl.center, cyl.axis_dir))
+        out.append({
+            "id": f"shallow_circ_{len(out) + 1:03d}",
+            "kind": "SHALLOW_CYLINDER",
+            "diameter": float(cyl.diameter),
+            "radius": float(cyl.radius),
+            "depth": float(cyl.axial_length),
+            "center": cyl.center,
+            "axis_dir": cyl.axis_dir,
+            "is_concave": bool(cyl.is_concave),
+            "face_ids": list(cyl.face_ids),
+            "cold_start_opt_out": True,
+        })
+
+    # 1B. Closed circular edges on planar faces (captures 0-depth split circular sketches / imprinted rims)
+    edge_groups: list[dict[str, Any]] = []
+    for edge in aag.edges:
+        if edge.curve_type != "CIRCLE" or not edge.circle_radius or not edge.circle_center:
+            continue
+        r = float(edge.circle_radius)
+        if r < 2.5:
+            continue
+        fa = aag.faces.get(edge.face_a)
+        fb = aag.faces.get(edge.face_b)
+        if fa is None or fb is None:
+            continue
+        plane = fa if fa.surface_type == "PLANE" else (fb if fb.surface_type == "PLANE" else None)
+        other = fb if plane is fa else fa
+        if plane is None or plane.outward_normal is None:
+            continue
+        # Skip edges whose adjacent face is a CONE (handled by conical_end_circles) or deep cylinder
+        if other.surface_type == "CONE":
+            continue
+        if other.surface_type == "CYLINDER" and float(other.axial_length or 0.0) >= 0.50:
+            continue
+        ax = _canonical_axis(plane.outward_normal)
+        if primary_axis is not None and not _axes_parallel(ax, primary_axis, cos_tol=0.95):
+            continue
+        c = edge.circle_center
+        placed = False
+        for g in edge_groups:
+            if g["solid_index"] != plane.solid_index:
+                continue
+            if abs(g["radius"] - r) <= max(0.04, r * 0.012) and _norm(_sub(g["center"], c)) <= max(0.08, r * 0.04):
+                g["total_arc_len"] += float(edge.length)
+                for fid in (plane.face_id, other.face_id):
+                    if fid not in g["face_ids"]:
+                        g["face_ids"].append(fid)
+                placed = True
+                break
+        if not placed:
+            edge_groups.append({
+                "solid_index": plane.solid_index,
+                "radius": r,
+                "diameter": 2.0 * r,
+                "center": c,
+                "axis_dir": ax,
+                "is_concave": bool(other.is_concave) if other.is_concave is not None else True,
+                "total_arc_len": float(edge.length),
+                "face_ids": [plane.face_id, other.face_id],
+            })
+
+    for g in sorted(edge_groups, key=lambda item: -item["diameter"]):
+        circum = 2.0 * math.pi * g["radius"]
+        if g["total_arc_len"] < circum * 0.85:
+            continue
+        if _covered_by_deep(g["diameter"], g["center"], g["axis_dir"]):
+            continue
+        if _already_seen(g["diameter"], g["center"], g["axis_dir"]):
+            continue
+        seen_sigs.append((g["diameter"], g["center"], g["axis_dir"]))
+        out.append({
+            "id": f"shallow_circ_{len(out) + 1:03d}",
+            "kind": "PLANAR_CIRCULAR_BOUNDARY",
+            "diameter": float(g["diameter"]),
+            "radius": float(g["radius"]),
+            "depth": 0.0,
+            "center": g["center"],
+            "axis_dir": g["axis_dir"],
+            "is_concave": bool(g["is_concave"]),
+            "face_ids": list(g["face_ids"]),
+            "cold_start_opt_out": True,
+        })
+
+    # 2. Orbital pitch circle diameter of standalone shallow off-axis circular recesses/marks
+    #    on rotationally symmetric parts (e.g. a Ø4 shallow mold/pin mark sitting at R=8 -> PCD Ø16.00)
+    best_coax: list[LogicalCylinder] = []
+    for cyl in cylinders:
+        if cyl.total_angular_span_deg < 200.0:
+            continue
+        if primary_axis is not None and not _axes_parallel(cyl.axis_dir, primary_axis, cos_tol=0.95):
+            continue
+        grp = [
+            other for other in cylinders
+            if other.total_angular_span_deg >= 200.0
+            and _axes_coaxial(cyl.axis_origin, cyl.axis_dir, other.axis_origin, other.axis_dir, dist_tol=0.15)
+        ]
+        if len(grp) > len(best_coax) or (
+            len(grp) == len(best_coax) and grp and sum(c.diameter for c in grp) > sum(c.diameter for c in best_coax)
+        ):
+            best_coax = grp
+
+    if len(best_coax) >= 2:
+        ax_dir = _canonical_axis(best_coax[0].axis_dir)
+        top_coax = sorted(best_coax, key=lambda c: (-c.diameter, -c.axial_length))[:4]
+        ax_orig = (
+            sum(c.axis_origin[0] for c in top_coax) / len(top_coax),
+            sum(c.axis_origin[1] for c in top_coax) / len(top_coax),
+            sum(c.axis_origin[2] for c in top_coax) / len(top_coax),
+        )
+        max_coax_r = max(c.radius for c in best_coax)
+        for cyl in cylinders:
+            if cyl.total_angular_span_deg < 270.0 or cyl.diameter < 1.5:
+                continue
+            if not (0.03 <= cyl.axial_length <= 0.60):
+                continue
+            if not _axes_parallel(cyl.axis_dir, ax_dir, cos_tol=0.96):
+                continue
+            r_orb = _point_line_distance(cyl.center, ax_orig, ax_dir)
+            if r_orb < 2.5 or r_orb >= max_coax_r * 0.95:
+                continue
+            orb_d = 2.0 * r_orb
+            # Center on dominant axis at the recess's axial station
+            z_stat = _dot(_sub(cyl.center, ax_orig), ax_dir)
+            orb_ctr = (
+                ax_orig[0] + z_stat * ax_dir[0],
+                ax_orig[1] + z_stat * ax_dir[1],
+                ax_orig[2] + z_stat * ax_dir[2],
+            )
+            if _covered_by_deep(orb_d, orb_ctr, ax_dir):
+                continue
+            if _already_seen(orb_d, orb_ctr, ax_dir):
+                continue
+            seen_sigs.append((orb_d, orb_ctr, ax_dir))
+            out.append({
+                "id": f"shallow_circ_{len(out) + 1:03d}",
+                "kind": "ORBITAL_RECESS_PCD",
+                "diameter": float(orb_d),
+                "radius": float(r_orb),
+                "depth": float(cyl.axial_length),
+                "center": orb_ctr,
+                "axis_dir": ax_dir,
+                "is_concave": True,
+                "face_ids": list(cyl.face_ids),
+                "cold_start_opt_out": True,
+            })
+
+    out.sort(key=lambda item: (-item["diameter"], item["id"]))
+    return out[:max_features]
 
 
 def extract_all_primitives(
@@ -1065,6 +1346,9 @@ def extract_all_primitives(
     slot_cyl_ids = [cid for sl in oblong_slots for cid in sl.get("cylinder_ids", ())]
     hole_patterns = extract_hole_patterns(cylinders, skip_cylinder_ids=slot_cyl_ids)
     conical_end_circles = extract_conical_end_circles(aag, cylinders)
+    shallow_circles = extract_shallow_circular_features(
+        aag, cylinders, conical_end_circles=conical_end_circles, primary_axis=primary_axis
+    )
     revolved_ods = extract_revolved_envelope_od(shape, aag, cylinders, primary_axis=primary_axis)
     planar_angles = extract_planar_dihedral_angles(aag)
     datum_spans = extract_datum_feature_spans(aag, cylinders, hole_patterns)
@@ -1083,6 +1367,7 @@ def extract_all_primitives(
         "oblong_slots": oblong_slots,
         "hole_patterns": hole_patterns,
         "conical_end_circles": conical_end_circles,
+        "shallow_circles": shallow_circles,
         "revolved_ods": revolved_ods,
         "planar_angles": planar_angles,
         "datum_spans": datum_spans,

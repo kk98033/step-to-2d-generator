@@ -15,6 +15,7 @@ from .face_measurement import measure_faces
 from .intent_builder import _make_verified_intent, build_v3_analysis
 from .personalization_store import V3PersonalizationStore
 from .primitive_extractors import LogicalCylinder, merge_logical_cylinders
+from .radial_band_pattern_features import enforce_physical_pattern_count
 from .tolerance_engine import (
     FIT_FUNCTIONS,
     MATERIAL_PROCESSES,
@@ -541,7 +542,7 @@ class V3EngineService:
             detail_parts: list[str] = []
             if matched_prior is not None:
                 detail_parts.append(
-                    f"力致歷史 {matched_prior['drawing_count']}/{matched_prior['total_drawings']} 張 "
+                    f"歷史圖庫 {matched_prior['drawing_count']}/{matched_prior['total_drawings']} 張 "
                     f"({int(round(p_hist * 100))}%, {matched_prior_role})"
                 )
             if u_shown > 0:
@@ -583,7 +584,7 @@ class V3EngineService:
         total_auto_picked = 0
         picked_diams: list[tuple[float, tuple[float, float, float] | None]] = []
         picked_linears: list[tuple[float, tuple[float, float, float] | None]] = []
-        picked_angulars: list[tuple[str, float]] = []
+        picked_angulars: list[tuple[str, float, int]] = []
 
         for entry in pick_order:
             if total_auto_picked >= max_total_cap:
@@ -595,6 +596,10 @@ class V3EngineService:
             nom = round(float(it.get("nominal_value") or 0.0), 4)
             ax_v = _intent_axis_vec(it)
 
+            # GAP-05 / GAP-04: Never clutter blind cold-start drawings with opt-out micro-features
+            # (shallow recesses, fine axial steps <1.5mm, phase offsets) unless taught via personal habit.
+            if bool(it.get("cold_start_opt_out")) and not entry.get("habit"):
+                continue
             # P0-1: Never auto-select oblique non-orthogonal planar walls/spans
             if _is_oblique_planar_span(it):
                 continue
@@ -632,7 +637,8 @@ class V3EngineService:
                 ):
                     continue
             elif dim_type == "ANGULAR":
-                if any(pr == role_u and abs(nom - pn) <= 0.25 for pr, pn in picked_angulars):
+                it_pat_cur = int(it.get("pattern_count") or 1)
+                if any(pr == role_u and abs(nom - pn) <= 0.25 and pp == it_pat_cur for pr, pn, pp in picked_angulars):
                     continue
 
             used_in_role = role_picked_counts.get(role, 0)
@@ -655,7 +661,7 @@ class V3EngineService:
                 elif dim_type == "LINEAR":
                     picked_linears.append((nom, ax_v))
                 elif dim_type == "ANGULAR":
-                    picked_angulars.append((role_u, nom))
+                    picked_angulars.append((role_u, nom, int(it.get("pattern_count") or 1)))
 
         for entry in scored_entries:
             it = entry["it"]
@@ -956,7 +962,7 @@ class V3EngineService:
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
     ) -> dict[str, Any]:
-        """Safely map a Forcecon official historical drawing's extracted features & tolerances
+        """Safely map a company official historical drawing's extracted features & tolerances
         onto the current 3D model's verified V3 DimensionIntents (Tier A / B / C, 1-to-1 greedy).
         """
         hstore = self.tolerance._get_v3_hist_store()
@@ -1001,12 +1007,13 @@ class V3EngineService:
                 if str(sd.get("drawing_file") or "").upper() == df_match.upper() or str(sd.get("part_name") or "").upper() == stem_match:
                     drawing_sim = max(drawing_sim, float(sd.get("similarity") or 0.0))
 
-        # Deduplicate company cases by (dim_type, rounded nominal, tol_sig, is_reference):
+        # Deduplicate company cases by (dim_type, rounded nominal, pattern_key, tol_sig, is_reference):
         # - Exact duplicate callouts across two views collapse cleanly.
         # - Distinct tolerances on the same nominal BOTH survive so they bind 1-to-1 onto distinct 3D segments!
+        # - Multi-band angular patterns with the same nominal angle & different counts (e.g. 12-30° vs 10-30°) BOTH survive!
         # - Orthogonal twin-axis dimensions (e.g. square housing X & Y both 120.00 or 105.08) keep up to 2 instances!
         dedup_cases: list[dict[str, Any]] = []
-        seen_ck_counts: dict[tuple[str, float, str, bool], int] = {}
+        seen_ck_counts: dict[tuple[str, float, int, str, bool], int] = {}
         for c in raw_cases:
             c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
             nom = float(c.get("nominal_value") or 0.0)
@@ -1020,7 +1027,8 @@ class V3EngineService:
                 tol_sig = f"{c.get('fit_class') or ''}:{round(float(u),4) if u is not None else ''}/{round(float(l),4) if l is not None else ''}"
             else:
                 tol_sig = "REF" if is_ref else "GEN"
-            ck = (c_dt, round(nom, 2), tol_sig, is_ref)
+            pat_key = int(c.get("pattern_count") or 1) if c_dt == "ANGULAR" else 0
+            ck = (c_dt, round(nom, 2), pat_key, tol_sig, is_ref)
             prev_n = seen_ck_counts.get(ck, 0)
             # Allow 2 copies for large orthogonal linear spans (e.g. square housing W=H=120 or pitch X=Y=105.08)
             max_allowed = 2 if (c_dt == "LINEAR" and nom >= 25.0 and str(c.get("feature_role") or "") in ("overall_length", "overall_width", "hole_pitch", "planar_span")) else 1
@@ -1114,9 +1122,25 @@ class V3EngineService:
 
                 # Tier 0: ultra-tight compatible role + exact nominal (or <= 0.6° for angular)
                 ang_exact = (c_dt == "ANGULAR" and nom_err <= 0.6)
+                ang_pat_pen = 0.0
+                if ang_exact:
+                    c_pat = int(c.get("pattern_count") or 1)
+                    i_pat = int(raw_it_g.get("pattern_count") or it.get("pattern_count") or 1)
+                    if c_pat == i_pat:
+                        ang_pat_pen = 0.0
+                    elif (c_pat >= 2) != (i_pat >= 2):
+                        # Strongly separate single half/phase angles (pat=1) from multi-slot patterns (pat>=2)
+                        ang_pat_pen = 0.08 + 0.005 * abs(c_pat - i_pat)
+                    else:
+                        ang_pat_pen = 0.015 + 0.004 * abs(c_pat - i_pat)
+                    # Gentle radial-band tie-breaker: larger pattern counts prefer outer bands (larger radius)
+                    ref_r_it = float(raw_it_g.get("reference_radius") or it.get("reference_radius") or 0.0)
+                    if ref_r_it > 0.0 and c_pat >= 2:
+                        # Prefer outer band slightly for higher counts (tiny tie-breaker < 0.002)
+                        ang_pat_pen += 0.0001 / max(ref_r_it, 1.0)
                 if (role_compat and nom_err <= tier0_tol) or ang_exact:
                     exact_candidates.append(
-                        (0, rel_err + 0.004 * role_rank + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
+                        (0, rel_err + 0.004 * role_rank + radial_wall_pen + ang_pat_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
                     )
                 # Tier 1: exact nominal match (relative-error-capped on small dims!)
                 elif (not is_linear_chamfer_pair and c_nom > 0.05 and nom_err <= tier1_tol) or (
@@ -1189,7 +1213,21 @@ class V3EngineService:
             raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
             src_pat = int(c.get("pattern_count") or 1)
             it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
-            eff_pat = max(src_pat, it_pat) if (src_pat >= 2 or it_pat >= 2) else 1
+            if i_dt_u == "ANGULAR":
+                if src_pat >= 2 and it_pat >= 2:
+                    eff_pat = enforce_physical_pattern_count(
+                        it_pat if it_pat == src_pat else src_pat,
+                        float(it["nominal_value"]),
+                    )
+                elif src_pat >= 2 or it_pat >= 2:
+                    eff_pat = enforce_physical_pattern_count(
+                        src_pat if src_pat >= 2 else it_pat,
+                        float(it["nominal_value"]),
+                    )
+                else:
+                    eff_pat = 1
+            else:
+                eff_pat = max(src_pat, it_pat) if (src_pat >= 2 or it_pat >= 2) else 1
             matched_items.append({
                 "intent_id": str(it["intent_id"]),
                 "intent_name": str(it["name"]),
