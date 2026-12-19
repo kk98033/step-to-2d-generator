@@ -43,6 +43,59 @@ _OVERALL_ENVELOPE_AXIS_MAP: dict[str, tuple[float, float, float]] = {
     "OVERALL_DEPTH_Z": (0.0, 0.0, 1.0),
 }
 
+_CANONICAL_VIEWS: tuple[str, ...] = (
+    "front", "back", "top", "bottom", "left", "right", "section",
+)
+
+
+def _normalize_canonical_view(raw_view: Any) -> str | None:
+    """Normalize a DB or request view_type string to one of the 7 canonical views."""
+    v = str(raw_view or "").strip().lower()
+    if not v or v in ("unknown", "none", "auto", "detail", "iso", "isometric"):
+        return None
+    if v in _CANONICAL_VIEWS:
+        return v
+    if "section" in v or v.startswith("sec"):
+        return "section"
+    for cand in ("front", "back", "top", "bottom", "left", "right"):
+        if cand in v:
+            return cand
+    return None
+
+
+def _derive_recommended_views(view_topology: dict[str, Any] | None) -> list[str]:
+    """Derive an ordered canonical list of views from DB reference view_topology metadata."""
+    if not isinstance(view_topology, dict) or not view_topology:
+        return ["front", "top", "right"]
+
+    found: set[str] = set()
+    for entry in (view_topology.get("views") or []):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("is_section"):
+            found.add("section")
+        else:
+            vt = _normalize_canonical_view(entry.get("view_type"))
+            if vt:
+                found.add(vt)
+    for cname in _CANONICAL_VIEWS:
+        if view_topology.get(f"has_{cname}"):
+            found.add(cname)
+
+    if not found:
+        return ["front", "top", "right"]
+    found.add("front")
+
+    # 4-view rotational impeller / rotor convention: front + right + back + section
+    ortho_found = found - {"section"}
+    if ortho_found == {"front", "right", "back"}:
+        ordered = ["front", "right", "back"]
+    else:
+        ordered = [v for v in ("front", "back", "top", "bottom", "left", "right") if v in ortho_found]
+    if "section" in found:
+        ordered.append("section")
+    return ordered
+
 
 def _intent_axis_vec(
     it: dict[str, Any],
@@ -1228,6 +1281,37 @@ class V3EngineService:
                     eff_pat = 1
             else:
                 eff_pat = max(src_pat, it_pat) if (src_pat >= 2 or it_pat >= 2) else 1
+            src_vt = _normalize_canonical_view(c.get("view_type"))
+            cpk_sym_raw = str(c.get("cpk_symbol") or "").strip()
+            cpk_mkr_raw = str(c.get("cpk_marker") or "").strip()
+            if not cpk_sym_raw and cpk_mkr_raw and (
+                (cpk_mkr_raw.startswith("<") and cpk_mkr_raw.endswith(">"))
+                or (cpk_mkr_raw.startswith("(") and cpk_mkr_raw.endswith(")"))
+            ):
+                cpk_sym_raw = cpk_mkr_raw
+            cpk_sym: str | None = cpk_sym_raw or None
+            is_crit_cpk = bool(c.get("is_critical_cpk") or bool(cpk_sym))
+
+            # GAP-03: Route each matched feature to its DB source_view_type whenever valid on the intent!
+            it_avail_views = [
+                str(v).lower()
+                for v in (
+                    raw_it.get("available_views")
+                    or it.get("available_views")
+                    or list((raw_it.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+                )
+            ]
+            default_view = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
+            routed_view = default_view
+            if src_vt:
+                if src_vt in it_avail_views:
+                    routed_view = src_vt
+                elif src_vt == "section" and (
+                    str(it.get("measurement_role") or "").upper() == "REVOLVED_ENVELOPE_OD"
+                    or any(sv in it_avail_views for sv in ("right", "left", "top", "bottom"))
+                ):
+                    routed_view = "section"
+
             matched_items.append({
                 "intent_id": str(it["intent_id"]),
                 "intent_name": str(it["name"]),
@@ -1236,7 +1320,8 @@ class V3EngineService:
                 "dim_type": str(it.get("dim_type") or ""),
                 "prefix": str(it.get("default_prefix") or ""),
                 "pattern_count": eff_pat,
-                "view": str(raw_it.get("preferred_view") or it.get("preferred_view") or "front"),
+                "view": routed_view,
+                "source_view_type": src_vt,
                 "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
                 "source_case_id": str(c.get("case_id") or ""),
                 "source_role": str(c.get("feature_role") or ""),
@@ -1247,8 +1332,9 @@ class V3EngineService:
                 "match_label": tier_label,
                 "has_explicit_tol": has_tol,
                 "is_reference": is_ref,
-                "is_critical_cpk": bool(c.get("is_critical_cpk")),
-                "cpk_marker": str(c.get("cpk_marker") or ""),
+                "is_critical_cpk": is_crit_cpk,
+                "cpk_marker": cpk_mkr_raw,
+                "cpk_symbol": cpk_sym,
                 "evidence_tier": str(c.get("evidence_tier") or ""),
                 "tolerance_config": tol_cfg,
                 "tolerance_str": tol_str,
@@ -1576,6 +1662,7 @@ class V3EngineService:
                 "prefix": str(it_obj.get("default_prefix") or ""),
                 "pattern_count": it_pat_s,
                 "view": str(raw_it_s.get("preferred_view") or it_obj.get("preferred_view") or "front"),
+                "source_view_type": None,
                 "side": str(raw_it_s.get("default_side") or it_obj.get("default_side") or "TOP"),
                 "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
                 "source_role": str(donor_case.get("feature_role") or mr_s) if donor_case else mr_s,
@@ -1588,6 +1675,7 @@ class V3EngineService:
                 "is_reference": False,
                 "is_critical_cpk": False,
                 "cpk_marker": "",
+                "cpk_symbol": None,
                 "evidence_tier": str(donor_case.get("evidence_tier") or "SEMANTIC_CORE") if donor_case else "SEMANTIC_CORE",
                 "tolerance_config": tol_cfg_s,
                 "tolerance_str": tol_str_s,
@@ -1808,6 +1896,40 @@ class V3EngineService:
         ui_mat = _HIST_MAT_TO_UI_MAT.get(hist_mat, "")
         df = str(d_meta.get("drawing_file") or drawing_ref)
         stem = Path(df).stem
+        full_meta: dict[str, Any] = {}
+        try:
+            full_meta = hstore.get_drawing_metadata(df) or {}
+        except Exception:
+            full_meta = {}
+        ref_view_topology = full_meta.get("view_topology") or d_meta.get("view_topology") or {}
+        if not isinstance(ref_view_topology, dict):
+            ref_view_topology = {}
+        recommended_views = _derive_recommended_views(ref_view_topology)
+        gen_tol_table = full_meta.get("general_tolerance_table") or d_meta.get("general_tolerance_table") or []
+        if not isinstance(gen_tol_table, list):
+            gen_tol_table = []
+        raw_callouts = full_meta.get("process_callouts") or d_meta.get("process_callouts") or []
+        proc_callouts: list[dict[str, Any]] = []
+        if isinstance(raw_callouts, list):
+            for c_obj in raw_callouts:
+                if isinstance(c_obj, dict) and str(c_obj.get("text") or "").strip():
+                    proc_callouts.append({
+                        "text": str(c_obj.get("text") or "").strip(),
+                        "view_type": _normalize_canonical_view(c_obj.get("view_type")) or "front",
+                        "x": c_obj.get("x"),
+                        "y": c_obj.get("y"),
+                        "leader_tip": c_obj.get("leader_tip"),
+                        "layer": str(c_obj.get("layer") or "DIM"),
+                    })
+                elif isinstance(c_obj, str) and c_obj.strip():
+                    proc_callouts.append({
+                        "text": c_obj.strip(),
+                        "view_type": "front",
+                        "x": None,
+                        "y": None,
+                        "leader_tip": None,
+                        "layer": "DIM",
+                    })
         return {
             "drawing_file": df,
             "part_name": stem,
@@ -1817,10 +1939,14 @@ class V3EngineService:
             "material_raw": str(d_meta.get("material_raw") or ""),
             "material_process_ui": ui_mat,
             "drawn_by": str(d_meta.get("drawn_by") or ""),
-            "process_callouts": list(d_meta.get("process_callouts") or []),
+            "reference_view_topology": ref_view_topology,
+            "recommended_views": recommended_views,
+            "general_tolerance_table": gen_tol_table,
+            "process_callouts": proc_callouts,
             "matched_count": len(matched_items),
             "unmatched_count": len(unmatched_cases),
             "matched_items": matched_items,
+            "matched": matched_items,
             "unmatched_cases": unmatched_cases,
         }
 
@@ -1838,6 +1964,11 @@ class V3EngineService:
         include_section: bool = False,
         simplified_views: bool = False,
         archive_to_personal: bool = False,
+        enabled_views: Sequence[str] | None = None,
+        render_theme: str = "dark",
+        reference_drawing_file: str | None = None,
+        general_tolerance_table: Sequence[dict[str, Any]] | None = None,
+        approved_process_callouts: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         key = str(Path(step_path).resolve())
         enriched_analysis = self.load_and_analyse(
@@ -1847,6 +1978,22 @@ class V3EngineService:
         mat_entry = MATERIAL_PROCESSES.get(material_process, {})
         mat_label = mat_entry.get("dxf_label") or mat_entry.get("label") or material_process
         render_id = output_dir.name
+
+        # Auto-inherit metadata from reference_drawing_file when caller omits explicit tables/views
+        eff_enabled_views = list(enabled_views) if enabled_views else None
+        eff_gen_tol = list(general_tolerance_table) if general_tolerance_table else None
+        if reference_drawing_file:
+            hstore = self.tolerance._get_v3_hist_store()
+            if hstore is not None:
+                try:
+                    ref_meta = hstore.get_drawing_metadata(str(reference_drawing_file).strip()) or {}
+                    if eff_gen_tol is None and ref_meta.get("general_tolerance_table"):
+                        eff_gen_tol = list(ref_meta["general_tolerance_table"])
+                    if eff_enabled_views is None and ref_meta.get("view_topology"):
+                        eff_enabled_views = _derive_recommended_views(ref_meta["view_topology"])
+                except Exception:
+                    pass
+
         result = render_v3_drawing(
             shape,
             aag,
@@ -1858,6 +2005,10 @@ class V3EngineService:
             drawing_notes=drawing_notes,
             include_section=include_section,
             simplified_views=simplified_views,
+            enabled_views=eff_enabled_views,
+            render_theme=render_theme,
+            general_tolerance_table=eff_gen_tol,
+            approved_process_callouts=approved_process_callouts,
         )
 
         archived_cases = []

@@ -1,4 +1,4 @@
-"""Production FastAPI router integrating top-level `drawing_v3_aag` into Forcecon `web_app`.
+"""Production FastAPI router integrating top-level `drawing_v3_aag` into CAD `web_app`.
 
 Key production invariants:
 1. Imports strictly from top-level `drawing_v3_aag` (zero `experimental_lab` runtime dependency).
@@ -632,6 +632,16 @@ def render_drawing_v3(
     out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    render_theme_raw = str(body.get("render_theme") or "dark").strip().lower()
+    render_theme = "light" if render_theme_raw == "light" else "dark"
+    enabled_views_raw = body.get("enabled_views")
+    enabled_views = list(enabled_views_raw) if isinstance(enabled_views_raw, (list, tuple)) and len(enabled_views_raw) > 0 else None
+    ref_dwg_file = str(body.get("reference_drawing_file") or "").strip() or None
+    gen_tol_raw = body.get("general_tolerance_table")
+    gen_tol_table = list(gen_tol_raw) if isinstance(gen_tol_raw, list) and len(gen_tol_raw) > 0 else None
+    callouts_raw = body.get("approved_process_callouts")
+    approved_callouts = list(callouts_raw) if isinstance(callouts_raw, list) and len(callouts_raw) > 0 else None
+
     def _work():
         return svc.render_and_optionally_archive(
             stp_path,
@@ -645,6 +655,11 @@ def render_drawing_v3(
             include_section=bool(body.get("include_section", False)),
             simplified_views=bool(body.get("simplified_views", False)),
             archive_to_personal=bool(body.get("archive_to_personal", False)),
+            enabled_views=enabled_views,
+            render_theme=render_theme,
+            reference_drawing_file=ref_dwg_file,
+            general_tolerance_table=gen_tol_table,
+            approved_process_callouts=approved_callouts,
         )
 
     res = _run_with_capacity_slot(
@@ -656,10 +671,23 @@ def render_drawing_v3(
     )
 
     files_urls: Dict[str, str] = {}
-    for key, fname in (("dxf", "v3_multiview.dxf"), ("svg", "v3_multiview.svg"), ("pdf", "v3_multiview.pdf"), ("png", "v3_multiview.png")):
+    for key, fname in (
+        ("dxf", "v3_multiview.dxf"),
+        ("svg", "v3_multiview.svg"),
+        ("pdf", "v3_multiview.pdf"),
+        ("png", "v3_multiview.png"),
+        ("png_dark", "v3_multiview_dark.png"),
+        ("png_light", "v3_multiview_light.png"),
+    ):
         fp = out_dir / fname
         if fp.is_file():
             files_urls[key] = _file_url_from_output(bridge, fp)
+
+    eff_theme = str(res.get("render_theme") or render_theme)
+    rendered_views = list(res.get("rendered_views") or res.get("views") or [])
+    png_dark_url = files_urls.get("png_dark") or files_urls.get("png") or ""
+    png_light_url = files_urls.get("png_light") or files_urls.get("png") or ""
+    png_url = files_urls.get("png") or (png_dark_url if eff_theme == "dark" else png_light_url)
 
     return {
         "success": bool(res.get("success", True)),
@@ -669,7 +697,12 @@ def render_drawing_v3(
         "part_id": part_id,
         "part_name": str(body.get("part_name") or part_id),
         "files": files_urls,
-        "views": res.get("views"),
+        "png_url": png_url,
+        "png_dark_url": png_dark_url,
+        "png_light_url": png_light_url,
+        "render_theme": eff_theme,
+        "rendered_views": rendered_views,
+        "views": rendered_views,
         "paper_scale": res.get("paper_scale"),
         "paper_scale_label": res.get("paper_scale_label"),
         "layout_strategy": res.get("layout_strategy"),
