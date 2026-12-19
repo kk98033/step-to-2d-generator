@@ -564,6 +564,15 @@ class V3EngineService:
         }
         tier_c_rel_cap = 0.08 if drawing_sim >= 0.80 else 0.22
 
+        part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
+        p_ax_raw = (analysis.get("classification") or {}).get("primary_axis")
+        p_ax_vec = (
+            (float(p_ax_raw[0]), float(p_ax_raw[1]), float(p_ax_raw[2]))
+            if (p_ax_raw and len(p_ax_raw) == 3)
+            else None
+        )
+        _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
+
         candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
         for ci, c in enumerate(dedup_cases):
             c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
@@ -587,6 +596,24 @@ class V3EngineService:
                 # Guard: never map axial overall_height to a radial hole coordinate (e.g. 4.35 height -> 4.33 radial hole!)
                 if c_role == "overall_height" and i_role == "DATUM_HOLE_COORD":
                     continue
+                # Guard: on circular rotational parts (impellers/casings/shafts), never map axial height/depth
+                # roles onto radial/oblique in-plane planar spans or redundant rectangular X/Y envelopes.
+                if _is_rot_family:
+                    if part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and i_role in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y"):
+                        continue
+                    if c_role in ("hole_depth", "step_height", "overall_height") and i_role == "PLANAR_WALL_THICKNESS":
+                        raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
+                        it_ax = raw_it_g.get("axis_dir") or it.get("axis_dir")
+                        if p_ax_vec and it_ax and len(it_ax) == 3:
+                            dot_pa = abs(
+                                float(it_ax[0]) * p_ax_vec[0]
+                                + float(it_ax[1]) * p_ax_vec[1]
+                                + float(it_ax[2]) * p_ax_vec[2]
+                            )
+                            if dot_pa < 0.65:
+                                continue
+                        elif str(raw_it_g.get("preferred_view") or it.get("preferred_view") or "").lower() in ("front", "back"):
+                            continue
                 # Tier 0: ultra-tight compatible role + exact nominal (<= 0.04mm or 1.0%, or <= 0.5° for angular)
                 ang_exact = (c_dt == "ANGULAR" and nom_err <= 0.6)
                 if (role_compat and nom_err <= max(0.04, i_nom * 0.01)) or ang_exact:
@@ -983,6 +1010,9 @@ class V3EngineService:
                 "REVOLVED_ENVELOPE_OD", "HOLE_PATTERN_DIAMETER", "HOLE_PATTERN_PITCH",
                 "HOLE_PATTERN_PCD", "HOLE_PATTERN_ANGLE",
             }
+            if part_fam_cur in ("IMPELLER_BLADE", "SHAFT"):
+                core_roles.discard("OVERALL_WIDTH_X")
+                core_roles.discard("OVERALL_HEIGHT_Y")
             supp_added = 0
             supp_wall_added = 0
             supp_cap = 8 if drawing_sim < 0.80 else 6
@@ -993,6 +1023,12 @@ class V3EngineService:
                 if mr not in core_roles:
                     continue
                 if mr == "PLANAR_WALL_THICKNESS":
+                    if _is_rot_family:
+                        raw_it_w = raw_intents_by_id.get(str(it["intent_id"]), it)
+                        w_ax = raw_it_w.get("axis_dir") or it.get("axis_dir")
+                        if p_ax_vec and w_ax and len(w_ax) == 3:
+                            if abs(float(w_ax[0]) * p_ax_vec[0] + float(w_ax[1]) * p_ax_vec[1] + float(w_ax[2]) * p_ax_vec[2]) < 0.65:
+                                continue
                     if supp_wall_added >= 1:
                         continue
                     supp_wall_added += 1

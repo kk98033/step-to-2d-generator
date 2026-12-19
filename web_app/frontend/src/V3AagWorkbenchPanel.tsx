@@ -236,6 +236,8 @@ export function V3AagWorkbenchPanel({
     try {
       const res = await analyseV3Part(modelId, partId, selectedCustomerId || null);
       setAnalysis(res);
+      const fam = res.classification?.part_family;
+      setIncludeSection(fam === 'CASING_RING' || fam === 'IMPELLER_BLADE');
       const intents = res.intents || [];
       const defaultSelected = new Set<string>();
       const initOverrides: Record<string, IntentOverride> = {};

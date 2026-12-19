@@ -574,6 +574,7 @@ def _draw_polygon_hatch_45(
     ox: float,
     oy: float,
     spacing: float = 1.4,
+    clip_x_band: tuple[float, float] | None = None,
 ) -> int:
     """Draw crisp ISO 45-degree clipped cross-section hatch lines inside closed 2D loops (even-odd fill rule)."""
     if not loops:
@@ -616,6 +617,20 @@ def _draw_polygon_hatch_45(
             # Rotate back by +45 deg
             xa, ya = c45 * (ua - v_cur), c45 * (ua + v_cur)
             xb, yb = c45 * (ub - v_cur), c45 * (ub + v_cur)
+            if clip_x_band is not None:
+                xlo, xhi = clip_x_band[0] + ox, clip_x_band[1] + ox
+                if xa > xb:
+                    xa, ya, xb, yb = xb, yb, xa, ya
+                if xb <= xlo or xa >= xhi:
+                    continue
+                if xa < xlo and xb > xa:
+                    t0 = (xlo - xa) / (xb - xa)
+                    xa, ya = xlo, ya + t0 * (yb - ya)
+                if xb > xhi and xb > xa:
+                    t1 = (xhi - xa) / (xb - xa)
+                    xb, yb = xhi, ya + t1 * (yb - ya)
+                if math.hypot(xb - xa, yb - ya) < 0.15:
+                    continue
             msp.add_line((xa, ya), (xb, yb), dxfattribs={"layer": "SECTION_HATCH"})
             count += 1
         v_cur += step
@@ -958,32 +973,58 @@ def _build_universal_section_view(
         hatch_loops: list[list[tuple[float, float]]] = []
         try:
             cut_pln = gp_Pln(gp_Pnt(cx, cy, cz), gp_Dir(*vnorm))
-            sec_algo = BRepAlgoAPI_Section(target_for_cut, cut_pln, False)
-            sec_algo.Approximation(True)
-            sec_algo.Build()
-            if sec_algo.IsDone() and not sec_algo.Shape().IsNull():
-                raw_segs: list[list[tuple[float, float]]] = []
-                exp = TopExp_Explorer(sec_algo.Shape(), TopAbs_EDGE)
-                while exp.More():
-                    e = topods.Edge(exp.Current())
-                    exp.Next()
+
+            def _extract_hatch_loops(src_shape: Any, clip_hub_r: float | None = None) -> list[list[tuple[float, float]]]:
+                sa = BRepAlgoAPI_Section(src_shape, cut_pln, False)
+                sa.Approximation(True)
+                sa.Build()
+                if not (sa.IsDone() and not sa.Shape().IsNull()):
+                    return []
+                segs: list[list[tuple[float, float]]] = []
+                exp_s = TopExp_Explorer(sa.Shape(), TopAbs_EDGE)
+                while exp_s.More():
+                    e_s = topods.Edge(exp_s.Current())
+                    exp_s.Next()
                     try:
-                        c = BRepAdaptor_Curve(e)
-                        t0, t1 = c.FirstParameter(), c.LastParameter()
+                        c_s = BRepAdaptor_Curve(e_s)
+                        t0, t1 = c_s.FirstParameter(), c_s.LastParameter()
                         if not (math.isfinite(t0) and math.isfinite(t1)):
                             continue
                         n_s = 2 if abs(t1 - t0) < 1e-3 else 10
-                        pts2d = [project_point((c.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).X(),
-                                                c.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).Y(),
-                                                c.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).Z()), sec_view)
-                                 for k in range(n_s)]
+                        pts3d = [
+                            (
+                                c_s.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).X(),
+                                c_s.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).Y(),
+                                c_s.Value(t0 + (t1 - t0) * k / max(1, n_s - 1)).Z(),
+                            )
+                            for k in range(n_s)
+                        ]
+                        if clip_hub_r is not None and ax_unit is not None:
+                            # Keep only cross-section segments inside the hub envelope (never hatch outer blades)
+                            mid3 = pts3d[len(pts3d) // 2]
+                            dx, dy, dz = mid3[0] - cx, mid3[1] - cy, mid3[2] - cz
+                            zp = dx * ax_unit[0] + dy * ax_unit[1] + dz * ax_unit[2]
+                            r_mid = math.sqrt((dx - zp * ax_unit[0]) ** 2 + (dy - zp * ax_unit[1]) ** 2 + (dz - zp * ax_unit[2]) ** 2)
+                            if r_mid > clip_hub_r:
+                                continue
+                        pts2d = [project_point(p3, sec_view) for p3 in pts3d]
                         if len(pts2d) >= 2 and math.hypot(pts2d[0][0] - pts2d[-1][0], pts2d[0][1] - pts2d[-1][1]) > 1e-4:
-                            raw_segs.append(pts2d)
+                            segs.append(pts2d)
                     except Exception:
                         continue
-                hatch_loops = _chain_segments_to_loops(raw_segs, tol=0.14)
+                return _chain_segments_to_loops(segs, tol=0.14)
+
+            hatch_loops = _extract_hatch_loops(target_for_cut)
+            if not hatch_loops and target_for_cut is not shape:
+                hatch_loops = _extract_hatch_loops(shape)
         except Exception:
             hatch_loops = []
+
+        # Compute optional 2D X clip band for hub-only hatching on revolved bladed parts
+        hatch_clip_x_band: tuple[float, float] | None = None
+        if is_revolved_bladed and hub_max_r > 2.0:
+            c2d = project_point(cut_origin, sec_view)
+            hatch_clip_x_band = (c2d[0] - hub_max_r - 0.15, c2d[0] + hub_max_r + 0.15)
 
         # 6. Project cut solid (with HIDDEN lines strictly suppressed per ISO/CNS section standard!)
         sec_proj = _project_views_safe(vp, cut_shape, [sec_view])
@@ -1003,6 +1044,7 @@ def _build_universal_section_view(
             "cut_origin": cut_origin,
             "cut_normal": vnorm,
             "hatch_loops": hatch_loops,
+            "hatch_clip_x_band": hatch_clip_x_band,
             "is_revolved_bladed": is_revolved_bladed,
         }
     except Exception:
@@ -2201,7 +2243,14 @@ def render_v3_drawing(
                 h_loops = section_view_data.get("hatch_loops") or []
                 if h_loops:
                     h_spacing = max(0.85, min(2.4, max(pbox[2] - pbox[0], pbox[3] - pbox[1]) / 34.0))
-                    _draw_polygon_hatch_45(msp, h_loops, ox, oy, spacing=h_spacing)
+                    _draw_polygon_hatch_45(
+                        msp,
+                        h_loops,
+                        ox,
+                        oy,
+                        spacing=h_spacing,
+                        clip_x_band=section_view_data.get("hatch_clip_x_band"),
+                    )
                 _, c_vis = _draw_hlr_edges(msp, vd.get("visible") or [], ox, oy, "VISIBLE")
                 total_circle_arcs += c_vis
                 _draw_aag_centerlines(msp, cylinders, sec_proj_view or "right", pbox, ox, oy, paper_scale)
