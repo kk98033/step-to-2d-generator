@@ -2928,7 +2928,7 @@ def render_v3_drawing(
                         continue
                     drawn_linear_sigs.append((_orient, nom_val_r, _mx, _my, _tol_sig, _cur_iid, _cur_side))
                 side = thin_side_overrides.get(id(sel)) or str(sel.get("side") or intent.get("default_side") or "TOP").upper()
-                if sec_rot90:
+                if sec_rot90 and id(sel) not in thin_side_overrides:
                     side = {"RIGHT": "TOP", "LEFT": "BOTTOM", "TOP": "LEFT", "BOTTOM": "RIGHT"}.get(side, side)
                 if v == "section" and str(intent.get("measurement_role") or "").upper() == "REVOLVED_ENVELOPE_OD":
                     side = "BOTTOM" if intent.get("revolved_tag") == "bot_tip" else "TOP"

@@ -7,6 +7,7 @@ Strictly separate from legacy feature_case_base.json and user v3_personal.db.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import sqlite3
@@ -696,6 +697,8 @@ class HistoricalToleranceStoreV3:
                 for c in dcases
                 if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.4
             })
+            if not dwg_diams and not dwg_linears:
+                continue
 
             # 2. Primary Envelope Match (0.24): overall length/width/height & max OD envelope
             env_parts: List[float] = []
@@ -705,7 +708,8 @@ class HistoricalToleranceStoreV3:
                 if c.get("feature_role") in ("overall_length", "overall_width", "overall_height")
                 and float(c["nominal_value"]) >= 1.0
             ]
-            dwg_max_lin = max(overall_cands) if overall_cands else (max(dwg_linears) if dwg_linears else 0.0)
+            # Use true max linear span across all LINEAR dims so untagged overall spans are never truncated
+            dwg_max_lin = max(dwg_linears) if dwg_linears else (max(overall_cands) if overall_cands else 0.0)
             if dwg_max_lin > 0.5 and target_len > 0.5:
                 best_env_rel = abs(dwg_max_lin - target_len) / max(1.0, target_len)
                 if fam == "BLADE_IMPELLER" and target_h > 0.5:
@@ -742,8 +746,8 @@ class HistoricalToleranceStoreV3:
                         rel = best_err / max(1.0, dd)
                         per_d_scores.append(max(0.0, 1.0 - rel / 0.14) * w_d)
                 diam_sim_val = sum(per_d_scores) / max(1e-6, sum(per_d_weights))
-                d_cov = min(1.0, (len(matched_diams) + 0.6) / 2.6) if matched_diams else 0.35
-                score += 0.30 * diam_sim_val * (0.60 + 0.40 * d_cov)
+                d_cov = min(1.0, math.log1p(len(matched_diams)) / math.log1p(6.0)) if matched_diams else 0.30
+                score += 0.30 * diam_sim_val * (0.55 + 0.45 * d_cov)
                 if len(matched_diams) >= 5 and (len(matched_diams) / len(dwg_diams)) >= 0.70:
                     score += 0.18 * (len(matched_diams) / len(dwg_diams))
             elif not dwg_diams:
@@ -771,17 +775,27 @@ class HistoricalToleranceStoreV3:
             elif not dwg_linears:
                 score += 0.08
 
-            # 5. Universal Envelope Scale Gate: a Ø20mm small cup can NEVER score high against a 107mm cover!
+            # 5. Universal Smooth Envelope Scale Gate:
+            #    Continuous decay above 1.15x scale mismatch (gentle 1.15..1.35, steeper >1.35, floored at 0.20).
+            #    Using max(dwg_max_lin, dwg_max_d) protects envelope comparison even when a drawing omits an OD prefix.
             dwg_overall_env = max(dwg_max_lin, dwg_max_d)
-            if dwg_overall_env >= 2.0 and model_overall_env >= 2.0:
+            if dwg_overall_env >= 0.4 and model_overall_env >= 2.0:
                 env_ratio = max(dwg_overall_env, model_overall_env) / min(dwg_overall_env, model_overall_env)
-                if env_ratio > 1.65:
-                    scale_gate = max(0.22, (1.65 / env_ratio) ** 1.35)
+                if env_ratio > 1.15:
+                    if env_ratio <= 1.35:
+                        scale_gate = (1.15 / env_ratio) ** 0.75
+                    else:
+                        at_135 = (1.15 / 1.35) ** 0.75
+                        scale_gate = max(0.20, at_135 * ((1.35 / env_ratio) ** 1.45))
                     score *= scale_gate
 
+            # Guard ultra-sparse 1-2 dim drawings from outranking well-dimensioned geometric matches
+            if (len(dwg_diams) + len(dwg_linears)) < 3:
+                score *= 0.40
+
             # 6. Universal Process / Structural Subtype Compatibility Gate (pure geometry + DB process, ZERO filenames!):
-            #    Prevents thin sheet-metal stamping dishes/baseplates from matching 70-dim molded plastic housings,
-            #    and ensures thick square axial frames (e.g. 120x120x38) prioritize matching axial fan frames!
+            #    Prevents thin sheet-metal stamping dishes/baseplates from matching deep-cavity molded housings,
+            #    and ensures thick square axial frames prioritize matching axial fan frames.
             dwg_proc = str(dr["material_process"] or "UNKNOWN").upper()
             if fam_3d == "PLATE_HOUSING_BRACKET":
                 if is_thin_sheet_3d:
@@ -789,6 +803,46 @@ class HistoricalToleranceStoreV3:
                         score += 0.14
                     elif dwg_proc == "PLASTIC_INJECTION":
                         score *= 0.62 if len(dcases) >= 38 else 0.74
+                    # Thin stamped plate vs deep-cavity housing axial-height discrimination
+                    if 0.15 < target_h <= 2.5 and (target_len <= 0.0 or (target_h / max(target_len, 1e-6)) <= 0.068):
+                        deep_h_thresh = max(6.0, target_h * 2.5)
+                        excess_overall_h_thresh = max(4.0, target_h * 2.5)
+                        cavity_upper_bound = max(35.0, 0.45 * dwg_overall_env) if dwg_overall_env > 10.0 else 35.0
+                        overall_h_vals = [
+                            float(c["nominal_value"])
+                            for c in dcases
+                            if c.get("feature_role") == "overall_height" and float(c["nominal_value"]) >= 0.2
+                        ]
+                        # Note: on stamped sheet-metal plates, planar rib/slot offsets are often tagged step_height;
+                        # only treat step_height as deep-cavity axial height on non-sheet-metal (molded/machined) drawings.
+                        step_h_vals = (
+                            [
+                                float(c["nominal_value"])
+                                for c in dcases
+                                if c.get("feature_role") == "step_height"
+                                and 0.2 <= float(c["nominal_value"]) <= cavity_upper_bound
+                            ]
+                            if dwg_proc != "SHEET_METAL"
+                            else []
+                        )
+                        thin_wall_vals = [
+                            float(c["nominal_value"])
+                            for c in dcases
+                            if c.get("feature_role") in ("wall_thickness", "thickness", "overall_height", "step_height")
+                            and 0.15 <= float(c["nominal_value"]) <= 3.5
+                        ]
+                        has_matching_thin_h = any(
+                            abs(v - target_h) <= max(0.25, 0.35 * target_h)
+                            for v in thin_wall_vals
+                        )
+                        has_deep_cavity_h = any(v >= deep_h_thresh for v in (overall_h_vals + step_h_vals))
+                        has_excess_overall_h = any(v >= excess_overall_h_thresh for v in overall_h_vals)
+                        if has_deep_cavity_h and not has_matching_thin_h:
+                            score *= 0.72
+                        elif has_excess_overall_h and not has_matching_thin_h:
+                            score *= 0.85
+                        elif has_matching_thin_h and not has_deep_cavity_h:
+                            score += 0.05
                 elif is_axial_frame_3d:
                     # Thick square axial frame (h >= 14mm, w/L >= 0.88): strongly reward matching large-bore + thick-height frames
                     has_big_duct = (dwg_max_d >= 0.72 * target_len)
@@ -811,7 +865,7 @@ class HistoricalToleranceStoreV3:
                     else:
                         score *= 0.72
                 elif not is_axial_frame_3d:
-                    if fam == "CASING":
+                    if fam in ("CASING", "BRACKET", "PLATE"):
                         score += 0.06
                     elif fam == "COVER":
                         score *= 0.70
@@ -868,6 +922,7 @@ class HistoricalToleranceStoreV3:
                     "matched_diameters_count": len(matched_diams),
                     "total_diameters_count": len(dwg_diams),
                     "similarity": round(min(0.99, score), 3),
+                    "_raw_score": round(score, 6),
                     "cpk_count": cpk_cnt,
                     "verified_3d_count": v3d_cnt,
                     "selections": key_dims,
@@ -875,8 +930,11 @@ class HistoricalToleranceStoreV3:
                 }
             )
 
-        scored.sort(key=lambda x: (-x["similarity"], -x["matched_diameters_count"], -x["verified_3d_count"], x["part_name"]))
-        return scored[:limit]
+        scored.sort(key=lambda x: (-x["_raw_score"], -x["matched_diameters_count"], -x["verified_3d_count"], x["part_name"]))
+        top_items = scored[:limit]
+        for item in top_items:
+            item.pop("_raw_score", None)
+        return top_items
 
     # ------------------------------------------------------------------
     # Admin Knowledge-Base Management (Schemes, Import Batches, QA)
