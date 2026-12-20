@@ -58,6 +58,7 @@ import {
   type V3AnalysisResponse,
   type V3ApplyCompanyDrawingResponse,
   type V3CompanyMatchedItem,
+  type V3CompanyUnmatchedCase,
   type V3CustomerItem,
   type V3DimensionIntent,
   type V3FaceIndexedMesh,
@@ -96,6 +97,8 @@ interface IntentOverride {
   view?: string;
   views?: string[];
   side?: string;
+  placement_side?: string | null;
+  clock_angle_deg?: number | null;
   fit_function?: string;
   tolerance_config?: V3ToleranceConfig;
   cpk_symbol?: string | null;
@@ -214,6 +217,8 @@ interface PartCacheSnapshot {
   appliedGeneralTolTable: V3GeneralToleranceRow[] | null;
   appliedProcessCallouts: V3ProcessCalloutItem[];
   approvedProcessCalloutKeys: Set<string>;
+  appliedViewAlignmentPlan: Record<string, any> | null;
+  appliedUnmatchedCases: V3CompanyUnmatchedCase[];
   materialProcess: string;
   renderResult: V3RenderResult | null;
   v4Summary: {
@@ -238,6 +243,8 @@ function clonePartCacheSnapshot(s: PartCacheSnapshot): PartCacheSnapshot {
     appliedGeneralTolTable: s.appliedGeneralTolTable ? [...s.appliedGeneralTolTable] : null,
     appliedProcessCallouts: [...s.appliedProcessCallouts],
     approvedProcessCalloutKeys: new Set(s.approvedProcessCalloutKeys),
+    appliedViewAlignmentPlan: s.appliedViewAlignmentPlan ? { ...s.appliedViewAlignmentPlan } : null,
+    appliedUnmatchedCases: [...s.appliedUnmatchedCases],
     materialProcess: s.materialProcess,
     renderResult: s.renderResult,
     v4Summary: { ...s.v4Summary },
@@ -252,6 +259,8 @@ interface ComputedAppliedCompanyState {
   generalTolTable: V3GeneralToleranceRow[] | null;
   processCallouts: V3ProcessCalloutItem[];
   approvedCalloutKeys: Set<string>;
+  viewAlignmentPlan: Record<string, any> | null;
+  unmatchedCases: V3CompanyUnmatchedCase[];
   materialProcess: string;
   appliedRefDrawing: V3SimilarDrawing;
   chosenCount: number;
@@ -272,12 +281,21 @@ function computeAppliedCompanyState(
     prevMaterialProcess?: string;
   },
 ): ComputedAppliedCompanyState {
+  const mode = options.mode ?? 'replace';
   const allMatched = getMatchedItemsFromPreview(preview);
   const chosen = options.checkedIntentIds
     ? allMatched.filter((m) => options.checkedIntentIds!.has(m.intent_id))
     : allMatched;
 
-  const nextOverrides: Record<string, IntentOverride> = { ...(options.prevOverrides || {}) };
+  const nextOverrides: Record<string, IntentOverride> = {};
+  for (const [k, v] of Object.entries(options.prevOverrides || {})) {
+    if (mode === 'replace') {
+      const { placement_side: _ps, clock_angle_deg: _ca, ...rest } = v;
+      nextOverrides[k] = rest;
+    } else {
+      nextOverrides[k] = { ...v };
+    }
+  }
   const routedFeatureViews = new Set<string>();
 
   for (const m of chosen) {
@@ -305,6 +323,11 @@ function computeAppliedCompanyState(
       view: routedViews[0],
       views: routedViews,
       side: m.default_side || nextOverrides[m.intent_id]?.side,
+      placement_side: m.placement_side ?? null,
+      clock_angle_deg:
+        typeof m.clock_angle_deg === 'number' && Number.isFinite(m.clock_angle_deg)
+          ? m.clock_angle_deg
+          : null,
       cpk_symbol: cpkSym,
       is_critical_cpk: Boolean(m.is_critical_cpk || cpkSym),
       tolerance_config: isRef
@@ -313,7 +336,6 @@ function computeAppliedCompanyState(
     };
   }
 
-  const mode = options.mode ?? 'replace';
   const selectedIds =
     mode === 'replace'
       ? new Set(chosen.map((m) => m.intent_id))
@@ -355,6 +377,15 @@ function computeAppliedCompanyState(
       ? new Set(processCallouts.map((c, idx) => getProcessCalloutKey(c, idx)))
       : new Set<string>();
 
+  const viewAlignmentPlan =
+    preview.view_alignment_plan && typeof preview.view_alignment_plan === 'object'
+      ? preview.view_alignment_plan
+      : null;
+
+  const unmatchedCases = Array.isArray(preview.unmatched_cases)
+    ? [...preview.unmatched_cases]
+    : [];
+
   const materialProcess =
     preview.material_process_ui && analysisRes?.material_options?.[preview.material_process_ui]
       ? preview.material_process_ui
@@ -368,6 +399,8 @@ function computeAppliedCompanyState(
     generalTolTable,
     processCallouts,
     approvedCalloutKeys,
+    viewAlignmentPlan,
+    unmatchedCases,
     materialProcess,
     appliedRefDrawing: options.sourceDrawing,
     chosenCount: chosen.length,
@@ -387,6 +420,10 @@ function buildRenderSelections(
       view: views[0],
       views,
       side: ov.side || it.default_side,
+      ...(ov.placement_side ? { placement_side: ov.placement_side } : {}),
+      ...(typeof ov.clock_angle_deg === 'number' && Number.isFinite(ov.clock_angle_deg)
+        ? { clock_angle_deg: ov.clock_angle_deg }
+        : {}),
       fit_function: ov.fit_function || 'AUTO',
       tolerance_config: ov.tolerance_config,
       cpk_symbol: ov.cpk_symbol ?? null,
@@ -399,13 +436,145 @@ function buildRenderSelections(
 function buildApprovedCalloutsPayload(
   callouts: V3ProcessCalloutItem[],
   approvedKeys: Set<string>,
-): Array<{ text: string; view_type?: string }> {
+): Array<{
+  text: string;
+  view_type?: string;
+  rel_pos?: [number, number] | null;
+  rel_tip?: [number, number] | null;
+}> {
   return callouts
     .filter((c, idx) => approvedKeys.has(getProcessCalloutKey(c, idx)))
     .map((c) => ({
       text: c.text,
       ...(c.view_type ? { view_type: c.view_type } : {}),
+      ...(Array.isArray(c.rel_pos) && c.rel_pos.length === 2 ? { rel_pos: c.rel_pos } : {}),
+      ...(Array.isArray(c.rel_tip) && c.rel_tip.length === 2 ? { rel_tip: c.rel_tip } : {}),
     }));
+}
+
+function UnmatchedCaseRow({ item }: { item: V3CompanyUnmatchedCase }) {
+  const isUnmodeled = item.reason_code === 'UNMODELED_IN_3D';
+  const hasNearest =
+    typeof item.nearest_3d_nominal === 'number' && Number.isFinite(item.nearest_3d_nominal);
+  const nominalLabel = `${item.source_prefix || ''}${
+    item.source_nominal != null ? Number(item.source_nominal).toFixed(2) : '--'
+  }`;
+  const detailText = item.hint_text || item.reason || null;
+
+  return (
+    <div
+      style={{
+        fontSize: 10,
+        color: '#a3a3a3',
+        padding: '5px 7px',
+        background: '#141414',
+        border: `1px solid ${isUnmodeled ? '#78350f' : '#262626'}`,
+        borderRadius: 3,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 3,
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+        <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#e5e5e5' }}>
+          {nominalLabel}
+        </span>
+        <span
+          style={{
+            fontFamily: 'monospace',
+            fontSize: 9,
+            padding: '1px 5px',
+            borderRadius: 2,
+            background: '#262626',
+            border: '1px solid #404040',
+            color: item.has_explicit_tol ? '#86efac' : '#a3a3a3',
+          }}
+        >
+          {item.tolerance_str || '一般公差'}
+        </span>
+        {(item.dimension_category || item.source_role) && (
+          <span style={{ color: '#a3a3a3' }}>
+            {item.dimension_category || item.source_role}
+          </span>
+        )}
+        {item.is_critical_cpk && (
+          <span
+            style={{
+              fontSize: 9,
+              padding: '1px 4px',
+              borderRadius: 2,
+              background: '#2b2112',
+              border: '1px solid #d97706',
+              color: '#fde047',
+              fontFamily: 'monospace',
+              fontWeight: 700,
+            }}
+          >
+            CPK
+          </span>
+        )}
+        {isUnmodeled ? (
+          <span
+            style={{
+              fontSize: 9,
+              padding: '1px 5px',
+              borderRadius: 2,
+              background: '#2b2112',
+              border: '1px solid #d97706',
+              color: '#fcd34d',
+              fontFamily: 'monospace',
+              fontWeight: 700,
+            }}
+          >
+            UNMODELED_IN_3D
+          </span>
+        ) : item.reason_code ? (
+          <span
+            style={{
+              fontSize: 9,
+              padding: '1px 5px',
+              borderRadius: 2,
+              background: '#262626',
+              border: '1px solid #404040',
+              color: '#cbd5e1',
+              fontFamily: 'monospace',
+              fontWeight: 600,
+            }}
+          >
+            {item.reason_code}
+          </span>
+        ) : null}
+        {hasNearest && (
+          <span
+            style={{
+              fontSize: 9,
+              padding: '1px 5px',
+              borderRadius: 2,
+              background: '#172554',
+              border: '1px solid #1d4ed8',
+              color: '#93c5fd',
+              fontFamily: 'monospace',
+              fontWeight: 600,
+            }}
+          >
+            3D 最近值 {item.source_prefix || ''}
+            {Number(item.nearest_3d_nominal).toFixed(2)}
+          </span>
+        )}
+      </div>
+      {detailText && (
+        <div
+          style={{
+            fontSize: 10,
+            lineHeight: 1.4,
+            color: isUnmodeled ? '#fcd34d' : '#cbd5e1',
+          }}
+        >
+          {detailText}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function withRenderCacheBust(url: string | undefined, renderId: string): string {
@@ -1111,6 +1280,9 @@ export function V3AagWorkbenchPanel({
   const [appliedGeneralTolTable, setAppliedGeneralTolTable] = useState<V3GeneralToleranceRow[] | null>(null);
   const [appliedProcessCallouts, setAppliedProcessCallouts] = useState<V3ProcessCalloutItem[]>([]);
   const [approvedProcessCalloutKeys, setApprovedProcessCalloutKeys] = useState<Set<string>>(new Set());
+  const [appliedViewAlignmentPlan, setAppliedViewAlignmentPlan] = useState<Record<string, any> | null>(null);
+  const [appliedUnmatchedCases, setAppliedUnmatchedCases] = useState<V3CompanyUnmatchedCase[]>([]);
+  const [showAppliedUnmatched, setShowAppliedUnmatched] = useState<boolean>(false);
   const [renderTheme, setRenderTheme] = useState<'dark' | 'light'>('dark');
   const [rightTab, setRightTab] = useState<'dimensions' | 'notes' | 'derived'>('dimensions');
   const [v4Summary, setV4Summary] = useState<{
@@ -1168,6 +1340,8 @@ export function V3AagWorkbenchPanel({
     appliedGeneralTolTable: null,
     appliedProcessCallouts: [],
     approvedProcessCalloutKeys: new Set(),
+    appliedViewAlignmentPlan: null,
+    appliedUnmatchedCases: [],
     materialProcess: 'UNSPECIFIED',
     renderResult: null,
     v4Summary: { includedNotes: 0, pendingNotes: 0, derivedCount: 0 },
@@ -1186,6 +1360,8 @@ export function V3AagWorkbenchPanel({
     appliedGeneralTolTable,
     appliedProcessCallouts,
     approvedProcessCalloutKeys,
+    appliedViewAlignmentPlan,
+    appliedUnmatchedCases,
     materialProcess,
     renderResult,
     v4Summary,
@@ -1331,6 +1507,11 @@ export function V3AagWorkbenchPanel({
           );
           setAppliedProcessCallouts([...cached.appliedProcessCallouts]);
           setApprovedProcessCalloutKeys(new Set(cached.approvedProcessCalloutKeys));
+          setAppliedViewAlignmentPlan(
+            cached.appliedViewAlignmentPlan ? { ...cached.appliedViewAlignmentPlan } : null,
+          );
+          setAppliedUnmatchedCases([...cached.appliedUnmatchedCases]);
+          setShowAppliedUnmatched(false);
           setMaterialProcess(cached.materialProcess);
           setRenderResult(cached.renderResult);
           setV4Summary({ ...cached.v4Summary });
@@ -1358,6 +1539,9 @@ export function V3AagWorkbenchPanel({
       setAppliedGeneralTolTable(null);
       setAppliedProcessCallouts([]);
       setApprovedProcessCalloutKeys(new Set());
+      setAppliedViewAlignmentPlan(null);
+      setAppliedUnmatchedCases([]);
+      setShowAppliedUnmatched(false);
       setV4Summary({ includedNotes: 0, pendingNotes: 0, derivedCount: 0 });
       setCompanyApplyModal(null);
       setRecommendations({});
@@ -1390,7 +1574,7 @@ export function V3AagWorkbenchPanel({
 
       // Start loading face-indexed 3D mesh concurrently once STEP shape is cached on backend
       let resolvedMesh: V3FaceIndexedMesh | null = null;
-      const meshPromise = getV3FaceMesh(modelId, partId, controller.signal)
+      const meshPromise = getV3FaceMesh(modelId, partId, controller.signal, forceRefresh)
         .then((m) => {
           resolvedMesh = m;
           const snap = partCacheRef.current.get(cacheKey);
@@ -1450,6 +1634,8 @@ export function V3AagWorkbenchPanel({
       let finalGeneralTolTable: V3GeneralToleranceRow[] | null = null;
       let finalProcessCallouts: V3ProcessCalloutItem[] = [];
       let finalApprovedCalloutKeys = new Set<string>();
+      let finalViewAlignmentPlan: Record<string, any> | null = null;
+      let finalUnmatchedCases: V3CompanyUnmatchedCase[] = [];
       let finalMaterialProcess = 'UNSPECIFIED';
       let finalAppliedRef: V3SimilarDrawing | null = null;
 
@@ -1491,6 +1677,8 @@ export function V3AagWorkbenchPanel({
             finalGeneralTolTable = computed.generalTolTable;
             finalProcessCallouts = computed.processCallouts;
             finalApprovedCalloutKeys = computed.approvedCalloutKeys;
+            finalViewAlignmentPlan = computed.viewAlignmentPlan;
+            finalUnmatchedCases = computed.unmatchedCases;
             finalMaterialProcess = computed.materialProcess;
             finalAppliedRef = computed.appliedRefDrawing;
           }
@@ -1512,6 +1700,8 @@ export function V3AagWorkbenchPanel({
       setAppliedGeneralTolTable(finalGeneralTolTable);
       setAppliedProcessCallouts(finalProcessCallouts);
       setApprovedProcessCalloutKeys(finalApprovedCalloutKeys);
+      setAppliedViewAlignmentPlan(finalViewAlignmentPlan);
+      setAppliedUnmatchedCases(finalUnmatchedCases);
       setMaterialProcess(finalMaterialProcess);
       setIsLoadingAnalysis(false);
       activeCacheKeyRef.current = cacheKey;
@@ -1545,6 +1735,7 @@ export function V3AagWorkbenchPanel({
               drawing_notes: [],
               include_section: effectiveViews.includes('section'),
               enabled_views: effectiveViews,
+              view_alignment_plan: finalViewAlignmentPlan,
               render_theme: renderThemeRef.current,
               reference_drawing_file: refDrawingFile,
               general_tolerance_table:
@@ -1596,6 +1787,8 @@ export function V3AagWorkbenchPanel({
         appliedGeneralTolTable: finalGeneralTolTable ? [...finalGeneralTolTable] : null,
         appliedProcessCallouts: [...finalProcessCallouts],
         approvedProcessCalloutKeys: new Set(finalApprovedCalloutKeys),
+        appliedViewAlignmentPlan: finalViewAlignmentPlan ? { ...finalViewAlignmentPlan } : null,
+        appliedUnmatchedCases: [...finalUnmatchedCases],
         materialProcess: finalMaterialProcess,
         renderResult: autoRenderRes,
         v4Summary: { ...latestStateRef.current.v4Summary },
@@ -1911,6 +2104,9 @@ export function V3AagWorkbenchPanel({
     if (nextSelected.size > 0) {
       setSelectedIntentIds(nextSelected);
       setAppliedRefDrawing(sd);
+      setAppliedViewAlignmentPlan(null);
+      setAppliedUnmatchedCases([]);
+      setShowAppliedUnmatched(false);
       showToast(`已沿用歷史歸檔「${sd.part_name}」的 ${nextSelected.size} 項標註與公差設定。`);
     } else {
       showToast('此歸檔與當前零件幾何角色差異較大，未找到可直接映射之特徵。');
@@ -1944,6 +2140,9 @@ export function V3AagWorkbenchPanel({
     setAppliedGeneralTolTable(computed.generalTolTable);
     setAppliedProcessCallouts(computed.processCallouts);
     setApprovedProcessCalloutKeys(computed.approvedCalloutKeys);
+    setAppliedViewAlignmentPlan(computed.viewAlignmentPlan);
+    setAppliedUnmatchedCases(computed.unmatchedCases);
+    setShowAppliedUnmatched(false);
     setAppliedRefDrawing(computed.appliedRefDrawing);
     if (computed.materialProcess !== materialProcess) {
       setMaterialProcess(computed.materialProcess);
@@ -2002,6 +2201,7 @@ export function V3AagWorkbenchPanel({
         drawing_notes: appliedDrawingNotes,
         include_section: effectiveViews.includes('section'),
         enabled_views: effectiveViews,
+        view_alignment_plan: appliedViewAlignmentPlan,
         render_theme: renderTheme,
         reference_drawing_file: activeReferenceDrawingFile || null,
         general_tolerance_table:
@@ -2041,6 +2241,7 @@ export function V3AagWorkbenchPanel({
     materialProcess,
     appliedDrawingNotes,
     enabledViews,
+    appliedViewAlignmentPlan,
     renderTheme,
     activeReferenceDrawingFile,
     appliedGeneralTolTable,
@@ -2893,6 +3094,105 @@ export function V3AagWorkbenchPanel({
                 })}
               </div>
             </div>
+
+            {/* Applied Reference Unmatched Cases Notice (C2-2: UNMODELED_IN_3D Fillet Hints) */}
+            {appliedUnmatchedCases.length > 0 && (() => {
+              const unmodeledCount = appliedUnmatchedCases.filter(
+                (u) => u.reason_code === 'UNMODELED_IN_3D',
+              ).length;
+              return (
+                <div
+                  style={{
+                    background: '#171717',
+                    border: `1px solid ${unmodeledCount > 0 ? '#78350f' : '#262626'}`,
+                    borderRadius: 4,
+                    padding: '6px 9px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowAppliedUnmatched((prev) => !prev)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: unmodeledCount > 0 ? '#fcd34d' : '#d4d4d4',
+                        minWidth: 0,
+                      }}
+                    >
+                      {showAppliedUnmatched ? (
+                        <ChevronDown size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <ChevronRight size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
+                      )}
+                      {unmodeledCount > 0 ? (
+                        <AlertTriangle size={12} color="#f59e0b" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <Info size={12} color="#93c5fd" style={{ flexShrink: 0 }} />
+                      )}
+                      <span>
+                        原圖未對應項目 ({appliedUnmatchedCases.length}) — 點擊檢視
+                        {unmodeledCount > 0 ? '（含 3D 未建模圓角提示）' : ''}
+                      </span>
+                    </div>
+                    {unmodeledCount > 0 && (
+                      <span
+                        style={{
+                          fontSize: 9,
+                          padding: '1px 5px',
+                          borderRadius: 3,
+                          background: '#2b2112',
+                          border: '1px solid #d97706',
+                          color: '#fcd34d',
+                          fontFamily: 'monospace',
+                          fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                          flexShrink: 0,
+                        }}
+                      >
+                        UNMODELED_IN_3D ({unmodeledCount})
+                      </span>
+                    )}
+                  </button>
+                  {showAppliedUnmatched && (
+                    <div
+                      style={{
+                        borderTop: '1px solid #262626',
+                        paddingTop: 6,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                        maxHeight: 190,
+                        overflowY: 'auto',
+                      }}
+                    >
+                      {appliedUnmatchedCases.map((u, idx) => (
+                        <UnmatchedCaseRow key={u.source_case_id || idx} item={u} />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* One-Click Tolerance Recommend Bar */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -3940,29 +4240,36 @@ export function V3AagWorkbenchPanel({
                 );
               })()}
 
-              {companyApplyModal.preview.unmatched_cases && companyApplyModal.preview.unmatched_cases.length > 0 && (
-                <div style={{ marginTop: 6, borderTop: '1px solid #262626', paddingTop: 6 }}>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setCompanyApplyModal((prev) => (prev ? { ...prev, showUnmatched: !prev.showUnmatched } : prev))
-                    }
-                    style={{ background: 'none', border: 'none', color: '#a3a3a3', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4, padding: 0 }}
-                  >
-                    {companyApplyModal.showUnmatched ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                    <span>未自動對應之原圖尺寸 ({companyApplyModal.preview.unmatched_cases.length} 項)</span>
-                  </button>
-                  {companyApplyModal.showUnmatched && (
-                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {companyApplyModal.preview.unmatched_cases.slice(0, 12).map((u, idx) => (
-                        <div key={idx} style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 7px', background: '#141414', border: '1px solid #262626', borderRadius: 3 }}>
-                          {u.source_prefix || ''}{u.source_nominal != null ? Number(u.source_nominal).toFixed(2) : ''} · {u.tolerance_str || '一般公差'} · {u.dimension_category || u.source_role}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
+              {companyApplyModal.preview.unmatched_cases && companyApplyModal.preview.unmatched_cases.length > 0 && (() => {
+                const modalUnmatched = companyApplyModal.preview.unmatched_cases;
+                const modalUnmodeledCount = modalUnmatched.filter(
+                  (u) => u.reason_code === 'UNMODELED_IN_3D',
+                ).length;
+                return (
+                  <div style={{ marginTop: 6, borderTop: '1px solid #262626', paddingTop: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCompanyApplyModal((prev) => (prev ? { ...prev, showUnmatched: !prev.showUnmatched } : prev))
+                      }
+                      style={{ background: 'none', border: 'none', color: modalUnmodeledCount > 0 ? '#fcd34d' : '#a3a3a3', fontSize: 11, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 5, padding: 0 }}
+                    >
+                      {companyApplyModal.showUnmatched ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span>
+                        未自動對應之原圖尺寸 ({modalUnmatched.length} 項
+                        {modalUnmodeledCount > 0 ? `，含 ${modalUnmodeledCount} 項 3D 未建模圓角提示` : ''})
+                      </span>
+                    </button>
+                    {companyApplyModal.showUnmatched && (
+                      <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        {modalUnmatched.map((u, idx) => (
+                          <UnmatchedCaseRow key={u.source_case_id || idx} item={u} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div style={{ padding: '10px 14px', borderTop: '1px solid #262626', background: '#141414', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>

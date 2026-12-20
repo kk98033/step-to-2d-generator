@@ -271,6 +271,8 @@ export interface V3ProcessCalloutItem {
   x?: number;
   y?: number;
   leader_tip?: number[] | null;
+  rel_pos?: [number, number] | null;
+  rel_tip?: [number, number] | null;
   layer?: string;
 }
 
@@ -287,6 +289,8 @@ export interface V3CompanyMatchedItem {
   preferred_view?: string;
   source_view_type?: string;
   default_side?: string;
+  placement_side?: string | null;
+  clock_angle_deg?: number | null;
   has_explicit_tol?: boolean;
   is_reference?: boolean;
   is_critical_cpk?: boolean;
@@ -295,6 +299,22 @@ export interface V3CompanyMatchedItem {
   evidence_tier?: string;
   tolerance_config?: V3ToleranceConfig;
   tolerance_str?: string;
+}
+
+export interface V3CompanyUnmatchedCase {
+  source_case_id?: string;
+  source_role?: string;
+  dimension_category?: string;
+  source_nominal?: number;
+  source_prefix?: string;
+  has_explicit_tol?: boolean;
+  is_reference?: boolean;
+  tolerance_str?: string;
+  is_critical_cpk?: boolean;
+  reason?: string;
+  reason_code?: string | null;
+  nearest_3d_nominal?: number | null;
+  hint_text?: string | null;
 }
 
 export interface V3ApplyCompanyDrawingResponse {
@@ -309,23 +329,13 @@ export interface V3ApplyCompanyDrawingResponse {
   process_callouts?: Array<string | V3ProcessCalloutItem>;
   reference_view_topology?: V3ReferenceViewTopology;
   recommended_views?: string[];
+  view_alignment_plan?: Record<string, any> | null;
   general_tolerance_table?: V3GeneralToleranceRow[];
   matched_count: number;
   unmatched_count: number;
   matched_items: V3CompanyMatchedItem[];
   matched?: V3CompanyMatchedItem[];
-  unmatched_cases?: Array<{
-    source_case_id?: string;
-    source_role?: string;
-    dimension_category?: string;
-    source_nominal?: number;
-    source_prefix?: string;
-    has_explicit_tol?: boolean;
-    is_reference?: boolean;
-    tolerance_str?: string;
-    is_critical_cpk?: boolean;
-    reason?: string;
-  }>;
+  unmatched_cases?: V3CompanyUnmatchedCase[];
 }
 
 export type V3CompanyDrawingApplyResponse = V3ApplyCompanyDrawingResponse;
@@ -530,11 +540,16 @@ export async function getV3FaceMesh(
   modelId: string,
   partId: string,
   signal?: AbortSignal,
+  forceRefresh?: boolean,
 ): Promise<V3FaceIndexedMesh> {
   return withV3JobActivity(async () => {
     const res = await axios.get<V3FaceIndexedMesh>(
       `/api/v3/mesh/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}`,
-      { signal },
+      {
+        signal,
+        params: forceRefresh ? { refresh: true } : undefined,
+        headers: forceRefresh ? { 'Cache-Control': 'no-cache' } : undefined,
+      },
     );
     return res.data;
   });
@@ -621,6 +636,8 @@ export async function renderV3Drawing(
       view?: string;
       views?: string[];
       side?: string;
+      placement_side?: string | null;
+      clock_angle_deg?: number | null;
       fit_function?: string;
       tolerance_config?: V3ToleranceConfig;
       cpk_symbol?: string | null;
@@ -632,10 +649,16 @@ export async function renderV3Drawing(
     drawing_notes?: string[];
     include_section?: boolean;
     enabled_views?: string[];
+    view_alignment_plan?: Record<string, any> | null;
     render_theme?: 'dark' | 'light';
     reference_drawing_file?: string | null;
     general_tolerance_table?: V3GeneralToleranceRow[] | null;
-    approved_process_callouts?: Array<{ text: string; view_type?: string }> | null;
+    approved_process_callouts?: Array<{
+      text: string;
+      view_type?: string;
+      rel_pos?: [number, number] | null;
+      rel_tip?: [number, number] | null;
+    }> | null;
     simplified_views?: boolean;
     archive_to_personal?: boolean;
   },

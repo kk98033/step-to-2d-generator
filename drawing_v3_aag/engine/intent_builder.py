@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Sequence
-
-from auto_2d_drawing.drawing_projection import project_point, view_basis
+from typing import Any, Mapping, Sequence
 
 from .brep_aag import BRepAAG, Vec3, _canonical_axis, _dot, _norm, _sub, _unit
 from .primitive_extractors import LogicalCylinder, extract_all_primitives
@@ -26,6 +24,12 @@ from .radial_band_pattern_features import (
     enforce_physical_pattern_count,
 )
 from .semantic_extractors import extract_semantics
+from .view_alignment import (
+    DEFAULT_CANONICAL_FRAME,
+    canonical_view_basis_dict,
+    compute_canonical_frame,
+    project_point_canonical,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,34 +48,25 @@ _OPPOSITE_VIEW: dict[str, str] = {
 }
 
 
-def _view_basis_6(view_name: str) -> dict[str, tuple[float, float, float]]:
-    """Return right-handed OpenCASCADE ``gp_Ax2`` basis for all 6 standard ISO/CNS orthographic views.
+def _view_basis_6(
+    view_name: str,
+    canonical_frame: Mapping[str, Any] | None = None,
+) -> dict[str, tuple[float, float, float]]:
+    """Return right-handed ISO/CNS third-angle projection basis for all 6 canonical views.
 
-    Matches ``auto_2d_drawing.drawing_projection.view_basis`` / ``ViewProjector`` 100%,
-    and adds the canonical ``bottom`` view (``direction=(0, -1, 0), up=(0, 0, -1)``).
+    Delegates to ``view_alignment.canonical_view_basis_dict`` as the single source of truth
+    guaranteeing ``normal x right == up`` and strict width/height alignment across views.
     """
-    vn = str(view_name or "front").lower()
-    if vn == "bottom":
-        # gp_Ax2(origin, direction=(0,-1,0), local_x=(0,0,-1)) -> local_y = dir x local_x = (1,0,0)
-        return {
-            "right": (0.0, 0.0, -1.0),
-            "up": (1.0, 0.0, 0.0),
-            "normal": (0.0, -1.0, 0.0),
-        }
-    return view_basis(vn)
+    return canonical_view_basis_dict(canonical_frame or DEFAULT_CANONICAL_FRAME, view_name)
 
 
-def _project_point_6(point: Sequence[float], view_name: str) -> tuple[float, float]:
-    """Project a 3D world point onto any of the 6 standard orthographic views."""
-    vn = str(view_name or "front").lower()
-    if vn == "bottom":
-        basis = _view_basis_6("bottom")
-        xyz = (float(point[0]), float(point[1]), float(point[2]))
-        return (
-            xyz[0] * basis["right"][0] + xyz[1] * basis["right"][1] + xyz[2] * basis["right"][2],
-            xyz[0] * basis["up"][0] + xyz[1] * basis["up"][1] + xyz[2] * basis["up"][2],
-        )
-    return project_point(point, vn)
+def _project_point_6(
+    point: Sequence[float],
+    view_name: str,
+    canonical_frame: Mapping[str, Any] | None = None,
+) -> tuple[float, float]:
+    """Project a 3D world point onto any of the 6 canonical orthographic views."""
+    return project_point_canonical(point, canonical_frame or DEFAULT_CANONICAL_FRAME, view_name)
 
 
 def _rot90_ccw_anchor_2d(anchor: dict[str, Any]) -> dict[str, Any]:
@@ -88,8 +83,11 @@ def _rot90_ccw_anchor_2d(anchor: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _resolve_section_view_spec(classification: dict[str, Any]) -> tuple[str, bool]:
-    """Resolve the section projection view & 90° CCW rotation flag matching ``v3_renderer.py``."""
+def _resolve_section_view_spec(
+    classification: dict[str, Any],
+    canonical_frame: Mapping[str, Any] | None = None,
+) -> tuple[str, bool]:
+    """Resolve the section projection view & 90° CCW rotation flag in the canonical frame."""
     p_ax = classification.get("primary_axis")
     ax_unit: Vec3 | None = None
     if p_ax and len(p_ax) == 3:
@@ -98,7 +96,7 @@ def _resolve_section_view_spec(classification: dict[str, Any]) -> tuple[str, boo
     if ax_unit is not None:
         perp_candidates: list[tuple[float, str]] = []
         for vname in ("right", "front", "top"):
-            vb = _view_basis_6(vname)
+            vb = _view_basis_6(vname, canonical_frame)
             vn_n = tuple(float(v) for v in vb["normal"])
             if abs(_dot(ax_unit, vn_n)) < 0.15:
                 vn_up = tuple(float(v) for v in vb["up"])
@@ -108,7 +106,7 @@ def _resolve_section_view_spec(classification: dict[str, Any]) -> tuple[str, boo
             sec_view = perp_candidates[0][1]
     needs_rot90 = bool(
         ax_unit is not None
-        and abs(_dot(ax_unit, tuple(float(v) for v in _view_basis_6(sec_view)["up"]))) < 0.70
+        and abs(_dot(ax_unit, tuple(float(v) for v in _view_basis_6(sec_view, canonical_frame)["up"]))) < 0.70
     )
     return sec_view, needs_rot90
 
@@ -124,24 +122,25 @@ def _project_anchors_by_view(
     radius: float | None = None,
     prefer_side_linear: bool = False,
     prefer_view_normal: Vec3 | None = None,
+    canonical_frame: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], str]:
-    """Compute true-length orthographic anchors on all 6 standard views and pick best view."""
+    """Compute true-length orthographic anchors on all 6 canonical views and pick best view."""
     anchors_by_view: dict[str, dict[str, Any]] = {}
     scored_views: list[tuple[float, str]] = []
 
-    # Preserve legacy primary view priority (front > top > right > back > bottom > left)
-    # so existing preferred_view routing stays 100% stable while unlocking all 6 views.
+    # Preserve primary view priority (front > top > right > back > bottom > left)
+    # while unlocking all 6 true ISO third-angle canonical views.
     _circ_base = {"front": 2.00, "top": 2.00, "right": 2.00, "back": 1.85, "bottom": 1.80, "left": 1.80}
     _side_base_pref = {"front": 3.20, "top": 2.80, "right": 2.80, "back": 2.65, "bottom": 2.55, "left": 2.55}
     _side_base_norm = {"front": 1.60, "top": 1.40, "right": 1.40, "back": 1.32, "bottom": 1.25, "left": 1.25}
     _lin_base = {"front": 1.50, "back": 1.35, "top": 1.30, "right": 1.10, "bottom": 1.05, "left": 1.02}
 
     for view_name in ORTHO_VIEWS:
-        basis = _view_basis_6(view_name)
+        basis = _view_basis_6(view_name, canonical_frame)
         normal = tuple(float(v) for v in basis["normal"])
         if dim_type == "DIAMETER" and axis_dir is not None and center_3d is not None and radius is not None:
             align = abs(_dot(_unit(axis_dir), normal))
-            c2 = _project_point_6(center_3d, view_name)
+            c2 = _project_point_6(center_3d, view_name, canonical_frame)
             if align >= 0.995:
                 # True circular view: full-span circular diameter
                 a1 = (c2[0] - radius, c2[1])
@@ -158,7 +157,7 @@ def _project_anchors_by_view(
             elif align <= 0.08:
                 # True side-view cylinder: perpendicular to projected cylinder axis
                 ax_end = (center_3d[0] + axis_dir[0], center_3d[1] + axis_dir[1], center_3d[2] + axis_dir[2])
-                p_ax = _project_point_6(ax_end, view_name)
+                p_ax = _project_point_6(ax_end, view_name, canonical_frame)
                 dx, dy = p_ax[0] - c2[0], p_ax[1] - c2[1]
                 ax_len = math.hypot(dx, dy)
                 if ax_len > 1e-6:
@@ -179,8 +178,8 @@ def _project_anchors_by_view(
                     bonus = _side_base_pref[view_name] if prefer_side_linear else _side_base_norm[view_name]
                     scored_views.append((bonus, view_name))
         else:
-            q1 = _project_point_6(p1, view_name)
-            q2 = _project_point_6(p2, view_name)
+            q1 = _project_point_6(p1, view_name, canonical_frame)
+            q2 = _project_point_6(p2, view_name, canonical_frame)
             proj_len = math.hypot(q2[0] - q1[0], q2[1] - q1[1])
             if dim_type in ("RADIUS", "CHAMFER"):
                 if nominal > 1e-6:
@@ -269,6 +268,7 @@ def _make_verified_intent(
     prefer_view_normal: Vec3 | None = None,
     side_override: str | None = None,
     extra: dict[str, Any] | None = None,
+    canonical_frame: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     anchors_by_view, supported_views, preferred_view = _project_anchors_by_view(
         p1_3d,
@@ -280,6 +280,7 @@ def _make_verified_intent(
         radius=radius,
         prefer_side_linear=prefer_side_linear,
         prefer_view_normal=prefer_view_normal,
+        canonical_frame=canonical_frame,
     )
     default_side = side_override or _default_side_for_view(anchors_by_view.get(preferred_view), prefer_top=prefer_top)
     checks = [
@@ -327,18 +328,24 @@ def _make_verified_intent(
     return payload
 
 
-def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: dict[str, Any]) -> list[dict[str, Any]]:
+def _extract_radial_angles_optional(
+    shape: Any,
+    aag: BRepAAG,
+    classification: dict[str, Any],
+    canonical_frame: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     """Reuse proven radial slot/band angular detector on any rotationally symmetric part."""
     fam = str(classification.get("part_family") or "").upper()
     if fam not in ("IMPELLER_BLADE", "CASING_RING") and not classification.get("is_rotationally_symmetric"):
         return []
     if fam == "SHAFT":
         return []
+    from auto_2d_drawing.drawing_projection import view_basis as _raw_view_basis
     from auto_2d_drawing.view_projector import ViewProjector
 
     try:
         views = ViewProjector().project_all_views(shape, view_names=["front", "top", "right"])
-        best_view = None
+        best_view_raw = None
         best_res = None
         best_score = -1
         for vname, vdata in views.items():
@@ -346,40 +353,84 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             score = int(res.get("pattern_count") or len(res.get("patterns") or []))
             if res.get("resolved") and score > best_score:
                 best_score = score
-                best_view = vname
+                best_view_raw = vname
                 best_res = res
-        if not best_res or not best_view:
+        if not best_res or not best_view_raw:
             return []
+
+        # Map raw ViewProjector view onto its equivalent canonical view (e.g. Y-axis disk raw "top" -> canonical "front")
+        raw_n = tuple(float(v) for v in _raw_view_basis(best_view_raw)["normal"])
+        best_view = best_view_raw
+        for cand_v in ("front", "top", "right"):
+            cn = _view_basis_6(cand_v, canonical_frame)["normal"]
+            if abs(_dot(raw_n, cn)) >= 0.92:
+                best_view = cand_v
+                break
+
         best_res["view"] = best_view
         rules = build_radial_band_candidate_rules(best_res, best_view)
         out: list[dict[str, Any]] = []
-        # Compute hub-relative axial midpoint (using main outer hub cylinder, NOT skewed by a protruding pressed shaft!)
-        hub_cyls_z = sorted(
-            [f for f in aag.faces.values() if f.surface_type == "CYLINDER" and f.axis_origin and f.axis_dir and abs(f.axis_dir[2]) > 0.95 and (f.radius or 0.0) >= 0.15 * max(aag.size[0], aag.size[1])],
+        frame_eff = canonical_frame or DEFAULT_CANONICAL_FRAME
+        ez_vec = _view_basis_6("front", frame_eff)["normal"]
+        ex_vec = _view_basis_6("front", frame_eff)["right"]
+        ey_vec = _view_basis_6("front", frame_eff)["up"]
+
+        # Compute hub-relative axial midpoint along canonical ez (not skewed by protruding pressed shafts)
+        ext_in_plane = max(
+            abs(_dot(aag.size, ex_vec)) if False else max(aag.size[0], aag.size[1], aag.size[2]),
+            1.0,
+        )
+        hub_cyls_ax = sorted(
+            [
+                f for f in aag.faces.values()
+                if f.surface_type == "CYLINDER"
+                and f.axis_origin
+                and f.axis_dir
+                and abs(_dot(f.axis_dir, ez_vec)) > 0.95
+                and (f.radius or 0.0) >= 0.15 * ext_in_plane
+            ],
             key=lambda f: -(f.radius or 0.0),
         )
-        if hub_cyls_z:
-            z_mid = 0.5 * (min(f.bbox_min[2] for f in hub_cyls_z) + max(f.bbox_max[2] for f in hub_cyls_z))
+        if hub_cyls_ax:
+            ax_vals_h = [
+                _dot((x, y, z), ez_vec)
+                for f in hub_cyls_ax
+                for x in (f.bbox_min[0], f.bbox_max[0])
+                for y in (f.bbox_min[1], f.bbox_max[1])
+                for z in (f.bbox_min[2], f.bbox_max[2])
+            ]
+            ax_mid = 0.5 * (min(ax_vals_h) + max(ax_vals_h))
         else:
-            z_mid = 0.5 * (aag.bbox_min[2] + aag.bbox_max[2])
+            ax_mid = _dot(aag.center, ez_vec)
 
-        # Determine whether outer radial pockets physically live on the +Z (front) or -Z (back) side of the hub!
-        # Collect real 3D radial planar walls passing near hub axis so angular dimensions anchor
-        # DIRECTLY onto the actual projected slot walls (not arbitrary floating rays!).
-        hub_cx = float(hub_cyls_z[0].axis_origin[0]) if (hub_cyls_z and hub_cyls_z[0].axis_origin is not None) else float(aag.center[0])
-        hub_cy = float(hub_cyls_z[0].axis_origin[1]) if (hub_cyls_z and hub_cyls_z[0].axis_origin is not None) else float(aag.center[1])
-        outer_part_r = 0.5 * max(aag.size[0], aag.size[1])
-        radial_wall_faces: list[tuple[float, float, Any]] = []  # (r3, z, face)
+        hub_org = (
+            tuple(float(v) for v in hub_cyls_ax[0].axis_origin)
+            if (hub_cyls_ax and hub_cyls_ax[0].axis_origin is not None)
+            else tuple(float(v) for v in aag.center)
+        )
+        # Outer radius in canonical (ex, ey) plane
+        c_corners = [
+            (x, y, z)
+            for x in (aag.bbox_min[0], aag.bbox_max[0])
+            for y in (aag.bbox_min[1], aag.bbox_max[1])
+            for z in (aag.bbox_min[2], aag.bbox_max[2])
+        ]
+        u_span = max(_dot(p, ex_vec) for p in c_corners) - min(_dot(p, ex_vec) for p in c_corners)
+        v_span = max(_dot(p, ey_vec) for p in c_corners) - min(_dot(p, ey_vec) for p in c_corners)
+        outer_part_r = 0.5 * max(u_span, v_span, 1.0)
+
+        radial_wall_faces: list[tuple[float, float, Any]] = []  # (r_in_plane, axial_coord, face)
         for f in aag.faces.values():
-            if f.surface_type == "PLANE" and f.outward_normal is not None and abs(f.outward_normal[2]) < 0.25:
-                dx_f, dy_f = f.center[0] - hub_cx, f.center[1] - hub_cy
-                r_f = math.hypot(dx_f, dy_f)
+            if f.surface_type == "PLANE" and f.outward_normal is not None and abs(_dot(f.outward_normal, ez_vec)) < 0.25:
+                rel_f = _sub(f.center, hub_org)
+                du_f, dv_f = _dot(rel_f, ex_vec), _dot(rel_f, ey_vec)
+                r_f = math.hypot(du_f, dv_f)
                 if 0.08 * outer_part_r <= r_f <= 0.92 * outer_part_r:
-                    nx_f, ny_f = f.outward_normal[0], f.outward_normal[1]
-                    nlen = math.hypot(nx_f, ny_f)
-                    d_orig = abs(dx_f * nx_f + dy_f * ny_f) / max(nlen, 1e-9)
+                    nu_f, nv_f = _dot(f.outward_normal, ex_vec), _dot(f.outward_normal, ey_vec)
+                    nlen = math.hypot(nu_f, nv_f)
+                    d_orig = abs(du_f * nu_f + dv_f * nv_f) / max(nlen, 1e-9)
                     if d_orig < 1.5:
-                        radial_wall_faces.append((r_f, float(f.center[2]), f))
+                        radial_wall_faces.append((r_f, _dot(f.center, ez_vec), f))
 
         # Split radial walls into outer vs inner radial bands dynamically using midpoint of radial span
         if radial_wall_faces:
@@ -391,11 +442,11 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
         else:
             outer_walls, inner_walls = [], []
 
-        outer_band_z_vals = [x[1] for x in outer_walls]
-        outer_face_side = "back" if (outer_band_z_vals and (sum(outer_band_z_vals) / len(outer_band_z_vals)) < z_mid) else "front"
+        outer_band_ax_vals = [x[1] for x in outer_walls]
+        outer_face_side = "back" if (outer_band_ax_vals and (sum(outer_band_ax_vals) / len(outer_band_ax_vals)) < ax_mid) else "front"
 
-        c2_front = project_point((hub_cx, hub_cy, aag.center[2]), "front")
-        c2_back = project_point((hub_cx, hub_cy, aag.center[2]), "back")
+        c2_front = _project_point_6(hub_org, "front", frame_eff)
+        c2_back = _project_point_6(hub_org, "back", frame_eff)
 
         def _find_real_slot_pair(
             wall_list: list[tuple[float, float, Any]],
@@ -420,7 +471,7 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                     continue
                 proj_walls: list[tuple[float, float]] = []
                 for r3, _z, f in ring:
-                    q = project_point(f.center, view_name)
+                    q = _project_point_6(f.center, view_name, frame_eff)
                     ang = math.degrees(math.atan2(q[1] - c2_v[1], q[0] - c2_v[0]))
                     proj_walls.append((ang, r3))
                 proj_walls.sort(key=lambda t: t[0])
@@ -457,6 +508,7 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             sem_s = str(r.get("semantic") or "RADIAL_PATTERN_ANGLE").upper()
             ftype_s = str(r.get("feature_type") or "").upper()
             is_phase = (ftype_s == "RADIAL_BAND_PHASE_ANGLE") or ("PHASE" in sem_s) or ("PHASE" in rid.upper())
+            is_harmonic = (ftype_s == "RADIAL_BAND_HARMONIC_ANGLE") or ("HARMONIC" in sem_s) or ("HARMONIC" in rid.upper())
             is_outer = (
                 ("外圈" in name_s)
                 or ("OUTER" in rid.upper())
@@ -464,10 +516,10 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             )
             is_half = ("半角" in name_s) or ("HALF" in rid.upper()) or ("HALF" in sem_s)
             is_elem = (ftype_s == "RADIAL_SLOT_ELEMENT_ANGLE") or ("ELEMENT_ANGLE" in rid.upper()) or ("ELEMENT_ANGLE" in sem_s)
-            is_width = (not is_phase) and (not is_elem) and (("角寬" in name_s) or ("WIDTH" in rid.upper()) or ("FULL_ANGLE" in rid.upper()) or ("GAP_ANGLE" in sem_s and not is_half))
+            is_width = (not is_phase) and (not is_harmonic) and (not is_elem) and (("角寬" in name_s) or ("WIDTH" in rid.upper()) or ("FULL_ANGLE" in rid.upper()) or ("GAP_ANGLE" in sem_s and not is_half))
             is_pitch = (ftype_s == "RADIAL_BAND_PITCH_ANGLE") or ("PITCH" in rid.upper()) or ("PITCH" in sem_s)
 
-            # Parse pattern count ONLY for counted slot width/pitch angles — NEVER put count on single half/phase angles!
+            # Parse pattern count ONLY for counted slot width/pitch/harmonic angles — NEVER put count on single half/phase angles!
             if is_half or is_phase:
                 pat_cnt = 1
             else:
@@ -482,6 +534,9 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
             if is_phase:
                 arc_r = outer_part_r + 5.0
                 role = "RADIAL_BAND_PHASE_ANGLE"
+            elif is_harmonic:
+                arc_r = outer_part_r + 15.0
+                role = "RADIAL_BAND_HARMONIC_ANGLE"
             elif is_elem:
                 arc_r = outer_part_r + 6.0
                 role = "RADIAL_SLOT_ELEMENT_ANGLE"
@@ -502,23 +557,23 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 view_center_pairs = [("front", c2_front), ("back", c2_back)]
             elif opp_best:
                 view_center_pairs = [
-                    (best_view, _project_point_6(aag.center, best_view)),
-                    (opp_best, _project_point_6(aag.center, opp_best)),
+                    (best_view, _project_point_6(aag.center, best_view, frame_eff)),
+                    (opp_best, _project_point_6(aag.center, opp_best, frame_eff)),
                 ]
             else:
-                view_center_pairs = [(best_view, _project_point_6(aag.center, best_view))]
+                view_center_pairs = [(best_view, _project_point_6(aag.center, best_view, frame_eff))]
 
             ref_r = float(r.get("reference_radius") or 0.0)
             anchors_ang: dict[str, Any] = {}
             for vn, c2_v in view_center_pairs:
                 sym_fallback = -90.0 if is_outer else 90.0
                 r_anchor_v: float | None = ref_r if ref_r > 1.0 else None
-                if is_phase:
+                if is_phase or is_harmonic:
                     a0 = float(r.get("start_angle") if r.get("start_angle") is not None else 0.0)
                     a1 = a0 + val
                     if vn != best_view:
-                        # Mirror angle across opposite view's local Y flip
-                        a0 = (-a0) % 360.0
+                        # Mirror angle across opposite view's local X flip
+                        a0 = (180.0 - a1) % 360.0
                         a1 = a0 + val
                 elif is_width:
                     found = _find_real_slot_pair(wall_band, vn, c2_v, val, prefer_deg=sym_fallback)
@@ -576,14 +631,14 @@ def _extract_radial_angles_optional(shape: Any, aag: BRepAAG, classification: di
                 "supported_views": ordered_views,
                 "available_views": ordered_views,
                 "default_views": [pref_v],
-                "default_side": "BOTTOM" if is_outer else "TOP",
+                "default_side": "RIGHT" if is_harmonic else ("BOTTOM" if is_outer else "TOP"),
                 "anchors_by_view": anchors_ang,
                 "display_geometry": {
                     "kind": "bbox",
                     "center": list(aag.center),
                     "size": [aag.size[0] * 0.65, aag.size[1] * 0.65, aag.size[2] * 0.3],
                 },
-                "priority": 88 if (is_outer and (is_width or is_half)) else (86 if is_pitch else (70 if is_phase else 84)),
+                "priority": 88 if (is_outer and (is_width or is_half)) else (86 if is_pitch else (72 if is_harmonic else (70 if is_phase else 84))),
                 "verification": {
                     "status": "AUTO_VERIFIED",
                     "checks": [{"name": "radial_band_resolved", "passed": True}],
@@ -630,16 +685,20 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     primitives = extract_all_primitives(graph, shape=shape)
     semantics = extract_semantics(graph, primitives)
     classification = semantics["classification"]
+    canonical_frame = compute_canonical_frame(shape, graph, classification)
 
     intents: list[dict[str, Any]] = []
     covered_cyl_fids: set[str] = set()
-    is_shaft_part = str(classification.get("part_family") or "").upper() == "SHAFT"
-    front_mid_x = float(project_point(graph.center, "front")[0])
+    is_shaft_part = (
+        str(classification.get("part_family") or "").upper() == "SHAFT"
+        or canonical_frame.get("orientation_kind") == "ROTATIONAL_SHAFT"
+    )
+    front_mid_x = float(_project_point_6(graph.center, "front", canonical_frame)[0])
 
     def _shaft_diam_side(pt_3d: Vec3) -> str | None:
         if not is_shaft_part:
             return None
-        px = float(project_point(pt_3d, "front")[0])
+        px = float(_project_point_6(pt_3d, "front", canonical_frame)[0])
         return "LEFT" if px < front_mid_x else "RIGHT"
 
     # --- Layer 2B: Stepped Shaft Chains ---
@@ -647,6 +706,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         cid = chain["id"]
         ax = chain["axis_dir"]
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"{cid}.overall_length",
             name=f"軸總長 {chain['overall_length']:.2f} mm",
             category="shaft",
@@ -687,6 +747,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             c = cyl.center
             r = cyl.radius
             intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                 intent_id=f"{cid}.segment_{s_idx:02d}.outer_diameter",
                 name=f"{'卡簧槽徑' if is_groove else '軸段外徑'} #{s_idx} Ø{seg['diameter']:.2f}",
                 category="shaft",
@@ -720,6 +781,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             # Axial length on segment
             if seg["length"] >= 0.2:
                 intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                     intent_id=f"{cid}.segment_{s_idx:02d}.axial_length",
                     name=f"{'槽寬' if is_groove else '軸段長'} #{s_idx} {seg['length']:.2f} mm",
                     category="shaft",
@@ -756,6 +818,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     loc_p1, loc_p2 = seg["p_start"], chain["p_overall_end"]
                 if 0.3 <= loc_dist < chain["overall_length"] * 0.65:
                     intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                         intent_id=f"{cid}.segment_{s_idx:02d}.groove_end_locator",
                         name=f"端面至卡簧槽定位距 #{s_idx} {loc_dist:.2f} mm",
                         category="shaft",
@@ -799,6 +862,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         c = outer.center
         ro = outer.radius
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"{aid}.outer_diameter",
             name=f"環形外徑 Ø{outer.diameter:.2f}",
             category="annular",
@@ -830,6 +894,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ci = inner.center
         ri = inner.radius
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"{aid}.inner_diameter",
             name=f"環形內徑 Ø{inner.diameter:.2f}",
             category="annular",
@@ -861,6 +926,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         p_w1 = (c[0] + ri * u[0], c[1] + ri * u[1], c[2] + ri * u[2])
         p_w2 = (c[0] + ro * u[0], c[1] + ro * u[1], c[2] + ro * u[2])
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"{aid}.wall_thickness",
             name=f"環壁厚度 {ann['wall_thickness']:.2f} mm",
             category="thickness",
@@ -895,6 +961,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             p_full_0 = (org[0] + t0 * ax[0], org[1] + t0 * ax[1], org[2] + t0 * ax[2])
             p_full_1 = (org[0] + t1 * ax[0], org[1] + t1 * ax[1], org[2] + t1 * ax[2])
             intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                 intent_id=f"{aid}.overall_height",
                 name=f"殼體全高 {ann['overall_height']:.2f} mm",
                 category="annular",
@@ -921,6 +988,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         # Axial Height (cylindrical wall segment)
         if ann["axial_height"] >= 0.4:
             intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                 intent_id=f"{aid}.axial_height",
                 name=f"殼體高度 {ann['axial_height']:.2f} mm",
                 category="step",
@@ -962,6 +1030,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ))
         # Representative hole diameter with count prefix
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"{pid}.hole_diameter",
             name=f"{cnt}×孔徑 Ø{d_hole:.2f} ({kind})",
             category="hole",
@@ -990,6 +1059,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             ):
                 p1, p2 = pat[k1], pat[k2]
                 intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                     intent_id=f"{pid}.{key_val}",
                     name=f"矩形孔群{label_dir} {pat[key_val]:.2f} mm",
                     category="hole",
@@ -1011,6 +1081,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 ))
         elif kind == "CIRCULAR_PCD_PATTERN":
             intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                 intent_id=f"{pid}.pcd_diameter",
                 name=f"圓周孔群節圓 PCD Ø{pat['pcd_diameter']:.2f}",
                 category="hole",
@@ -1036,7 +1107,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 # Pick opposing circular view pair where axis is perpendicular to view plane
                 ang_view = None
                 for vn in ("front", "top", "right"):
-                    vn_n = _view_basis_6(vn)["normal"]
+                    vn_n = _view_basis_6(vn, canonical_frame)["normal"]
                     if abs(_dot(ax, vn_n)) >= 0.92:
                         ang_view = vn
                         break
@@ -1045,9 +1116,9 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     pcd_views = [ang_view] + ([opp_v] if opp_v else [])
                     pcd_anchors: dict[str, Any] = {}
                     for vn_p in pcd_views:
-                        c2d = _project_point_6(pat["pcd_center_3d"], vn_p)
+                        c2d = _project_point_6(pat["pcd_center_3d"], vn_p, canonical_frame)
                         h_angles = sorted(
-                            math.degrees(math.atan2(_project_point_6(hp, vn_p)[1] - c2d[1], _project_point_6(hp, vn_p)[0] - c2d[0])) % 360.0
+                            math.degrees(math.atan2(_project_point_6(hp, vn_p, canonical_frame)[1] - c2d[1], _project_point_6(hp, vn_p, canonical_frame)[0] - c2d[0])) % 360.0
                             for hp in pat["centers_3d"]
                         )
                         a0 = h_angles[0] if h_angles else 0.0
@@ -1108,6 +1179,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             #   Decompose cleanly into orthogonal X/Y/Z hole-to-hole coordinate spans instead.
             if max(abs_dv) >= span_d * 0.985:
                 intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                     intent_id=f"{pid}.span",
                     name=f"孔群中心距 {span_d:.2f} mm",
                     category="hole",
@@ -1137,6 +1209,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     p2_orth_t = (float(p2_orth[0]), float(p2_orth[1]), float(p2_orth[2]))
                     ax_vec = (1.0 if ax_i == 0 else 0.0, 1.0 if ax_i == 1 else 0.0, 1.0 if ax_i == 2 else 0.0)
                     intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
                         intent_id=f"{pid}.span_{ax_labels[ax_i].lower()}",
                         name=f"孔群 {ax_labels[ax_i]} 軸中心距 {ax_mag:.2f} mm",
                         category="hole",
@@ -1178,6 +1251,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         r = cyl.radius
         role = "HOLE_DIAMETER" if cyl.is_concave else "BOSS_DIAMETER"
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{cyl.cylinder_id}.diameter",
             name=f"{'通孔' if cyl.is_through else ('內孔' if cyl.is_concave else '圓柱凸台')} Ø{cyl.diameter:.2f}",
             category="hole" if cyl.is_concave else "shaft",
@@ -1220,6 +1294,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         d_val = float(cec["diameter"])
         is_conc = bool(cec["is_concave"])
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{cec['id']}.diameter",
             name=f"{'錐孔端徑' if is_conc else '錐面端圓徑'} Ø{d_val:.2f}",
             category="hole" if is_conc else "shaft",
@@ -1269,6 +1344,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             else ("淺圓凹槽徑" if is_conc else "淺圓凸台徑")
         )
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{shc['id']}.diameter",
             name=f"{lbl_zh} Ø{d_val:.2f}",
             category="hole" if is_conc else "shaft",
@@ -1306,6 +1382,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         covered_cyl_fids.update(sl["face_ids"])
         sl_id = sl["id"]
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{sl_id}.length",
             name=f"腰形槽總長 {sl['length']:.2f} mm",
             category="slot",
@@ -1325,6 +1402,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             prefer_top=True,
         ))
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{sl_id}.width",
             name=f"腰形槽寬 {sl['width']:.2f} mm",
             category="slot",
@@ -1347,6 +1425,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     # --- Layer 2A: Parallel Planar Thickness & Span Pairs ---
     for pair in primitives["planar_pairs"][:24]:
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{pair['id']}",
             name=f"{'板厚/壁厚' if pair['is_thin_wall'] else '平行面間距'} {pair['distance']:.2f} mm",
             category="thickness" if pair["is_thin_wall"] else "step",
@@ -1370,6 +1449,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         d_val = float(rod["diameter"])
         r_val = float(rod["radius"])
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{rod['id']}.diameter",
             name=f"旋轉包絡外徑 Ø{d_val:.2f}",
             category="annular",
@@ -1413,6 +1493,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         )
         is_opt_out = bool(dspan.get("cold_start_opt_out") or float(dspan["distance"]) < 1.50)
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{dspan['id']}",
             name=f"{ds_label} {dspan['distance']:.2f} mm",
             category="step",
@@ -1437,7 +1518,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ed = pang["edge_dir"]
         ang_view = None
         for vn in ("front", "top", "right"):
-            if abs(_dot(ed, _view_basis_6(vn)["normal"])) >= 0.90:
+            if abs(_dot(ed, _view_basis_6(vn, canonical_frame)["normal"])) >= 0.90:
                 ang_view = vn
                 break
         if ang_view is None:
@@ -1447,7 +1528,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         target_a = float(pang["angle_deg"])
         dihedral_anchors: dict[str, Any] = {}
         for vn_d in ang_views:
-            vb = _view_basis_6(vn_d)
+            vb = _view_basis_6(vn_d, canonical_frame)
             # Project plane tangent directions perpendicular to normals onto view (u, v)
             def _plane_dir_2d(normal_3d: Vec3, _vb: dict[str, tuple[float, float, float]] = vb) -> tuple[float, float]:
                 tx = ed[1] * normal_3d[2] - ed[2] * normal_3d[1]
@@ -1473,7 +1554,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     if abs(sw - target_a) < best_diff:
                         best_diff = abs(sw - target_a)
                         best_pair = (p1a, p1a + sw)
-            v2d = _project_point_6(pang["vertex"], vn_d)
+            v2d = _project_point_6(pang["vertex"], vn_d, canonical_frame)
             dihedral_anchors[vn_d] = {
                 "mode": "ANGULAR_RAYS",
                 "center": [float(v2d[0]), float(v2d[1])],
@@ -1526,6 +1607,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             break
         ang = float(tp["angle_deg"])
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{tp['id']}.axial_length",
             name=f"錐段軸向長 {ax_len:.2f} mm ({ang:.0f}°)",
             category="step",
@@ -1558,6 +1640,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         w = ch["width"]
         ang = ch["angle_deg"]
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{ch['id']}",
             name=f"倒角 C{w:.2f} × {ang:.0f}°",
             category="chamfer",
@@ -1586,6 +1669,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             break
         r = fl["radius"]
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"prim_{fl['id']}",
             name=f"圓角 R{r:.2f}",
             category="fillet",
@@ -1616,6 +1700,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         p2[axis_i] = bmax[axis_i]
         ax = tuple(1.0 if k == axis_i else 0.0 for k in range(3))
         intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
             intent_id=f"overall_{tag.lower()}",
             name=f"外形總尺寸 {tag} {span:.2f} mm",
             category="overall",
@@ -1636,11 +1721,18 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ))
 
     # --- Layer 2B: Radial Slot / Hub Pattern Angles (for rotational parts) ---
-    intents.extend(_extract_radial_angles_optional(shape, graph, classification))
+    intents.extend(_extract_radial_angles_optional(shape, graph, classification, canonical_frame))
 
     # --- Universal Front/Back Face-Side Classification (for automatic double-sided BACK VIEW splitting!) ---
-    # For Z-axis parts (front=+Z, back=-Z), classify each feature's face_ids by where they live along Z.
-    z_min, z_max = graph.bbox_min[2], graph.bbox_max[2]
+    # Classify each feature's face_ids along canonical +ez (front) vs -ez (back) universally for X/Y/Z parts.
+    _ez_n = _view_basis_6("front", canonical_frame)["normal"]
+    _part_ez_vals = [
+        _dot((x, y, z), _ez_n)
+        for x in (graph.bbox_min[0], graph.bbox_max[0])
+        for y in (graph.bbox_min[1], graph.bbox_max[1])
+        for z in (graph.bbox_min[2], graph.bbox_max[2])
+    ]
+    z_min, z_max = min(_part_ez_vals), max(_part_ez_vals)
     z_span = max(z_max - z_min, 1e-4)
     z_mid = 0.5 * (z_min + z_max)
     for it in intents:
@@ -1650,10 +1742,17 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         if not fids:
             it["face_side"] = "both"
             continue
-        f_zmin = min(graph.faces[fid].bbox_min[2] for fid in fids)
-        f_zmax = max(graph.faces[fid].bbox_max[2] for fid in fids)
+        f_ez_vals = [
+            _dot((x, y, z), _ez_n)
+            for fid in fids
+            for x in (graph.faces[fid].bbox_min[0], graph.faces[fid].bbox_max[0])
+            for y in (graph.faces[fid].bbox_min[1], graph.faces[fid].bbox_max[1])
+            for z in (graph.faces[fid].bbox_min[2], graph.faces[fid].bbox_max[2])
+        ]
+        f_zmin = min(f_ez_vals)
+        f_zmax = max(f_ez_vals)
         f_span = f_zmax - f_zmin
-        # Through-spanning feature (>= 65% of full Z depth) appears on both sides
+        # Through-spanning feature (>= 65% of full depth along ez) appears on both sides
         if f_span >= z_span * 0.65:
             it["face_side"] = "both"
         elif f_zmin >= z_mid - z_span * 0.08:
@@ -1664,13 +1763,16 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             it["face_side"] = "both"
 
     # --- Universal Broadest-Face Preferred-View Routing ---
-    # On flat stamping plates / covers / dishes whose broad planar face is TOP (or RIGHT) while FRONT is a
-    # razor-thin edge slice (area < 35% of broadest view), route any true-length feature onto the broad face
-    # instead of crowding planar widths/heights onto the thin edge sliver (matches ISO/CNS drafting).
-    _sx, _sy, _sz = float(graph.size[0]), float(graph.size[1]), float(graph.size[2])
+    # Route any true-length feature onto the broad face instead of a razor-thin edge slice.
+    _b0, _b1 = graph.bbox_min, graph.bbox_max
     _view_areas: dict[str, float] = {}
     for _vn in ("front", "top", "right"):
-        _pts = [_project_point_6((cx, cy, cz), _vn) for cx in (0.0, _sx) for cy in (0.0, _sy) for cz in (0.0, _sz)]
+        _pts = [
+            _project_point_6((cx, cy, cz), _vn, canonical_frame)
+            for cx in (_b0[0], _b1[0])
+            for cy in (_b0[1], _b1[1])
+            for cz in (_b0[2], _b1[2])
+        ]
         _vw = max(max(p[0] for p in _pts) - min(p[0] for p in _pts), 1e-6)
         _vh = max(max(p[1] for p in _pts) - min(p[1] for p in _pts), 1e-6)
         _view_areas[_vn] = _vw * _vh
@@ -1686,7 +1788,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             and h_ax
             and len(h_ax) == 3
             and pv in ORTHO_VIEWS
-            and abs(_dot(_unit(h_ax), tuple(float(v) for v in _view_basis_6(pv)["normal"]))) >= 0.90
+            and abs(_dot(_unit(h_ax), tuple(float(v) for v in _view_basis_6(pv, canonical_frame)["normal"]))) >= 0.90
         ):
             continue
         if (
@@ -1704,7 +1806,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             )
 
     # --- GAP-17: Complete 6-Face + Section Anchors & Canonical View Metadata ---
-    sec_view, sec_rot90 = _resolve_section_view_spec(classification)
+    sec_view, sec_rot90 = _resolve_section_view_spec(classification, canonical_frame)
     for it in intents:
         ancs = it.get("anchors_by_view")
         if not isinstance(ancs, dict):
@@ -1750,6 +1852,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         "engine_version": "v3_aag_0.1",
         "aag_summary": graph.summary(),
         "classification": classification,
+        "canonical_frame": canonical_frame,
         "structural_signature": signature,
         "intents": intents,
         "counts": {

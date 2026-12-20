@@ -725,6 +725,8 @@ def render_drawing_v3(
     gen_tol_table = list(gen_tol_raw) if isinstance(gen_tol_raw, list) and len(gen_tol_raw) > 0 else None
     callouts_raw = body.get("approved_process_callouts")
     approved_callouts = list(callouts_raw) if isinstance(callouts_raw, list) and len(callouts_raw) > 0 else None
+    align_plan_raw = body.get("view_alignment_plan")
+    view_alignment_plan = dict(align_plan_raw) if isinstance(align_plan_raw, dict) and len(align_plan_raw) > 0 else None
 
     def _work():
         return svc.render_and_optionally_archive(
@@ -744,6 +746,7 @@ def render_drawing_v3(
             reference_drawing_file=ref_dwg_file,
             general_tolerance_table=gen_tol_table,
             approved_process_callouts=approved_callouts,
+            view_alignment_plan=view_alignment_plan,
         )
 
     res = _run_with_capacity_slot(
@@ -791,6 +794,7 @@ def render_drawing_v3(
         "paper_scale": res.get("paper_scale"),
         "paper_scale_label": res.get("paper_scale_label"),
         "layout_strategy": res.get("layout_strategy"),
+        "view_alignment_plan": res.get("view_alignment_plan"),
         "audit": res.get("audit"),
         "archived": res.get("archived"),
         "archived_snapshot_id": (res.get("archived") or {}).get("snapshot_id"),

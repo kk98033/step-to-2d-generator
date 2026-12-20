@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -36,6 +37,7 @@ from .tolerance_engine import (
     format_tolerance_value,
 )
 from .v3_renderer import render_v3_drawing
+from .view_alignment import align_3d_to_reference_views
 
 
 _AAG_TO_HIST_FAMILIES: dict[str, list[str]] = {
@@ -782,6 +784,7 @@ class V3EngineService:
                 center_3d=dm.get("axis_origin"),
                 radius=dm.get("radius"),
                 priority=99,
+                canonical_frame=analysis.get("canonical_frame"),
                 extra={
                     "default_selected": True,
                     "demonstration_rule_id": dm["demonstration_rule_id"],
@@ -1471,7 +1474,7 @@ class V3EngineService:
             raise ValueError(f"找不到公司原圖紀錄：{drawing_ref}")
 
         analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
-        _, _, _, raw_analysis = self._ensure_shape_loaded(step_path)
+        _, shape, aag, raw_analysis = self._ensure_shape_loaded(step_path)
         raw_intents_by_id = {
             str(it["intent_id"]): it
             for it in (raw_analysis.get("intents") or [])
@@ -1755,6 +1758,17 @@ class V3EngineService:
                 ):
                     routed_view = "section"
 
+            # Phase G1/G2: Attach 2D placement_side & clock_angle_deg from DB historical case
+            g2d_c = c.get("geometry_2d") if isinstance(c.get("geometry_2d"), dict) else {}
+            raw_pside = c.get("placement_side") or g2d_c.get("placement_side")
+            p_side_norm = str(raw_pside).strip().upper() if raw_pside else None
+            if p_side_norm not in ("TOP", "BOTTOM", "LEFT", "RIGHT"):
+                p_side_norm = None
+            raw_clk = c.get("clock_angle_deg")
+            if raw_clk is None:
+                raw_clk = g2d_c.get("clock_angle_deg")
+            clk_deg_norm = round(float(raw_clk), 2) if raw_clk is not None else None
+
             matched_items.append({
                 "intent_id": str(it["intent_id"]),
                 "intent_name": str(it["name"]),
@@ -1766,6 +1780,8 @@ class V3EngineService:
                 "view": routed_view,
                 "source_view_type": src_vt,
                 "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
+                "placement_side": p_side_norm,
+                "clock_angle_deg": clk_deg_norm,
                 "source_case_id": str(c.get("case_id") or ""),
                 "source_role": str(c.get("feature_role") or ""),
                 "source_nominal": float(c.get("nominal_value") or 0.0),
@@ -2107,6 +2123,8 @@ class V3EngineService:
                 "view": str(raw_it_s.get("preferred_view") or it_obj.get("preferred_view") or "front"),
                 "source_view_type": None,
                 "side": str(raw_it_s.get("default_side") or it_obj.get("default_side") or "TOP"),
+                "placement_side": None,
+                "clock_angle_deg": None,
                 "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
                 "source_role": str(donor_case.get("feature_role") or mr_s) if donor_case else mr_s,
                 "source_nominal": float(donor_case.get("nominal_value") or it_obj["nominal_value"]) if donor_case else float(it_obj["nominal_value"]),
@@ -2313,6 +2331,15 @@ class V3EngineService:
             )
         )
 
+        # Collect all 3D RADIUS & CHAMFER verified nominals for UNMODELED_IN_3D reporting
+        model_rc_nominals: dict[str, list[float]] = {"RADIUS": [], "CHAMFER": []}
+        for it in verified_intents:
+            idt_rc = str(it.get("dim_type") or "").upper()
+            if idt_rc in model_rc_nominals:
+                nv_rc = float(it.get("nominal_value") or 0.0)
+                if nv_rc > 0.0:
+                    model_rc_nominals[idt_rc].append(nv_rc)
+
         unmatched_cases: list[dict[str, Any]] = []
         for ci, c in enumerate(dedup_cases):
             if ci in used_cases:
@@ -2320,11 +2347,47 @@ class V3EngineService:
             is_ref = bool(c.get("is_reference"))
             has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
             tol_cfg = _hist_row_to_tol_config(c) if has_tol else ({"mode": "REFERENCE"} if is_ref else {"mode": "NONE"})
+            c_dt_u = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            c_nom_u = float(c.get("nominal_value") or 0.0)
+            reason_code = "NOT_EXTRACTED"
+            nearest_3d_nom: float | None = None
+            hint_text = "本 3D 模型未自動提取出對應此原圖尺寸的驗證特徵（可透過自由點面補選）"
+
+            if c_dt_u in ("RADIUS", "CHAMFER") and c_nom_u > 0.0:
+                pool_3d = model_rc_nominals.get(c_dt_u) or []
+                has_within_8pct = any(
+                    abs(v3d - c_nom_u) <= max(c_nom_u * 0.08, 0.01) for v3d in pool_3d
+                )
+                if not has_within_8pct:
+                    reason_code = "UNMODELED_IN_3D"
+                    sym = "R" if c_dt_u == "RADIUS" else "C"
+                    if pool_3d:
+                        nearest_3d_nom = round(min(pool_3d, key=lambda v: abs(v - c_nom_u)), 4)
+                    if c_dt_u == "RADIUS":
+                        if nearest_3d_nom is not None and not (c_nom_u <= 0.25 and nearest_3d_nom >= c_nom_u * 2.5):
+                            hint_text = (
+                                f"原圖為 {sym}{c_nom_u:.2f}，但 3D 模型實際最接近為 "
+                                f"{sym}{nearest_3d_nom:.2f}（未建模相同半徑）"
+                            )
+                        else:
+                            kind_zh = "微圓角" if c_nom_u <= 0.25 else "圓角"
+                            hint_text = f"原圖為 {sym}{c_nom_u:.2f}，3D 模型未建模此{kind_zh}"
+                    else:
+                        if nearest_3d_nom is not None and abs(nearest_3d_nom - c_nom_u) <= max(c_nom_u * 1.5, 1.0):
+                            hint_text = (
+                                f"原圖為 {sym}{c_nom_u:.2f}，但 3D 模型實際最接近為 "
+                                f"{sym}{nearest_3d_nom:.2f}（未建模相同倒角）"
+                            )
+                        else:
+                            kind_zh = "微倒角" if c_nom_u <= 0.25 else "倒角"
+                            hint_text = f"原圖為 {sym}{c_nom_u:.2f}，3D 模型未建模此{kind_zh}"
+
             unmatched_cases.append({
                 "source_case_id": str(c.get("case_id") or ""),
                 "source_role": str(c.get("feature_role") or ""),
                 "dimension_category": str(c.get("dimension_category") or ""),
-                "source_nominal": float(c.get("nominal_value") or 0.0),
+                "dim_type": c_dt_u,
+                "source_nominal": c_nom_u,
                 "source_prefix": str(c.get("prefix") or ""),
                 "has_explicit_tol": has_tol,
                 "is_reference": is_ref,
@@ -2332,7 +2395,10 @@ class V3EngineService:
                     "參考尺寸 ( )" if is_ref else (format_tolerance_value(tol_cfg, display_format=display_format) if has_tol else "一般公差")
                 ),
                 "is_critical_cpk": bool(c.get("is_critical_cpk")),
-                "reason": "本 3D 模型未自動提取出對應此原圖尺寸的驗證特徵（可透過自由點面補選）",
+                "reason_code": reason_code,
+                "nearest_3d_nominal": nearest_3d_nom,
+                "hint_text": hint_text,
+                "reason": hint_text,
             })
 
         hist_mat = str(d_meta.get("material_process") or "UNKNOWN").upper()
@@ -2347,7 +2413,16 @@ class V3EngineService:
         ref_view_topology = full_meta.get("view_topology") or d_meta.get("view_topology") or {}
         if not isinstance(ref_view_topology, dict):
             ref_view_topology = {}
-        recommended_views = _derive_recommended_views(ref_view_topology)
+        view_alignment_plan = align_3d_to_reference_views(
+            shape,
+            aag,
+            ref_view_topology,
+            classification=analysis.get("classification"),
+        )
+        recommended_views = list(
+            view_alignment_plan.get("recommended_views")
+            or _derive_recommended_views(ref_view_topology)
+        )
         gen_tol_table = full_meta.get("general_tolerance_table") or d_meta.get("general_tolerance_table") or []
         if not isinstance(gen_tol_table, list):
             gen_tol_table = []
@@ -2362,6 +2437,8 @@ class V3EngineService:
                         "x": c_obj.get("x"),
                         "y": c_obj.get("y"),
                         "leader_tip": c_obj.get("leader_tip"),
+                        "rel_pos": c_obj.get("rel_pos"),
+                        "rel_tip": c_obj.get("rel_tip"),
                         "layer": str(c_obj.get("layer") or "DIM"),
                     })
                 elif isinstance(c_obj, str) and c_obj.strip():
@@ -2371,6 +2448,8 @@ class V3EngineService:
                         "x": None,
                         "y": None,
                         "leader_tip": None,
+                        "rel_pos": None,
+                        "rel_tip": None,
                         "layer": "DIM",
                     })
         return {
@@ -2383,6 +2462,7 @@ class V3EngineService:
             "material_process_ui": ui_mat,
             "drawn_by": str(d_meta.get("drawn_by") or ""),
             "reference_view_topology": ref_view_topology,
+            "view_alignment_plan": view_alignment_plan,
             "recommended_views": recommended_views,
             "general_tolerance_table": gen_tol_table,
             "process_callouts": proc_callouts,
@@ -2412,6 +2492,7 @@ class V3EngineService:
         reference_drawing_file: str | None = None,
         general_tolerance_table: Sequence[dict[str, Any]] | None = None,
         approved_process_callouts: Sequence[dict[str, Any]] | None = None,
+        view_alignment_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         enriched_analysis = self.load_and_analyse(
             step_path, profile_id=profile_id, customer_id=customer_id
@@ -2421,9 +2502,10 @@ class V3EngineService:
         mat_label = mat_entry.get("dxf_label") or mat_entry.get("label") or material_process
         render_id = output_dir.name
 
-        # Auto-inherit metadata from reference_drawing_file when caller omits explicit tables/views
+        # Auto-inherit metadata & view_alignment_plan from reference_drawing_file when omitted
         eff_enabled_views = list(enabled_views) if enabled_views else None
         eff_gen_tol = list(general_tolerance_table) if general_tolerance_table else None
+        eff_alignment_plan = dict(view_alignment_plan) if isinstance(view_alignment_plan, dict) else None
         if reference_drawing_file:
             hstore = self.tolerance._get_v3_hist_store()
             if hstore is not None:
@@ -2431,27 +2513,55 @@ class V3EngineService:
                     ref_meta = hstore.get_drawing_metadata(str(reference_drawing_file).strip()) or {}
                     if eff_gen_tol is None and ref_meta.get("general_tolerance_table"):
                         eff_gen_tol = list(ref_meta["general_tolerance_table"])
-                    if eff_enabled_views is None and ref_meta.get("view_topology"):
-                        eff_enabled_views = _derive_recommended_views(ref_meta["view_topology"])
+                    ref_vt = ref_meta.get("view_topology")
+                    if eff_alignment_plan is None and isinstance(ref_vt, dict) and ref_vt:
+                        eff_alignment_plan = align_3d_to_reference_views(
+                            shape,
+                            aag,
+                            ref_vt,
+                            classification=enriched_analysis.get("classification"),
+                        )
+                    if eff_enabled_views is None:
+                        if eff_alignment_plan and eff_alignment_plan.get("recommended_views"):
+                            eff_enabled_views = list(eff_alignment_plan["recommended_views"])
+                        elif ref_vt:
+                            eff_enabled_views = _derive_recommended_views(ref_vt)
                 except Exception:
                     pass
+
+        render_analysis = (
+            {**enriched_analysis, "view_alignment_plan": eff_alignment_plan}
+            if eff_alignment_plan is not None
+            else enriched_analysis
+        )
+        render_kwargs: dict[str, Any] = {
+            "part_name": part_name,
+            "material_note": mat_label,
+            "drawing_notes": drawing_notes,
+            "include_section": include_section,
+            "simplified_views": simplified_views,
+            "enabled_views": eff_enabled_views,
+            "render_theme": render_theme,
+            "general_tolerance_table": eff_gen_tol,
+            "approved_process_callouts": approved_process_callouts,
+        }
+        # Forward view_alignment_plan cleanly once render_v3_drawing accepts it (Phase G3 compatible)
+        _sig_params = inspect.signature(render_v3_drawing).parameters
+        if "view_alignment_plan" in _sig_params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig_params.values()
+        ):
+            render_kwargs["view_alignment_plan"] = eff_alignment_plan
 
         result = render_v3_drawing(
             shape,
             aag,
-            enriched_analysis,
+            render_analysis,
             selections,
             output_dir,
-            part_name=part_name,
-            material_note=mat_label,
-            drawing_notes=drawing_notes,
-            include_section=include_section,
-            simplified_views=simplified_views,
-            enabled_views=eff_enabled_views,
-            render_theme=render_theme,
-            general_tolerance_table=eff_gen_tol,
-            approved_process_callouts=approved_process_callouts,
+            **render_kwargs,
         )
+        if eff_alignment_plan is not None and isinstance(result, dict):
+            result["view_alignment_plan"] = eff_alignment_plan
 
         archived_cases = []
         if result["success"] and archive_to_personal:
