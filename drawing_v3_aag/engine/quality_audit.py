@@ -124,6 +124,32 @@ def _point_to_arc_dist(
     return min(d0, d1)
 
 
+def _point_to_box_dist(px: float, py: float, box: tuple[float, float, float, float]) -> float:
+    dx = max(box[0] - px, 0.0, px - box[2])
+    dy = max(box[1] - py, 0.0, py - box[3])
+    return math.hypot(dx, dy)
+
+
+def _segment_to_box_dist(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    box: tuple[float, float, float, float],
+) -> float:
+    """Exact minimum Euclidean distance between a 2D segment and an axis-aligned rectangle."""
+    if _segments_intersect_box(p1, p2, box):
+        return 0.0
+    x0, y0, x1, y1 = box
+    # Check if either endpoint lies inside box
+    if (x0 <= p1[0] <= x1 and y0 <= p1[1] <= y1) or (x0 <= p2[0] <= x1 and y0 <= p2[1] <= y1):
+        return 0.0
+    d = min(_point_to_box_dist(p1[0], p1[1], box), _point_to_box_dist(p2[0], p2[1], box))
+    for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+        dc = _point_to_segment_dist(cx, cy, p1[0], p1[1], p2[0], p2[1])
+        if dc < d:
+            d = dc
+    return d
+
+
 def _collect_visible_geometry(
     msp: Any,
 ) -> tuple[
@@ -231,6 +257,7 @@ def audit_v3_dxf(
     expect_centerlines: bool = False,
     expect_circles: bool = False,
     strict_physics: bool = False,
+    unhatched_shaft_bboxes: list[tuple[float, float, float, float]] | None = None,
 ) -> dict[str, Any]:
     doc = ezdxf.readfile(str(dxf_path))
     auditor = doc.audit()
@@ -239,12 +266,59 @@ def audit_v3_dxf(
     vis_segs, vis_circles, vis_arcs = _collect_visible_geometry(msp)
     has_visible_geom = bool(vis_segs or vis_circles or vis_arcs)
 
+    # Phase G3 Red-Line Metric 1: HLR micro-speckle visible edge audit (< 0.30 mm)
+    vis_linear_total = 0
+    micro_speckle_count = 0
+    for e in msp:
+        if str(getattr(e.dxf, "layer", "") or "").upper() != "VISIBLE":
+            continue
+        et = e.dxftype()
+        ent_len: float | None = None
+        if et == "LINE":
+            p1, p2 = e.dxf.start, e.dxf.end
+            ent_len = math.hypot(float(p2.x) - float(p1.x), float(p2.y) - float(p1.y))
+        elif et == "LWPOLYLINE":
+            pts = [(float(pt[0]), float(pt[1])) for pt in e.get_points("xy")]
+            if len(pts) >= 2:
+                ent_len = sum(
+                    math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1])
+                    for k in range(len(pts) - 1)
+                )
+                if getattr(e, "closed", False):
+                    ent_len += math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1])
+        elif et == "SPLINE":
+            try:
+                pts = [(float(pt.x), float(pt.y)) for pt in e.flattening(0.25)]
+                if len(pts) >= 2:
+                    ent_len = sum(
+                        math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1])
+                        for k in range(len(pts) - 1)
+                    )
+            except Exception:
+                ent_len = None
+        if ent_len is not None:
+            vis_linear_total += 1
+            if ent_len < 0.30:
+                micro_speckle_count += 1
+    micro_speckle_ratio = round(micro_speckle_count / max(vis_linear_total, 1), 4)
+
+    # Collect explicit connecting shoulder/leader lines drawn on DIM layer for floating-text audit
+    msp_dim_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for e in msp:
+        if e.dxftype() == "LINE" and str(getattr(e.dxf, "layer", "") or "").upper() in ("DIM", "DIMENSIONS"):
+            p1 = (float(e.dxf.start.x), float(e.dxf.start.y))
+            p2 = (float(e.dxf.end.x), float(e.dxf.end.y))
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-4:
+                msp_dim_lines.append((p1, p2))
+
     dimensions = list(msp.query("DIMENSION"))
     text_boxes: list[tuple[str, tuple[float, float, float, float], dict[str, Any]]] = []
     leader_segments: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
     inside_body_handles: list[str] = []
     floating_dimensions: list[dict[str, Any]] = []
+    floating_texts: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
+    eff_scale = float(paper_scale) if (paper_scale and paper_scale > 0.0) else 1.0
 
     for dim in dimensions:
         meta = _metadata(dim)
@@ -257,13 +331,35 @@ def audit_v3_dxf(
             tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
             text_boxes.append((handle, tbox, meta))
 
-        # Collect dimension lines / leader lines inside this dimension for intersection check
+        # Collect dimension lines / leader lines inside this dimension for intersection & floating-text checks
+        dim_own_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
         for e in virt:
             if e.dxftype() == "LINE":
                 p1 = (float(e.dxf.start.x), float(e.dxf.start.y))
                 p2 = (float(e.dxf.end.x), float(e.dxf.end.y))
                 if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-4:
                     leader_segments.append((handle, p1, p2))
+                    dim_own_lines.append((p1, p2))
+
+        # Phase G3 Red-Line Metric 2: Detached floating dimension text (> 12 mm paper-space from dim/shoulder line)
+        dt_chk = int(dim.dxf.dimtype) & 0x0F
+        if tbox is not None and dt_chk in (0, 1, 3):
+            min_d_model = 1e9
+            for s1, s2 in dim_own_lines:
+                dm = _segment_to_box_dist(s1, s2, tbox)
+                if dm < min_d_model:
+                    min_d_model = dm
+            for s1, s2 in msp_dim_lines:
+                dm = _segment_to_box_dist(s1, s2, tbox)
+                if dm < min_d_model:
+                    min_d_model = dm
+            if min_d_model < 1e8 and (min_d_model * eff_scale) > 12.0:
+                floating_texts.append({
+                    "handle": handle,
+                    "intent_id": meta.get("intent_id"),
+                    "view": meta.get("view"),
+                    "paper_dist_mm": round(min_d_model * eff_scale, 2),
+                })
 
         # Check if linear / side-linear-diameter text lies strictly inside its view's part body bbox
         vname = meta.get("view")
@@ -377,6 +473,59 @@ def audit_v3_dxf(
             if _segments_intersect_box(p1, p2, tbox):
                 leader_text_hits.append({"line_handle": seg_handle, "text_handle": txt_handle})
 
+    # Phase G3 Red-Line Metric 3: Empty viewport detection (PaperSpace viewports containing 0 VISIBLE geometry)
+    empty_view_count = 0
+    for layout_name in doc.layout_names():
+        if str(layout_name).lower() == "model":
+            continue
+        lyt = doc.layouts.get(layout_name)
+        for vp_ent in lyt.query("VIEWPORT"):
+            try:
+                vp_id = int(getattr(vp_ent.dxf, "id", 0) or 0)
+                if vp_id == 1:
+                    continue
+                vh_p = float(vp_ent.dxf.height)
+                vw_p = float(vp_ent.dxf.width)
+                mh_v = float(vp_ent.dxf.view_height)
+                if vh_p <= 1e-3 or vw_p <= 1e-3 or mh_v <= 1e-3:
+                    continue
+                mw_v = mh_v * (vw_p / vh_p)
+                vc = vp_ent.dxf.view_center_point
+                vx0, vy0 = float(vc.x) - mw_v * 0.52, float(vc.y) - mh_v * 0.52
+                vx1, vy1 = float(vc.x) + mw_v * 0.52, float(vc.y) + mh_v * 0.52
+                has_vis_in_vp = False
+                for x1, y1, x2, y2 in vis_segs:
+                    if (vx0 <= x1 <= vx1 and vy0 <= y1 <= vy1) or (vx0 <= x2 <= vx1 and vy0 <= y2 <= vy1):
+                        has_vis_in_vp = True
+                        break
+                if not has_vis_in_vp:
+                    for cx_v, cy_v, _r_v in vis_circles:
+                        if vx0 <= cx_v <= vx1 and vy0 <= cy_v <= vy1:
+                            has_vis_in_vp = True
+                            break
+                if not has_vis_in_vp:
+                    for cx_v, cy_v, _r_v, _a0_v, _a1_v in vis_arcs:
+                        if vx0 <= cx_v <= vx1 and vy0 <= cy_v <= vy1:
+                            has_vis_in_vp = True
+                            break
+                if not has_vis_in_vp:
+                    empty_view_count += 1
+            except Exception:
+                continue
+
+    # Phase G3 Red-Line Metric 4: ISO 128 unhatched solid shaft check
+    hatched_solid_shaft_count = 0
+    if unhatched_shaft_bboxes:
+        hatch_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        for e in msp:
+            if e.dxftype() == "LINE" and str(getattr(e.dxf, "layer", "") or "").upper() == "SECTION_HATCH":
+                hatch_segs.append(
+                    ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
+                )
+        for sbox in unhatched_shaft_bboxes:
+            if any(_segments_intersect_box(hs1, hs2, sbox) for hs1, hs2 in hatch_segs):
+                hatched_solid_shaft_count += 1
+
     # Check linetypes & entities
     center_ents = [e for e in msp if e.dxf.layer.upper() == "CENTER"]
     hidden_ents = [e for e in msp if e.dxf.layer.upper() == "HIDDEN"]
@@ -430,6 +579,13 @@ def audit_v3_dxf(
         "dimensions_inside_body": inside_body_handles,
         "floating_dimension_count": len(floating_dimensions),
         "floating_dimensions": floating_dimensions[:20],
+        "floating_text_count": len(floating_texts),
+        "floating_texts": floating_texts[:20],
+        "visible_edge_count": vis_linear_total,
+        "micro_speckle_count": micro_speckle_count,
+        "micro_speckle_ratio": micro_speckle_ratio,
+        "empty_view_count": empty_view_count,
+        "hatched_solid_shaft_count": hatched_solid_shaft_count,
         "duplicate_envelope_warnings": duplicate_envelope_warnings,
         "paper_scale": paper_scale,
         "paper_scale_label": format_standard_scale(paper_scale) if paper_scale else None,
