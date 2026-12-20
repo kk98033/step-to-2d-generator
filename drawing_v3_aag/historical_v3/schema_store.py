@@ -99,6 +99,8 @@ class HistoricalToleranceStoreV3:
                     feature_role TEXT,
                     feature_subtype TEXT,
                     view_type TEXT,
+                    placement_side TEXT,
+                    clock_angle_deg REAL,
                     evidence_tier TEXT NOT NULL,
                     confidence REAL NOT NULL,
                     retrieval_eligible INTEGER NOT NULL DEFAULT 0,
@@ -178,6 +180,10 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN cpk_symbol TEXT DEFAULT ''")
             if "view_type" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN view_type TEXT DEFAULT 'front'")
+            if "placement_side" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN placement_side TEXT")
+            if "clock_angle_deg" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN clock_angle_deg REAL")
             if "batch_id" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
             if "scheme_id" not in tc_cols:
@@ -261,6 +267,15 @@ class HistoricalToleranceStoreV3:
             return
         rows = []
         for c in cases:
+            g2d = c.get("geometry_2d") or {}
+            p_side = c.get("placement_side")
+            if not p_side and isinstance(g2d, dict):
+                p_side = g2d.get("placement_side")
+            c_ang = c.get("clock_angle_deg")
+            if c_ang is None and isinstance(g2d, dict):
+                c_ang = g2d.get("clock_angle_deg")
+            if c_ang is not None:
+                c_ang = float(c_ang)
             rows.append(
                 (
                     c["case_id"],
@@ -289,12 +304,14 @@ class HistoricalToleranceStoreV3:
                     c.get("feature_role", "unresolved_feature"),
                     c.get("feature_subtype", ""),
                     c.get("view_type", "front"),
+                    str(p_side) if p_side else None,
+                    c_ang,
                     c.get("evidence_tier", "UNRESOLVED_LOW"),
                     float(c.get("confidence", 0.0)),
                     1 if c.get("retrieval_eligible") else 0,
                     json.dumps(c.get("evidence", []), ensure_ascii=False),
                     json.dumps(c.get("aag_match") or {}, ensure_ascii=False),
-                    json.dumps(c.get("geometry_2d") or {}, ensure_ascii=False),
+                    json.dumps(g2d, ensure_ascii=False),
                     str(c.get("batch_id") or "INITIAL_CORPUS"),
                     str(c.get("scheme_id") or "COMPANY_MAIN"),
                 )
@@ -308,9 +325,10 @@ class HistoricalToleranceStoreV3:
                     is_critical_cpk, cpk_marker, cpk_symbol, tol_mode, fit_class, upper_dev,
                     lower_dev, tol_span, tol_source, is_explicit_tol, drawing_domain,
                     part_family, material_process, feature_role, feature_subtype, view_type,
+                    placement_side, clock_angle_deg,
                     evidence_tier, confidence, retrieval_eligible, evidence_json,
                     aag_match_json, geometry_2d_json, batch_id, scheme_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 rows,
             )
@@ -429,6 +447,10 @@ class HistoricalToleranceStoreV3:
             item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
             item["aag_match"] = json.loads(item.pop("aag_match_json") or "{}")
             item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
+            if not item.get("placement_side") and isinstance(item["geometry_2d"], dict):
+                item["placement_side"] = item["geometry_2d"].get("placement_side")
+            if item.get("clock_angle_deg") is None and isinstance(item["geometry_2d"], dict):
+                item["clock_angle_deg"] = item["geometry_2d"].get("clock_angle_deg")
             out.append(item)
         return out
 
@@ -534,6 +556,10 @@ class HistoricalToleranceStoreV3:
             item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
             item["aag_match"] = json.loads(item.pop("aag_match_json") or "{}")
             item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
+            if not item.get("placement_side") and isinstance(item["geometry_2d"], dict):
+                item["placement_side"] = item["geometry_2d"].get("placement_side")
+            if item.get("clock_angle_deg") is None and isinstance(item["geometry_2d"], dict):
+                item["clock_angle_deg"] = item["geometry_2d"].get("clock_angle_deg")
             cases.append(item)
         return d_meta, cases
 

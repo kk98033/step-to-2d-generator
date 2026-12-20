@@ -72,6 +72,8 @@ class DrawingContextV3:
     revision_table_bbox: Optional[Tuple[float, float, float, float]] = None
     notes_bbox: Optional[Tuple[float, float, float, float]] = None
     general_tol_bbox: Optional[Tuple[float, float, float, float]] = None
+    legend_table_bbox: Optional[Tuple[float, float, float, float]] = None
+    coating_callouts: List[Dict[str, Any]] = field(default_factory=list)
     frame_layers: List[str] = field(default_factory=list)
 
 
@@ -103,6 +105,8 @@ class ParsedDimensionV3:
     cpk_symbol: str = ""             # e.g. "<A>" for CPK hexagon, "(B)" for FAI circle
     text_bbox: Optional[Tuple[float, float, float, float]] = None
     dim_text_height: float = 0.0
+    placement_side: Optional[str] = None
+    clock_angle_deg: Optional[float] = None
 
 
 # =============================================================================
@@ -484,11 +488,43 @@ class DxfParserV3:
         self._classify_part_family(ctx, step_path, all_corpus_text)
         # 5. Classify 4-tier drawing_domain gate (CORE_MECHANICAL vs HARDWARE / ASSEMBLY / NON_MECHANICAL)
         self._classify_drawing_domain(ctx)
-        # 6. Detect sheet border/frame layers (including mojibake layer names), revision & notes tables,
-        #    and parse structured General Tolerance Table (GAP-10).
+        # 6. Detect sheet border/frame layers (including mojibake layer names), revision, notes,
+        #    CPK/FAI legend tables, and parse structured General Tolerance Table (GAP-10).
         self._detect_frame_layers_and_tables(msp, texts, ctx)
         ctx.general_tolerance_table = self._parse_general_tolerance_table(texts, ctx)
+        # 7. Collect view-area coating/paint text annotations for hatch disambiguation
+        ctx.coating_callouts = self._collect_coating_callouts(texts, ctx)
         return ctx
+
+    @staticmethod
+    def _collect_coating_callouts(
+        texts: List[TextAnnotation2D],
+        ctx: DrawingContextV3,
+    ) -> List[Dict[str, Any]]:
+        """Collect view-area paint/coating callouts (excluding Notes/Title/Rev/Legend tables)."""
+        re_coat = re.compile(
+            r"(?:烤漆|噴塗|喷涂|不烤漆|塗裝|涂装|溢漆|PAINT|COAT)",
+            re.IGNORECASE,
+        )
+        frame_layers = set(ctx.frame_layers or [])
+        out: List[Dict[str, Any]] = []
+        for t in texts:
+            if t.layer in frame_layers:
+                continue
+            if (
+                _bbox_contains_pt(ctx.title_block_bbox, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(ctx.revision_table_bbox, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(ctx.notes_bbox, t.x, t.y, pad=1.0)
+                or _bbox_contains_pt(ctx.general_tol_bbox, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(ctx.legend_table_bbox, t.x, t.y, pad=0.5)
+            ):
+                continue
+            s = t.text_clean.strip()
+            if not s or len(s) > 80 or re.match(r"^\d{1,2}\s*[\.、\)]", s):
+                continue
+            if re_coat.search(s):
+                out.append({"text": s, "x": round(t.x, 3), "y": round(t.y, 3), "layer": t.layer})
+        return out
 
     @staticmethod
     def _detect_frame_layers_and_tables(
@@ -513,10 +549,11 @@ class DxfParserV3:
             "TITLE:", "TITLE", "SCALE:", "SCALE", "UNIT.", "UNIT", "PART NO.",
             "RANGE", "TOLERANCE", "30 BELOW", "201 ABOVE", "DATE",
         }
+        default_layers_low = {"", "0", "default", "預設", "默认"}
         for t in texts:
             tu = t.text_clean.strip().upper()
             if tu in header_tokens or tu.startswith("SHEET "):
-                if t.layer and t.layer != "0":
+                if t.layer and t.layer.lower() not in default_layers_low:
                     frame_header_hits[t.layer] += 1
 
         detected_layers = [lay for lay, cnt in frame_header_hits.items() if cnt >= 3]
@@ -528,7 +565,7 @@ class DxfParserV3:
                 if e.dxftype() != "LINE":
                     continue
                 lay = str(getattr(e.dxf, "layer", "") or "")
-                if not lay or lay == "0":
+                if not lay or lay.lower() in default_layers_low:
                     continue
                 try:
                     s, en = e.dxf.start, e.dxf.end
@@ -603,6 +640,141 @@ class DxfParserV3:
                 na.x + est_w,
                 na.y + char_h * 2.0,
             )
+
+        # Detect CPK / FAI / Inspection Legend summary tables (tight grid of keywords near title block / margin)
+        re_legend_seed = re.compile(
+            r"^(?:量測點|量测点|FAI\s*量測|FAI\s*量测|主要尺寸|次要尺寸|重點尺寸|重点尺寸|"
+            r"關鍵尺寸|关键尺寸|檢驗項目|检验项目|檢查項目|检查项目|管制項目|管制项目|CPK|FAI|SPC)$",
+            re.IGNORECASE,
+        )
+        re_legend_cell = re.compile(
+            r"^(?:[A-Za-z]{1,2}\d?|\d{1,2}|V|v|✓|✔|○|◎|●|△|◇|◆|★|※|-|/|NA|N/A|"
+            r"量測點|量测点|FAI\s*量測|FAI\s*量测|主要尺寸|次要尺寸|重點尺寸|重点尺寸|"
+            r"關鍵尺寸|关键尺寸|檢驗項目|检验项目|檢查項目|检查项目|CPK|FAI|SPC)$",
+            re.IGNORECASE,
+        )
+        legend_seeds = [
+            t for t in texts
+            if len(t.text_clean.strip()) <= 16 and re_legend_seed.match(t.text_clean.strip())
+            and not _bbox_contains_pt(ctx.notes_bbox, t.x, t.y, pad=1.0)
+            and not _bbox_contains_pt(ctx.revision_table_bbox, t.x, t.y, pad=1.0)
+        ]
+        if len(legend_seeds) >= 2:
+            # Cluster legend header keywords spatially into candidate header rows/groups
+            used_ls: set[int] = set()
+            clusters: List[List[TextAnnotation2D]] = []
+            for i, seed in enumerate(legend_seeds):
+                if i in used_ls:
+                    continue
+                cluster = [seed]
+                used_ls.add(i)
+                changed_c = True
+                while changed_c:
+                    changed_c = False
+                    for j, cand in enumerate(legend_seeds):
+                        if j in used_ls:
+                            continue
+                        if any(
+                            abs(cand.x - m.x) <= span_x * 0.28 and abs(cand.y - m.y) <= span_y * 0.12
+                            for m in cluster
+                        ):
+                            cluster.append(cand)
+                            used_ls.add(j)
+                            changed_c = True
+                uniq_kw = {c.text_clean.strip().upper() for c in cluster}
+                if len(uniq_kw) >= 2:
+                    clusters.append(cluster)
+
+            if clusters:
+                # Prefer the cluster with most distinct legend keywords, biased toward lower-right / title block
+                def _legend_score(cl: List[TextAnnotation2D]) -> Tuple[int, int, float]:
+                    uniq_n = len({c.text_clean.strip().upper() for c in cl})
+                    cx_avg = sum(c.x for c in cl) / len(cl)
+                    cy_avg = sum(c.y for c in cl) / len(cl)
+                    near_tb = 0
+                    if ctx.title_block_bbox is not None:
+                        if (
+                            cx_avg >= ctx.title_block_bbox[0] - span_x * 0.15
+                            and cy_avg <= ctx.title_block_bbox[3] + span_y * 0.35
+                        ):
+                            near_tb = 1
+                    elif cx_avg >= xmin + span_x * 0.50 and cy_avg <= ymin + span_y * 0.55:
+                        near_tb = 1
+                    return (uniq_n, near_tb, cx_avg - cy_avg)
+
+                best_cl = max(clusters, key=_legend_score)
+                uniq_best = len({c.text_clean.strip().upper() for c in best_cl})
+                cx_avg = sum(c.x for c in best_cl) / len(best_cl)
+                cy_avg = sum(c.y for c in best_cl) / len(best_cl)
+                in_margin_or_strong = (
+                    uniq_best >= 3
+                    or (
+                        ctx.title_block_bbox is not None
+                        and cx_avg >= ctx.title_block_bbox[0] - span_x * 0.15
+                        and cy_avg <= ctx.title_block_bbox[3] + span_y * 0.35
+                    )
+                    or (cx_avg >= xmin + span_x * 0.55 and cy_avg <= ymin + span_y * 0.45)
+                )
+                if in_margin_or_strong:
+                    ch_vals = sorted(max(c.height, 0.2) for c in best_cl)
+                    ch = max(ch_vals[len(ch_vals) // 2], span_y * 0.008)
+                    hx0 = min(c.x for c in best_cl)
+                    hx1 = max(c.x for c in best_cl)
+                    hy0 = min(c.y for c in best_cl)
+                    hy1 = max(c.y for c in best_cl)
+                    hw_est = max(hx1 - hx0, ch * 8.0)
+                    tx0 = hx0 - max(ch * 3.0, hw_est * 0.12)
+                    tx1 = min(xmax + span_x * 0.02, hx1 + max(ch * 6.5, hw_est * 0.28))
+                    ty_top = hy1 + max(ch * 3.2, span_y * 0.015)
+
+                    # Gather tabular body cells directly beneath (or beside) the legend header
+                    body_y_floor = hy0 - span_y * 0.26
+                    if ctx.title_block_bbox is not None and hy0 >= ctx.title_block_bbox[3] - ch * 2.0:
+                        body_y_floor = max(body_y_floor, ctx.title_block_bbox[1])
+                    body_cells = [
+                        t for t in texts
+                        if tx0 <= t.x <= tx1
+                        and body_y_floor <= t.y <= ty_top
+                        and re_legend_cell.match(t.text_clean.strip())
+                        and not _bbox_contains_pt(ctx.notes_bbox, t.x, t.y, pad=0.5)
+                    ]
+                    ty_bot = min([hy0 - ch * 2.5] + [t.y - ch * 2.5 for t in body_cells])
+                    if ctx.title_block_bbox is not None:
+                        if (
+                            tx0 >= ctx.title_block_bbox[0] - span_x * 0.08
+                            and 0.0 <= (ty_bot - ctx.title_block_bbox[3]) <= span_y * 0.06
+                        ):
+                            ty_bot = min(ty_bot, ctx.title_block_bbox[3] - ch * 1.5)
+
+                    # Snap tightly to any grid lines forming the legend box border in modelspace
+                    if msp is not None:
+                        max_tbl_w = max((tx1 - tx0) * 1.40, span_x * 0.06)
+                        max_tbl_h = max((ty_top - ty_bot) * 1.40, span_y * 0.06)
+                        pad_snap = max(ch * 2.0, span_y * 0.012)
+                        for e in msp:
+                            if e.dxftype() != "LINE":
+                                continue
+                            try:
+                                sx_, sy_ = float(e.dxf.start.x), float(e.dxf.start.y)
+                                ex_, ey_ = float(e.dxf.end.x), float(e.dxf.end.y)
+                            except Exception:
+                                continue
+                            lx0, lx1 = min(sx_, ex_), max(sx_, ex_)
+                            ly0, ly1 = min(sy_, ey_), max(sy_, ey_)
+                            if (lx1 - lx0) > max_tbl_w or (ly1 - ly0) > max_tbl_h:
+                                continue
+                            if (
+                                lx1 >= tx0 - pad_snap
+                                and lx0 <= tx1 + pad_snap
+                                and ly1 >= ty_bot - pad_snap
+                                and ly0 <= ty_top + pad_snap
+                            ):
+                                tx0 = min(tx0, lx0 - ch * 0.5)
+                                tx1 = max(tx1, lx1 + ch * 0.5)
+                                ty_bot = min(ty_bot, ly0 - ch * 0.5)
+                                ty_top = max(ty_top, ly1 + ch * 0.5)
+
+                    ctx.legend_table_bbox = (tx0, ty_bot, tx1, ty_top)
 
     @staticmethod
     def _parse_range_bounds(label: str) -> Optional[Tuple[float, float, str]]:
@@ -1429,6 +1601,7 @@ class DxfParserV3:
         rev_b = ctx.revision_table_bbox
         notes_b = ctx.notes_bbox
         gtol_b = ctx.general_tol_bbox
+        legend_b = ctx.legend_table_bbox
 
         def _in_excluded_region(x: float, y: float) -> bool:
             return (
@@ -1436,6 +1609,7 @@ class DxfParserV3:
                 or _bbox_contains_pt(rev_b, x, y, pad=1.0)
                 or _bbox_contains_pt(notes_b, x, y, pad=1.5)
                 or _bbox_contains_pt(gtol_b, x, y, pad=1.0)
+                or _bbox_contains_pt(legend_b, x, y, pad=1.0)
             )
 
         # Short alphanumeric texts eligible to sit inside a hexagon or circle symbol
@@ -1722,6 +1896,7 @@ class DxfParserV3:
         rev_b = ctx.revision_table_bbox
         notes_b = ctx.notes_bbox
         gtol_b = ctx.general_tol_bbox
+        legend_b = ctx.legend_table_bbox
         frame_layers = set(ctx.frame_layers or [])
         leaders = self._collect_leader_tips(msp) if msp is not None else []
 
@@ -1739,7 +1914,7 @@ class DxfParserV3:
         re_proc_semantic = re.compile(
             r"(?:\bR[azy]\s*\d+(?:\.\d+)?[A-Za-z]?\b|"
             r"壓花|压花|KNURL|P\s*0\.\d+|NO\s*BURR|去毛邊|去毛刺|不可有毛邊|"
-            r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|熱處理|热处理|研磨|"
+            r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|噴塗|喷涂|塗裝|涂装|溢漆|熱處理|热处理|研磨|"
             r"反光點|反光点|補土槽|补土槽|凹下|凸字|凹字|字樣|字样|刻字|印字|雷雕|LOGO|深度\s*\d|"
             r"進膠|进胶|澆口|浇口|頂針|顶针|分模線|分模线|拔模|沉頭|攻牙|倒角|焊|鉚|"
             r"^\d{1,2}\s*[*×xX\-]\s*[\u4e00-\u9fffA-Za-z])",
@@ -1748,10 +1923,12 @@ class DxfParserV3:
         re_noise_text = re.compile(
             r"(?:^(?:NOTES?|備註|备注|REVISIONS?|TOLERANCE|RANGE|SHEET|SCALE|UNIT|DESIGN|CHECKED|APPROVAL|DATE|DRAWN|PART\s*NO|MODEL|TITLE|MATERIAL|PROPRIETARY|THIRD\s*ANGLE|3RD\s*ANGLE)\b|"
             r"^(?:R\d{2}|A[0-4]|1\s*:\s*\d+|\d+\s*:\s*1|MM|INCH)$|"
+            r"^(?:量測點|量测点|FAI\s*量測|FAI\s*量测|主要尺寸|次要尺寸|重點尺寸|重点尺寸|關鍵尺寸|关键尺寸|檢驗項目|检验项目|檢查項目|检查项目|管制項目|管制项目|CPK|FAI|SPC)$|"
             r"^(?:[\d\.\+\-\s~～±/]+|(?:%%[pPcCdD])[\d\.]+)$|"
-            r"Initial\s*Release|變更|發行|修正|更新|首件尺寸量測|禁用物質|RoHS|無鹵)",
+            r"Initial\s*Release|變更|發行|修正|更新|首件尺寸量測|禁用物質|RoHS)",
             re.IGNORECASE,
         )
+        re_coating_allow = re.compile(r"(?:烤漆|噴塗|喷涂|塗裝|涂装|溢漆|PAINT|COAT)", re.IGNORECASE)
 
         out: List[ParsedDimensionV3] = []
         seen_local: set[Tuple[str, float]] = set()
@@ -1835,11 +2012,12 @@ class DxfParserV3:
             lay_l = t.layer.lower()
             if any(tok in lay_l for tok in ("圖框", "图框", "簽名", "签名", "sign", "ecn", "title", "border", "frame", "section", "剖面")):
                 continue
-            # Exclude Title Block, Revisions table, General Tolerance table, and main NOTES block
+            # Exclude Title Block, Revisions table, General Tolerance table, Legend table, and main NOTES block
             if (
                 _bbox_contains_pt(tb, t.x, t.y, pad=0.5)
                 or _bbox_contains_pt(rev_b, t.x, t.y, pad=0.5)
                 or _bbox_contains_pt(gtol_b, t.x, t.y, pad=0.5)
+                or _bbox_contains_pt(legend_b, t.x, t.y, pad=0.5)
                 or _bbox_contains_pt(notes_b, t.x, t.y, pad=1.0)
             ):
                 continue
@@ -1853,6 +2031,8 @@ class DxfParserV3:
             if _RE_SECTION.search(txt) or _RE_DETAIL.search(txt):
                 continue
             if re_noise_text.search(txt):
+                continue
+            if "無鹵" in txt and not re_coating_allow.search(txt):
                 continue
             if self._is_valid_symbol_label(txt):
                 continue
