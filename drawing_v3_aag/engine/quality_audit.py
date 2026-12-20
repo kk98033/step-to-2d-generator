@@ -84,6 +84,75 @@ def _box_overlaps(a: tuple[float, float, float, float], b: tuple[float, float, f
     )
 
 
+def _min_dist_to_exit_box_qa(pt: tuple[float, float], box: tuple[float, float, float, float]) -> float:
+    x0, y0, x1, y1 = box
+    px, py = pt
+    if px <= x0 or px >= x1 or py <= y0 or py >= y1:
+        return 0.0
+    return min(px - x0, x1 - px, py - y0, y1 - py)
+
+
+def _segment_len_inside_box(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    box: tuple[float, float, float, float],
+) -> float:
+    """Return Euclidean length of the portion of segment (p1, p2) lying inside ``box`` via Liang-Barsky."""
+    x0, y0, x1, y1 = box
+    dx = p2[0] - p1[0]
+    dy = p2[1] - p1[1]
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, p1[0] - x0),
+        (dx, x1 - p1[0]),
+        (-dy, p1[1] - y0),
+        (dy, y1 - p1[1]),
+    ):
+        if abs(p) < 1e-12:
+            if q < 0.0:
+                return 0.0
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return 0.0
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return 0.0
+                if r < t1:
+                    t1 = r
+    if t1 <= t0:
+        return 0.0
+    return math.hypot(dx, dy) * (t1 - t0)
+
+
+def _box_inside_part_body(
+    abox: tuple[float, float, float, float],
+    pb: tuple[float, float, float, float],
+) -> bool:
+    """True iff annotation box overlaps the part's body (tight part bbox OR inscribed circle on circular views)."""
+    pw = max(pb[2] - pb[0], 1e-3)
+    ph = max(pb[3] - pb[1], 1e-3)
+    inset_x = min(0.15, 0.02 * pw)
+    inset_y = min(0.15, 0.02 * ph)
+    tight_pb = (pb[0] + inset_x, pb[1] + inset_y, pb[2] - inset_x, pb[3] - inset_y)
+    if _box_overlaps(abox, tight_pb, pad=0.0):
+        return True
+    if abs(pw - ph) / max(pw, ph) < 0.12:
+        pcx, pcy = 0.5 * (pb[0] + pb[2]), 0.5 * (pb[1] + pb[3])
+        r_chk = 0.98 * (0.5 * max(pw, ph))
+        cx_a = 0.5 * (abox[0] + abox[2])
+        cy_a = 0.5 * (abox[1] + abox[3])
+        # Closest point on abox to circle center
+        qx = max(abox[0], min(pcx, abox[2]))
+        qy = max(abox[1], min(pcy, abox[3]))
+        if math.hypot(qx - pcx, qy - pcy) <= r_chk or math.hypot(cx_a - pcx, cy_a - pcy) <= r_chk:
+            return True
+    return False
+
+
 def _point_to_segment_dist(
     px: float,
     py: float,
@@ -150,6 +219,65 @@ def _segment_to_box_dist(
     return d
 
 
+def _is_visible_layer(layer_name: Any) -> bool:
+    """Recognize primary ``VISIBLE`` and multi-solid ``VISIBLE_SOLID_*`` layers as visible part geometry."""
+    lu = str(layer_name or "").upper()
+    return lu == "VISIBLE" or lu.startswith("VISIBLE_SOLID_")
+
+
+def _box_distance(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    """Exact minimum Euclidean clearance between two axis-aligned 2D rectangles (0.0 if overlapping)."""
+    dx = max(b[0] - a[2], a[0] - b[2], 0.0)
+    dy = max(b[1] - a[3], a[1] - b[3], 0.0)
+    return math.hypot(dx, dy)
+
+
+def _display_cols_approx(text: str) -> float:
+    cols = 0.0
+    for ch in text:
+        cols += 1.85 if ord(ch) > 126 else 1.0
+    return cols
+
+
+def _standalone_text_bbox(ent: Any) -> tuple[float, float, float, float] | None:
+    """Compute a robust 2D bbox for standalone TEXT/MTEXT entities (guarding CJK glyph width underestimation)."""
+    try:
+        ext = bbox.extents([ent])
+    except Exception:
+        ext = None
+    et = ent.dxftype()
+    raw_txt = ""
+    h = 2.5
+    ins = None
+    if et == "TEXT":
+        raw_txt = str(getattr(ent.dxf, "text", "") or "")
+        h = max(float(getattr(ent.dxf, "height", 2.5) or 2.5), 0.1)
+        ins = getattr(ent.dxf, "insert", None)
+    elif et == "MTEXT":
+        try:
+            raw_txt = str(ent.plain_text() or "")
+        except Exception:
+            raw_txt = str(getattr(ent, "text", "") or "")
+        h = max(float(getattr(ent.dxf, "char_height", 2.5) or 2.5), 0.1)
+        ins = getattr(ent.dxf, "insert", None)
+    lines = [ln for ln in raw_txt.splitlines() if ln.strip()] or [raw_txt.strip()]
+    max_cols = max((_display_cols_approx(ln) for ln in lines), default=1.0)
+    est_w = max(h * 0.65, max_cols * h * 0.62)
+    est_h = max(h, len(lines) * h * 1.25)
+
+    if ext is not None and ext.has_data:
+        x0, y0, x1, y1 = float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y)
+        if (x1 - x0) < est_w * 0.85:
+            x1 = max(x1, x0 + est_w)
+        if (y1 - y0) < h * 0.65:
+            y1 = max(y1, y0 + h)
+        return (x0, y0, x1, y1)
+    if ins is not None:
+        ix, iy = float(ins.x), float(ins.y)
+        return (ix, iy, ix + est_w, iy + est_h)
+    return None
+
+
 def _collect_visible_geometry(
     msp: Any,
 ) -> tuple[
@@ -157,12 +285,12 @@ def _collect_visible_geometry(
     list[tuple[float, float, float]],
     list[tuple[float, float, float, float, float]],
 ]:
-    """Collect exact VISIBLE segments, circles, and arcs for physical anchor-proximity auditing."""
+    """Collect exact VISIBLE (and VISIBLE_SOLID_*) segments, circles, and arcs for physical anchor-proximity auditing."""
     vis_segs: list[tuple[float, float, float, float]] = []
     vis_circles: list[tuple[float, float, float]] = []
     vis_arcs: list[tuple[float, float, float, float, float]] = []
     for e in msp:
-        if str(getattr(e.dxf, "layer", "") or "").upper() != "VISIBLE":
+        if not _is_visible_layer(getattr(e.dxf, "layer", "")):
             continue
         et = e.dxftype()
         if et == "LINE":
@@ -270,7 +398,7 @@ def audit_v3_dxf(
     vis_linear_total = 0
     micro_speckle_count = 0
     for e in msp:
-        if str(getattr(e.dxf, "layer", "") or "").upper() != "VISIBLE":
+        if not _is_visible_layer(getattr(e.dxf, "layer", "")):
             continue
         et = e.dxftype()
         ent_len: float | None = None
@@ -302,23 +430,49 @@ def audit_v3_dxf(
                 micro_speckle_count += 1
     micro_speckle_ratio = round(micro_speckle_count / max(vis_linear_total, 1), 4)
 
-    # Collect explicit connecting shoulder/leader lines drawn on DIM layer for floating-text audit
-    msp_dim_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    eff_scale = float(paper_scale) if (paper_scale and paper_scale > 0.0) else 1.0
+    inv_s = 1.0 / max(eff_scale, 0.05)
+
+    def _infer_view_for_box(b: tuple[float, float, float, float]) -> str:
+        if not view_part_bboxes:
+            return ""
+        cx_b = 0.5 * (b[0] + b[2])
+        cy_b = 0.5 * (b[1] + b[3])
+        best_v = ""
+        best_d = 1e18
+        for vn_k, pb_k in view_part_bboxes.items():
+            d_k = _point_to_box_dist(cx_b, cy_b, pb_k)
+            if d_k < best_d:
+                best_d = d_k
+                best_v = vn_k
+        return best_v
+
+    # Collect standalone DIM and CALLOUT lines for floating-text, leader-hit & length-cap auditing
+    msp_dim_lines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+    msp_callout_lines: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
     for e in msp:
-        if e.dxftype() == "LINE" and str(getattr(e.dxf, "layer", "") or "").upper() in ("DIM", "DIMENSIONS"):
-            p1 = (float(e.dxf.start.x), float(e.dxf.start.y))
-            p2 = (float(e.dxf.end.x), float(e.dxf.end.y))
-            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-4:
-                msp_dim_lines.append((p1, p2))
+        if e.dxftype() != "LINE":
+            continue
+        lyr_u = str(getattr(e.dxf, "layer", "") or "").upper()
+        p1 = (float(e.dxf.start.x), float(e.dxf.start.y))
+        p2 = (float(e.dxf.end.x), float(e.dxf.end.y))
+        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) <= 1e-4:
+            continue
+        if lyr_u in ("DIM", "DIMENSIONS"):
+            msp_dim_lines.append((e.dxf.handle, p1, p2))
+        elif lyr_u == "CALLOUT":
+            msp_callout_lines.append((e.dxf.handle, p1, p2))
 
     dimensions = list(msp.query("DIMENSION"))
-    text_boxes: list[tuple[str, tuple[float, float, float, float], dict[str, Any]]] = []
-    leader_segments: list[tuple[str, tuple[float, float], tuple[float, float]]] = []
+    # Unified all-entity annotation registry: (ann_id, box, kind, view_name, text_preview, owner_id)
+    all_annotation_boxes: list[tuple[str, tuple[float, float, float, float], str, str, str, str]] = []
+    # Unified all-entity leader/dim segment registry: (owner_id, p1, p2, seg_kind)
+    all_leader_segments: list[tuple[str, tuple[float, float], tuple[float, float], str]] = []
+    dim_diam_handles_and_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
     inside_body_handles: list[str] = []
     floating_dimensions: list[dict[str, Any]] = []
     floating_texts: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    eff_scale = float(paper_scale) if (paper_scale and paper_scale > 0.0) else 1.0
 
     for dim in dimensions:
         meta = _metadata(dim)
@@ -329,7 +483,11 @@ def audit_v3_dxf(
         tbox = None
         if ext.has_data:
             tbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
-            text_boxes.append((handle, tbox, meta))
+            v_dim = str(meta.get("view") or _infer_view_for_box(tbox))
+            txt_prev = str(dim.dxf.text or "")[:40]
+            all_annotation_boxes.append((handle, tbox, "DIM", v_dim, txt_prev, handle))
+            if (int(dim.dxf.dimtype) & 0x0F) == 3:
+                dim_diam_handles_and_boxes.append((handle, tbox))
 
         # Collect dimension lines / leader lines inside this dimension for intersection & floating-text checks
         dim_own_lines: list[tuple[tuple[float, float], tuple[float, float]]] = []
@@ -338,7 +496,7 @@ def audit_v3_dxf(
                 p1 = (float(e.dxf.start.x), float(e.dxf.start.y))
                 p2 = (float(e.dxf.end.x), float(e.dxf.end.y))
                 if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 1e-4:
-                    leader_segments.append((handle, p1, p2))
+                    all_leader_segments.append((handle, p1, p2, "DIM_LINE"))
                     dim_own_lines.append((p1, p2))
 
         # Phase G3 Red-Line Metric 2: Detached floating dimension text (> 12 mm paper-space from dim/shoulder line)
@@ -349,7 +507,7 @@ def audit_v3_dxf(
                 dm = _segment_to_box_dist(s1, s2, tbox)
                 if dm < min_d_model:
                     min_d_model = dm
-            for s1, s2 in msp_dim_lines:
+            for _lh, s1, s2 in msp_dim_lines:
                 dm = _segment_to_box_dist(s1, s2, tbox)
                 if dm < min_d_model:
                     min_d_model = dm
@@ -361,16 +519,8 @@ def audit_v3_dxf(
                     "paper_dist_mm": round(min_d_model * eff_scale, 2),
                 })
 
-        # Check if linear / side-linear-diameter text lies strictly inside its view's part body bbox
         vname = meta.get("view")
         dmode = meta.get("render_mode")
-        if view_part_bboxes and vname in view_part_bboxes and dmode in ("TRUE_LINEAR", "SIDE_LINEAR_DIAMETER"):
-            pb = view_part_bboxes[vname]
-            if tbox is not None:
-                cx = 0.5 * (tbox[0] + tbox[2])
-                cy = 0.5 * (tbox[1] + tbox[3])
-                if pb[0] + 0.05 < cx < pb[2] - 0.05 and pb[1] + 0.05 < cy < pb[3] - 0.05:
-                    inside_body_handles.append(handle)
 
         measured = dim.get_measurement()
         measured_f = float(measured) if isinstance(measured, (int, float)) else None
@@ -434,6 +584,160 @@ def audit_v3_dxf(
             **meta,
         })
 
+    # H2-6: Collect ALL standalone annotations (RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL, CUTLINE) into all_annotation_boxes!
+    radius_chamfer_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+    callout_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+    cpk_balloon_entries: list[tuple[str, tuple[float, float, float, float], str]] = []
+    cpk_texts_raw: list[tuple[str, tuple[float, float, float, float], str]] = []
+
+    for e in msp:
+        et = e.dxftype()
+        lyr_u = str(getattr(e.dxf, "layer", "") or "").upper()
+        if et in ("TEXT", "MTEXT"):
+            tb = _standalone_text_bbox(e)
+            if tb is None:
+                continue
+            txt_raw = str(getattr(e.dxf, "text", "") or "") if et == "TEXT" else str(getattr(e, "text", "") or "")
+            txt_p = txt_raw.strip()[:40]
+            vn_t = _infer_view_for_box(tb)
+            if lyr_u in ("DIM", "DIMENSIONS"):
+                all_annotation_boxes.append((e.dxf.handle, tb, "RADIUS_CHAMFER", vn_t, txt_p, e.dxf.handle))
+                radius_chamfer_boxes.append((e.dxf.handle, tb))
+            elif lyr_u == "CALLOUT":
+                all_annotation_boxes.append((e.dxf.handle, tb, "CALLOUT", vn_t, txt_p, e.dxf.handle))
+                callout_boxes.append((e.dxf.handle, tb))
+            elif lyr_u == "CPK_SYMBOL":
+                cpk_texts_raw.append((e.dxf.handle, tb, txt_p))
+            elif lyr_u == "CUTLINE":
+                all_annotation_boxes.append((e.dxf.handle, tb, "CUTLINE", vn_t, txt_p, e.dxf.handle))
+        elif lyr_u == "CPK_SYMBOL" and et in ("LWPOLYLINE", "CIRCLE"):
+            try:
+                ext_c = bbox.extents([e])
+                if ext_c.has_data:
+                    cb = (float(ext_c.extmin.x), float(ext_c.extmin.y), float(ext_c.extmax.x), float(ext_c.extmax.y))
+                    cpk_balloon_entries.append((e.dxf.handle, cb, ""))
+            except Exception:
+                pass
+
+    # Merge inner CPK_SYMBOL texts with their enclosing CPK balloon polygon/circle so they form 1 atomic CPK box
+    merged_cpk_text_handles: set[str] = set()
+    cpk_boxes_all: list[tuple[str, tuple[float, float, float, float], str]] = []
+    for bh, bb, _ in cpk_balloon_entries:
+        merged_box = bb
+        lbl_parts: list[str] = []
+        for th, tb, tp in cpk_texts_raw:
+            tcx, tcy = 0.5 * (tb[0] + tb[2]), 0.5 * (tb[1] + tb[3])
+            if bb[0] - 0.5 <= tcx <= bb[2] + 0.5 and bb[1] - 0.5 <= tcy <= bb[3] + 0.5:
+                merged_cpk_text_handles.add(th)
+                merged_box = (
+                    min(merged_box[0], tb[0]),
+                    min(merged_box[1], tb[1]),
+                    max(merged_box[2], tb[2]),
+                    max(merged_box[3], tb[3]),
+                )
+                if tp:
+                    lbl_parts.append(tp)
+        vn_c = _infer_view_for_box(merged_box)
+        lbl_c = "".join(lbl_parts) or "CPK"
+        all_annotation_boxes.append((bh, merged_box, "CPK_SYMBOL", vn_c, lbl_c, bh))
+        cpk_boxes_all.append((bh, merged_box, vn_c))
+    for th, tb, tp in cpk_texts_raw:
+        if th not in merged_cpk_text_handles:
+            vn_c = _infer_view_for_box(tb)
+            all_annotation_boxes.append((th, tb, "CPK_SYMBOL", vn_c, tp or "CPK", th))
+            cpk_boxes_all.append((th, tb, vn_c))
+
+    # Classify standalone DIM & CALLOUT lines into shoulders vs landings vs leaders, and add to all_leader_segments
+    max_shoulder_len_mm = 0.0
+    max_leader_len_mm = 0.0
+    long_leaders: list[dict[str, Any]] = []
+
+    def _is_horizontal_underline_of(p1: tuple[float, float], p2: tuple[float, float], boxes: Sequence[tuple[str, tuple[float, float, float, float]]]) -> str | None:
+        if abs(p2[1] - p1[1]) > 1e-2:
+            return None
+        lx0, lx1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+        ly = 0.5 * (p1[1] + p2[1])
+        for bh, bx in boxes:
+            if (bx[1] - 2.2 * inv_s <= ly <= bx[3] + 0.5 * inv_s) and (min(lx1, bx[2]) >= max(lx0, bx[0]) - 1.5 * inv_s):
+                return bh
+        return None
+
+    def _leader_min_req_clearance_mm(p1: tuple[float, float], p2: tuple[float, float]) -> float:
+        if not view_part_bboxes:
+            return 0.0
+        mx, my = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+        best_pb = None
+        best_d = 1e18
+        for pb_k in view_part_bboxes.values():
+            d_k = min(_point_to_box_dist(p1[0], p1[1], pb_k), _point_to_box_dist(mx, my, pb_k))
+            if d_k < best_d:
+                best_d = d_k
+                best_pb = pb_k
+        if best_pb is None or best_d > 5.0:
+            return 0.0
+        in_body_mm = _segment_len_inside_box(p1, p2, best_pb) * eff_scale
+        min_exit_mm = max(_min_dist_to_exit_box_qa(p1, best_pb), _min_dist_to_exit_box_qa(p2, best_pb)) * eff_scale
+        return max(in_body_mm, min_exit_mm)
+
+    for lh, p1, p2 in msp_dim_lines:
+        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        len_mm = seg_len * eff_scale
+        is_axis = (abs(p2[0] - p1[0]) <= 1e-2) or (abs(p2[1] - p1[1]) <= 1e-2)
+        rc_owner = _is_horizontal_underline_of(p1, p2, radius_chamfer_boxes)
+        if rc_owner is not None:
+            all_leader_segments.append((rc_owner, p1, p2, "RADIUS_LANDING"))
+        elif is_axis:
+            diam_owner = _is_horizontal_underline_of(p1, p2, dim_diam_handles_and_boxes)
+            if diam_owner is not None:
+                all_leader_segments.append((diam_owner, p1, p2, "DIAM_LANDING"))
+            else:
+                all_leader_segments.append((lh, p1, p2, "DIM_SHOULDER"))
+                if len_mm > max_shoulder_len_mm:
+                    max_shoulder_len_mm = len_mm
+                if len_mm > 19.0:
+                    long_leaders.append({
+                        "kind": "SHOULDER",
+                        "owner_id": lh,
+                        "paper_len_mm": round(len_mm, 2),
+                        "p1": [round(p1[0], 3), round(p1[1], 3)],
+                        "p2": [round(p2[0], 3), round(p2[1], 3)],
+                    })
+        else:
+            all_leader_segments.append((lh, p1, p2, "DIM_LEADER"))
+            if len_mm > max_leader_len_mm:
+                max_leader_len_mm = len_mm
+            req_clr = _leader_min_req_clearance_mm(p1, p2)
+            if len_mm > max(36.0, req_clr + 16.0):
+                long_leaders.append({
+                    "kind": "LEADER",
+                    "owner_id": lh,
+                    "paper_len_mm": round(len_mm, 2),
+                    "allowed_mm": round(max(36.0, req_clr + 16.0), 2),
+                    "p1": [round(p1[0], 3), round(p1[1], 3)],
+                    "p2": [round(p2[0], 3), round(p2[1], 3)],
+                })
+
+    for lh, p1, p2 in msp_callout_lines:
+        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        len_mm = seg_len * eff_scale
+        co_owner = _is_horizontal_underline_of(p1, p2, callout_boxes)
+        if co_owner is not None:
+            all_leader_segments.append((co_owner, p1, p2, "CALLOUT_LANDING"))
+        else:
+            all_leader_segments.append((lh, p1, p2, "CALLOUT_LEADER"))
+            if len_mm > max_leader_len_mm:
+                max_leader_len_mm = len_mm
+            req_clr = _leader_min_req_clearance_mm(p1, p2)
+            if len_mm > max(36.0, req_clr + 16.0):
+                long_leaders.append({
+                    "kind": "CALLOUT_LEADER",
+                    "owner_id": lh,
+                    "paper_len_mm": round(len_mm, 2),
+                    "allowed_mm": round(max(36.0, req_clr + 16.0), 2),
+                    "p1": [round(p1[0], 3), round(p1[1], 3)],
+                    "p2": [round(p2[0], 3), round(p2[1], 3)],
+                })
+
     # Duplicate envelope warnings: same view has both DIAMETER and TRUE_LINEAR with identical nominal >= 20 mm
     by_view: dict[str, list[dict[str, Any]]] = {}
     for rec in records:
@@ -457,24 +761,106 @@ def audit_v3_dxf(
                     if warn not in duplicate_envelope_warnings:
                         duplicate_envelope_warnings.append(warn)
 
-    # Pairwise text collisions
+    # Pairwise collisions & near-misses (< 0.5 mm paper-space clearance) across ALL annotation kinds!
     collisions: list[list[str]] = []
-    for i in range(len(text_boxes)):
-        h1, b1, _ = text_boxes[i]
-        for j in range(i + 1, len(text_boxes)):
-            h2, b2, _ = text_boxes[j]
+    near_miss_pairs: list[dict[str, Any]] = []
+    for i in range(len(all_annotation_boxes)):
+        h1, b1, k1, _v1, _t1, _o1 = all_annotation_boxes[i]
+        for j in range(i + 1, len(all_annotation_boxes)):
+            h2, b2, k2, _v2, _t2, _o2 = all_annotation_boxes[j]
             if _box_overlaps(b1, b2, pad=1e-4):
                 collisions.append([h1, h2])
+            else:
+                d_clr_mm = _box_distance(b1, b2) * eff_scale
+                if d_clr_mm < 0.5:
+                    near_miss_pairs.append({
+                        "a": h1,
+                        "b": h2,
+                        "kind_a": k1,
+                        "kind_b": k2,
+                        "clearance_mm": round(d_clr_mm, 3),
+                    })
 
-    # Leader / dim-line cutting through ANY text box (excluding own horizontal baseline gap)
-    leader_text_hits: list[dict[str, str]] = []
-    for seg_handle, p1, p2 in leader_segments:
-        for txt_handle, tbox, _ in text_boxes:
+    # Leader / dim-line / shoulder cutting through ANY non-owner annotation box (plus DIM_LINE self-cuts!)
+    leader_text_hits: list[dict[str, Any]] = []
+    for seg_owner, p1, p2, seg_kind in all_leader_segments:
+        for txt_id, tbox, t_kind, _tv, _tt, t_owner in all_annotation_boxes:
+            if seg_kind != "DIM_LINE" and seg_owner == t_owner:
+                continue
             if _segments_intersect_box(p1, p2, tbox):
-                leader_text_hits.append({"line_handle": seg_handle, "text_handle": txt_handle})
+                leader_text_hits.append({
+                    "line_handle": seg_owner,
+                    "line_kind": seg_kind,
+                    "text_handle": txt_id,
+                    "text_kind": t_kind,
+                })
 
-    # Phase G3 Red-Line Metric 3: Empty viewport detection (PaperSpace viewports containing 0 VISIBLE geometry)
+    # R2-3 + R3-1: Check ALL annotation kinds (DIM including DIAMETER, RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL,
+    # and "DETAIL B" CUTLINE labels) against part body!
+    if view_part_bboxes:
+        for aid, abox, akind, vn_a, tp_a, _oid in all_annotation_boxes:
+            is_detail_lbl = (akind == "CUTLINE" and "DETAIL" in str(tp_a or "").upper())
+            if akind not in ("DIM", "RADIUS_CHAMFER", "CALLOUT", "CPK_SYMBOL") and not is_detail_lbl:
+                continue
+            for vn_p, pb_p in view_part_bboxes.items():
+                if _box_inside_part_body(abox, pb_p):
+                    if aid not in inside_body_handles:
+                        inside_body_handles.append(aid)
+                    break
+
+    # R3-1: Strict DETAIL B floating-defpoint gate (no linear dim inside detail_b > 3.0 mm from clipped visible wall!)
+    detail_b_floating: list[dict[str, Any]] = [
+        fd for fd in floating_dimensions
+        if str(fd.get("view") or "").lower() == "detail_b" and float(fd.get("min_dist_mm") or 0.0) > 3.0
+    ]
+    detail_b_floating_count = len(detail_b_floating)
+
+    # CPK_SYMBOL balloon overlapping any view's part body bbox
+    cpk_on_body: list[dict[str, Any]] = []
+    if view_part_bboxes:
+        for ch, cbox, _cv in cpk_boxes_all:
+            for vn_p, pb_p in view_part_bboxes.items():
+                if _box_inside_part_body(cbox, pb_p):
+                    cpk_on_body.append({"handle": ch, "view": vn_p})
+                    break
+    cpk_on_body_count = len(cpk_on_body)
+
+    # Empty section view check (section view with 0 hatch entities AND 0 visible section cut outline)
+    hatch_segs_all: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    for e in msp:
+        if str(getattr(e.dxf, "layer", "") or "").upper() == "SECTION_HATCH":
+            if e.dxftype() == "LINE":
+                hatch_segs_all.append(
+                    ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
+                )
+            elif e.dxftype() == "HATCH":
+                hatch_segs_all.append(((0.0, 0.0), (0.0, 0.0)))
+
+    empty_sections: list[str] = []
+    section_hatch_count = len(hatch_segs_all)
+    if view_part_bboxes and "section" in view_part_bboxes:
+        sb = view_part_bboxes["section"]
+        sx0, sy0, sx1, sy1 = sb[0] - 2.0, sb[1] - 2.0, sb[2] + 2.0, sb[3] + 2.0
+        sec_hatch_in = sum(
+            1 for hs1, hs2 in hatch_segs_all
+            if (sx0 <= hs1[0] <= sx1 and sy0 <= hs1[1] <= sy1) or (sx0 <= hs2[0] <= sx1 and sy0 <= hs2[1] <= sy1)
+        )
+        sec_vis_in = sum(
+            1 for x1, y1, x2, y2 in vis_segs
+            if (sx0 <= x1 <= sx1 and sy0 <= y1 <= sy1) or (sx0 <= x2 <= sx1 and sy0 <= y2 <= sy1)
+        ) + sum(
+            1 for cx_v, cy_v, _r_v in vis_circles if sx0 <= cx_v <= sx1 and sy0 <= cy_v <= sy1
+        ) + sum(
+            1 for cx_v, cy_v, _r_v, _a0, _a1 in vis_arcs if sx0 <= cx_v <= sx1 and sy0 <= cy_v <= sy1
+        )
+        section_hatch_count = sec_hatch_in
+        if sec_hatch_in == 0 and sec_vis_in == 0:
+            empty_sections.append("section")
+    empty_section_views = len(empty_sections)
+
+    # Phase G3 Red-Line Metric 3 + R2-2: Empty viewport detection & PaperSpace viewport clipping / REVISIONS overlap check!
     empty_view_count = 0
+    ps_viewports: list[dict[str, Any]] = []
     for layout_name in doc.layout_names():
         if str(layout_name).lower() == "model":
             continue
@@ -491,8 +877,25 @@ def audit_v3_dxf(
                     continue
                 mw_v = mh_v * (vw_p / vh_p)
                 vc = vp_ent.dxf.view_center_point
-                vx0, vy0 = float(vc.x) - mw_v * 0.52, float(vc.y) - mh_v * 0.52
-                vx1, vy1 = float(vc.x) + mw_v * 0.52, float(vc.y) + mh_v * 0.52
+                pc = vp_ent.dxf.center
+                mcx_v, mcy_v = float(vc.x), float(vc.y)
+                pcx_v, pcy_v = float(pc.x), float(pc.y)
+                vp_scale = vh_p / mh_v
+                ps_viewports.append({
+                    "handle": vp_ent.dxf.handle,
+                    "layout": str(layout_name),
+                    "mc": (mcx_v, mcy_v),
+                    "pc": (pcx_v, pcy_v),
+                    "mw": mw_v,
+                    "mh": mh_v,
+                    "pw": vw_p,
+                    "ph": vh_p,
+                    "scale": vp_scale,
+                    "m_rect": (mcx_v - 0.5 * mw_v, mcy_v - 0.5 * mh_v, mcx_v + 0.5 * mw_v, mcy_v + 0.5 * mh_v),
+                    "p_rect": (pcx_v - 0.5 * vw_p, pcy_v - 0.5 * vh_p, pcx_v + 0.5 * vw_p, pcy_v + 0.5 * vh_p),
+                })
+                vx0, vy0 = mcx_v - mw_v * 0.52, mcy_v - mh_v * 0.52
+                vx1, vy1 = mcx_v + mw_v * 0.52, mcy_v + mh_v * 0.52
                 has_vis_in_vp = False
                 for x1, y1, x2, y2 in vis_segs:
                     if (vx0 <= x1 <= vx1 and vy0 <= y1 <= vy1) or (vx0 <= x2 <= vx1 and vy0 <= y2 <= vy1):
@@ -513,26 +916,75 @@ def audit_v3_dxf(
             except Exception:
                 continue
 
+    # R2-2: Check EVERY annotation box against its owning PaperSpace viewport & A3 REVISIONS / TITLE_BLOCK / TOLERANCE zones!
+    viewport_clipped: list[dict[str, Any]] = []
+    sheet_tables = (
+        ("REVISIONS", (292.0, 267.0, 412.0, 289.0)),
+        ("TITLE_BLOCK", (228.0, 8.0, 412.0, 50.0)),
+        ("GENERAL_TOLERANCE", (8.0, 8.0, 88.0, 46.0)),
+    )
+    if ps_viewports:
+        for aid, abox, akind, vn_a, txt_p, _oid in all_annotation_boxes:
+            cx_a = 0.5 * (abox[0] + abox[2])
+            cy_a = 0.5 * (abox[1] + abox[3])
+            best_vp = None
+            best_vd = 1e18
+            for vinfo in ps_viewports:
+                d_v = _point_to_box_dist(cx_a, cy_a, vinfo["m_rect"])
+                if d_v < best_vd:
+                    best_vd = d_v
+                    best_vp = vinfo
+            if best_vp is None:
+                continue
+            mcx_v, mcy_v = best_vp["mc"]
+            pcx_v, pcy_v = best_vp["pc"]
+            sc_v = best_vp["scale"]
+            p_box = (
+                pcx_v + (abox[0] - mcx_v) * sc_v,
+                pcy_v + (abox[1] - mcy_v) * sc_v,
+                pcx_v + (abox[2] - mcx_v) * sc_v,
+                pcy_v + (abox[3] - mcy_v) * sc_v,
+            )
+            vp_x0, vp_y0, vp_x1, vp_y1 = best_vp["p_rect"]
+            clip_mm = max(
+                vp_x0 - p_box[0],
+                p_box[2] - vp_x1,
+                vp_y0 - p_box[1],
+                p_box[3] - vp_y1,
+                0.0,
+            )
+            hit_table = None
+            for tname, trect in sheet_tables:
+                if _box_overlaps(p_box, trect, pad=0.0):
+                    hit_table = tname
+                    break
+            if clip_mm > 0.5 or hit_table is not None:
+                viewport_clipped.append({
+                    "id": aid,
+                    "kind": akind,
+                    "view": vn_a,
+                    "text": txt_p,
+                    "clip_mm": round(clip_mm, 2),
+                    "table_overlap": hit_table,
+                    "paper_bbox": [round(x, 2) for x in p_box],
+                    "vp_rect": [round(x, 2) for x in best_vp["p_rect"]],
+                })
+    viewport_clipped_count = len(viewport_clipped)
+
     # Phase G3 Red-Line Metric 4: ISO 128 unhatched solid shaft check
     hatched_solid_shaft_count = 0
     if unhatched_shaft_bboxes:
-        hatch_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
-        for e in msp:
-            if e.dxftype() == "LINE" and str(getattr(e.dxf, "layer", "") or "").upper() == "SECTION_HATCH":
-                hatch_segs.append(
-                    ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
-                )
         for sbox in unhatched_shaft_bboxes:
-            if any(_segments_intersect_box(hs1, hs2, sbox) for hs1, hs2 in hatch_segs):
+            if any(_segments_intersect_box(hs1, hs2, sbox) for hs1, hs2 in hatch_segs_all):
                 hatched_solid_shaft_count += 1
 
     # Check linetypes & entities
-    center_ents = [e for e in msp if e.dxf.layer.upper() == "CENTER"]
-    hidden_ents = [e for e in msp if e.dxf.layer.upper() == "HIDDEN"]
+    center_ents = [e for e in msp if str(getattr(e.dxf, "layer", "") or "").upper() in ("CENTER", "CENTER_PITCH")]
+    hidden_ents = [e for e in msp if str(getattr(e.dxf, "layer", "") or "").upper() == "HIDDEN"]
     circle_arc_ents = [e for e in msp if e.dxftype() in ("CIRCLE", "ARC")]
     callout_text_ents = [
         e for e in msp
-        if e.dxftype() in ("TEXT", "MTEXT") and str(e.dxf.layer).upper() in ("DIM", "DIMENSIONS")
+        if e.dxftype() in ("TEXT", "MTEXT") and str(getattr(e.dxf, "layer", "") or "").upper() in ("DIM", "DIMENSIONS", "CALLOUT")
     ]
 
     hidden_layer = doc.layers.get("HIDDEN") if "HIDDEN" in doc.layers else None
@@ -556,12 +1008,52 @@ def audit_v3_dxf(
         and len(collisions) == 0
         and len(leader_text_hits) == 0
         and len(inside_body_handles) == 0
+        and len(floating_texts) == 0
+        and cpk_on_body_count == 0
+        and empty_section_views == 0
+        and viewport_clipped_count == 0
+        and detail_b_floating_count == 0
+        and max_shoulder_len_mm <= 20.0
         and std_scale_ok
         and centerline_ok
         and dashed_hidden_ok
         and smooth_arc_ok
         and physics_ok
     )
+
+    geometry_snapshot = {
+        "paper_scale": eff_scale,
+        "view_bboxes": {
+            str(k): [round(float(x), 3) for x in v]
+            for k, v in (view_part_bboxes or {}).items()
+        },
+        "annotation_boxes": [
+            {
+                "id": aid,
+                "kind": kind,
+                "view": vn_a,
+                "bbox": [round(b[0], 3), round(b[1], 3), round(b[2], 3), round(b[3], 3)],
+                "text": txt_p,
+            }
+            for aid, b, kind, vn_a, txt_p, _oid in all_annotation_boxes
+        ],
+        "leader_segments": [
+            {
+                "owner_id": oid,
+                "kind": sk,
+                "p1": [round(p1[0], 3), round(p1[1], 3)],
+                "p2": [round(p2[0], 3), round(p2[1], 3)],
+                "paper_len_mm": round(math.hypot(p2[0] - p1[0], p2[1] - p1[1]) * eff_scale, 2),
+            }
+            for oid, p1, p2, sk in all_leader_segments
+        ],
+        "collision_pairs": collisions,
+        "near_miss_pairs": near_miss_pairs,
+        "leader_hits": leader_text_hits,
+        "long_leaders": long_leaders,
+        "empty_sections": empty_sections,
+        "viewport_clipped": viewport_clipped,
+    }
 
     return {
         "passed": passed,
@@ -573,18 +1065,30 @@ def audit_v3_dxf(
         "audit_error_count": len(auditor.errors),
         "audit_fix_count": len(auditor.fixes),
         "text_collision_pairs": collisions,
+        "near_miss_pairs": near_miss_pairs,
         "leader_text_intersection_count": len(leader_text_hits),
-        "leader_text_intersections": leader_text_hits[:10],
+        "leader_text_intersections": leader_text_hits[:20],
         "dimensions_inside_body_count": len(inside_body_handles),
         "dimensions_inside_body": inside_body_handles,
+        "cpk_on_body_count": cpk_on_body_count,
+        "cpk_on_body": cpk_on_body[:20],
+        "viewport_clipped_count": viewport_clipped_count,
+        "viewport_clipped": viewport_clipped[:20],
+        "detail_b_floating_count": detail_b_floating_count,
+        "detail_b_floating": detail_b_floating[:20],
         "floating_dimension_count": len(floating_dimensions),
         "floating_dimensions": floating_dimensions[:20],
         "floating_text_count": len(floating_texts),
         "floating_texts": floating_texts[:20],
+        "max_shoulder_len_mm": round(max_shoulder_len_mm, 2),
+        "max_leader_len_mm": round(max_leader_len_mm, 2),
+        "long_leaders": long_leaders[:20],
         "visible_edge_count": vis_linear_total,
         "micro_speckle_count": micro_speckle_count,
         "micro_speckle_ratio": micro_speckle_ratio,
         "empty_view_count": empty_view_count,
+        "empty_section_views": empty_section_views,
+        "section_hatch_count": section_hatch_count,
         "hatched_solid_shaft_count": hatched_solid_shaft_count,
         "duplicate_envelope_warnings": duplicate_envelope_warnings,
         "paper_scale": paper_scale,
@@ -597,4 +1101,5 @@ def audit_v3_dxf(
         "circle_arc_entity_count": len(circle_arc_ents),
         "smooth_arc_circle_preserved": smooth_arc_ok,
         "dimension_records": records,
+        "geometry_snapshot": geometry_snapshot,
     }

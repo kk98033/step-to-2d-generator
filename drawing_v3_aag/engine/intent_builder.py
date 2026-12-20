@@ -17,7 +17,13 @@ import math
 from typing import Any, Mapping, Sequence
 
 from .brep_aag import BRepAAG, Vec3, _canonical_axis, _dot, _norm, _sub, _unit
-from .primitive_extractors import LogicalCylinder, extract_all_primitives
+from .primitive_extractors import (
+    LogicalCylinder,
+    _face_bbox_3d_list,
+    _is_internal_feature_pair,
+    _union_bboxes_3d,
+    extract_all_primitives,
+)
 from .radial_band_pattern_features import (
     build_radial_band_candidate_rules,
     detect_radial_pattern_bands,
@@ -69,6 +75,23 @@ def _project_point_6(
     return project_point_canonical(point, canonical_frame or DEFAULT_CANONICAL_FRAME, view_name)
 
 
+def _project_bbox_3d_to_2d_span(
+    bbox_3d: Sequence[float],
+    view_name: str,
+    canonical_frame: Mapping[str, Any] | None = None,
+) -> list[float]:
+    """Project the 8 corners of a 3D bbox ``[x0, y0, z0, x1, y1, z1]`` onto 2D ``[u0, v0, u1, v1]``."""
+    us: list[float] = []
+    vs: list[float] = []
+    for x in (float(bbox_3d[0]), float(bbox_3d[3])):
+        for y in (float(bbox_3d[1]), float(bbox_3d[4])):
+            for z in (float(bbox_3d[2]), float(bbox_3d[5])):
+                u, v = _project_point_6((x, y, z), view_name, canonical_frame)
+                us.append(u)
+                vs.append(v)
+    return [min(us), min(vs), max(us), max(vs)]
+
+
 def _rot90_ccw_anchor_2d(anchor: dict[str, Any]) -> dict[str, Any]:
     """Rotate a 2D anchor payload 90° CCW ``(x, y) -> (-y, x)`` to match horizontal section orientation."""
     out = dict(anchor)
@@ -76,6 +99,11 @@ def _rot90_ccw_anchor_2d(anchor: dict[str, Any]) -> dict[str, Any]:
         pt = out.get(k)
         if isinstance(pt, (list, tuple)) and len(pt) >= 2:
             out[k] = [-float(pt[1]), float(pt[0])]
+    for sk in ("p1_span_2d", "p2_span_2d"):
+        sp = out.get(sk)
+        if isinstance(sp, (list, tuple)) and len(sp) == 4:
+            u0, v0, u1, v1 = float(sp[0]), float(sp[1]), float(sp[2]), float(sp[3])
+            out[sk] = [-v1, u0, -v0, u1]
     if "angle_start_deg" in out:
         out["angle_start_deg"] = float(out["angle_start_deg"]) + 90.0
     if "angle_end_deg" in out:
@@ -123,6 +151,9 @@ def _project_anchors_by_view(
     prefer_side_linear: bool = False,
     prefer_view_normal: Vec3 | None = None,
     canonical_frame: Mapping[str, Any] | None = None,
+    p1_face_bbox_3d: Sequence[float] | None = None,
+    p2_face_bbox_3d: Sequence[float] | None = None,
+    is_internal_feature: bool | None = None,
 ) -> tuple[dict[str, dict[str, Any]], list[str], str]:
     """Compute true-length orthographic anchors on all 6 canonical views and pick best view."""
     anchors_by_view: dict[str, dict[str, Any]] = {}
@@ -209,12 +240,19 @@ def _project_anchors_by_view(
                 b_ang = 1.30 if view_name == "front" else (1.10 if view_name in ("back", "top", "right") else 0.95)
                 scored_views.append((b_ang, view_name))
             elif nominal > 1e-6 and abs(proj_len - nominal) <= max(0.03, nominal * 0.015):
-                anchors_by_view[view_name] = {
+                lin_anc: dict[str, Any] = {
                     "mode": "TRUE_LINEAR",
                     "p1": [q1[0], q1[1]],
                     "p2": [q2[0], q2[1]],
                     "projected_length": proj_len,
                 }
+                if p1_face_bbox_3d is not None and len(p1_face_bbox_3d) == 6:
+                    lin_anc["p1_span_2d"] = _project_bbox_3d_to_2d_span(p1_face_bbox_3d, view_name, canonical_frame)
+                if p2_face_bbox_3d is not None and len(p2_face_bbox_3d) == 6:
+                    lin_anc["p2_span_2d"] = _project_bbox_3d_to_2d_span(p2_face_bbox_3d, view_name, canonical_frame)
+                if is_internal_feature is not None:
+                    lin_anc["anchor_scope"] = "LOCAL_FEATURE" if is_internal_feature else "ENVELOPE"
+                anchors_by_view[view_name] = lin_anc
                 bonus = _lin_base[view_name]
                 if prefer_view_normal is not None:
                     pvn_u = _unit(prefer_view_normal)
@@ -269,6 +307,9 @@ def _make_verified_intent(
     side_override: str | None = None,
     extra: dict[str, Any] | None = None,
     canonical_frame: Mapping[str, Any] | None = None,
+    p1_face_bbox_3d: Sequence[float] | None = None,
+    p2_face_bbox_3d: Sequence[float] | None = None,
+    is_internal_feature: bool | None = None,
 ) -> dict[str, Any]:
     anchors_by_view, supported_views, preferred_view = _project_anchors_by_view(
         p1_3d,
@@ -281,6 +322,9 @@ def _make_verified_intent(
         prefer_side_linear=prefer_side_linear,
         prefer_view_normal=prefer_view_normal,
         canonical_frame=canonical_frame,
+        p1_face_bbox_3d=p1_face_bbox_3d,
+        p2_face_bbox_3d=p2_face_bbox_3d,
+        is_internal_feature=is_internal_feature,
     )
     default_side = side_override or _default_side_for_view(anchors_by_view.get(preferred_view), prefer_top=prefer_top)
     checks = [
@@ -323,6 +367,13 @@ def _make_verified_intent(
         },
         "source_engine": "v3_aag",
     }
+    if p1_face_bbox_3d is not None and len(p1_face_bbox_3d) == 6:
+        payload["p1_face_bbox_3d"] = [float(v) for v in p1_face_bbox_3d]
+    if p2_face_bbox_3d is not None and len(p2_face_bbox_3d) == 6:
+        payload["p2_face_bbox_3d"] = [float(v) for v in p2_face_bbox_3d]
+    if is_internal_feature is not None:
+        payload["is_internal_feature"] = bool(is_internal_feature)
+        payload["anchor_scope"] = "LOCAL_FEATURE" if is_internal_feature else "ENVELOPE"
     if extra:
         payload.update(extra)
     return payload
@@ -1442,6 +1493,9 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             axis_dir=pair["axis_dir"],
             display_geometry={"kind": "linear_span", "start": list(pair["p1"]), "end": list(pair["p2"]), "radius": 0.4},
             priority=82 if pair["is_thin_wall"] else 68,
+            p1_face_bbox_3d=pair.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=pair.get("p2_face_bbox_3d"),
+            is_internal_feature=pair.get("is_internal_feature"),
         ))
 
     # --- Layer 2A: Universal Revolved Outer Envelope Diameters (e.g. sculpted impeller tips, lobed rotors) ---
@@ -1511,6 +1565,9 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             display_geometry={"kind": "linear_span", "start": list(dspan["p1"]), "end": list(dspan["p2"]), "radius": 0.4},
             priority=66 if ds_role == "DATUM_STEP_SPAN" else (61 if is_opt_out else 64),
             extra={"cold_start_opt_out": is_opt_out} if is_opt_out else None,
+            p1_face_bbox_3d=dspan.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=dspan.get("p2_face_bbox_3d"),
+            is_internal_feature=dspan.get("is_internal_feature"),
         ))
 
     # --- Layer 2A: Universal Non-Orthogonal Planar Dihedral Angles (e.g. 4-45° corner bevels, angled ribs) ---
@@ -1804,6 +1861,37 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 ancs[_broad_view],
                 prefer_top=(str(it.get("measurement_role") or "").startswith("OVERALL_")),
             )
+
+    # --- H2-1: Auto-attach 3D feature face bboxes & anchor_scope to remaining LINEAR intents with face_ids ---
+    for it in intents:
+        if str(it.get("dim_type") or "").upper() != "LINEAR":
+            continue
+        mr_u = str(it.get("measurement_role") or "").upper()
+        if mr_u.startswith("OVERALL_") or mr_u == "SHAFT_OVERALL_LENGTH":
+            continue
+        if it.get("p1_face_bbox_3d") is not None or it.get("p2_face_bbox_3d") is not None:
+            continue
+        fids = it.get("face_ids") or ()
+        f_objs = [graph.faces[fid] for fid in fids if fid in graph.faces]
+        if not f_objs:
+            continue
+        u_bbox = _union_bboxes_3d([_face_bbox_3d_list(fo) for fo in f_objs])
+        if u_bbox is None:
+            continue
+        ax_i = it.get("axis_dir")
+        ax_vec = _unit((float(ax_i[0]), float(ax_i[1]), float(ax_i[2]))) if (ax_i and len(ax_i) == 3) else (0.0, 0.0, 1.0)
+        is_int = _is_internal_feature_pair(u_bbox, u_bbox, graph.bbox_min, graph.bbox_max, ax_vec)
+        it["p1_face_bbox_3d"] = list(u_bbox)
+        it["p2_face_bbox_3d"] = list(u_bbox)
+        it["is_internal_feature"] = is_int
+        it["anchor_scope"] = "LOCAL_FEATURE" if is_int else "ENVELOPE"
+        ancs_e = it.get("anchors_by_view") or {}
+        for vn_e, anc_e in ancs_e.items():
+            if vn_e in ORTHO_VIEWS and isinstance(anc_e, dict) and str(anc_e.get("mode") or "") == "TRUE_LINEAR":
+                sp2d = _project_bbox_3d_to_2d_span(u_bbox, vn_e, canonical_frame)
+                anc_e["p1_span_2d"] = list(sp2d)
+                anc_e["p2_span_2d"] = list(sp2d)
+                anc_e["anchor_scope"] = "LOCAL_FEATURE" if is_int else "ENVELOPE"
 
     # --- GAP-17: Complete 6-Face + Section Anchors & Canonical View Metadata ---
     sec_view, sec_rot90 = _resolve_section_view_spec(classification, canonical_frame)

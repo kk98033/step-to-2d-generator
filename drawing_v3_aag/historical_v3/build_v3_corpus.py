@@ -213,7 +213,7 @@ def build_v3_historical_corpus(
         try:
             doc, ctx, dims = parser.parse_file(dxf_p, step_path=step_p)
             msp = doc.modelspace()
-            infer2d = Geometry2DInferV3(msp, ctx)
+            infer2d = Geometry2DInferV3(msp, ctx, dims=dims)
         except Exception as exc:
             errors.append(f"{bn}: {type(exc).__name__}: {exc}")
             continue
@@ -286,6 +286,7 @@ def build_v3_historical_corpus(
                 "is_reference": dim.is_reference,
                 "is_critical_cpk": dim.is_critical_cpk,
                 "cpk_marker": dim.cpk_marker,
+                "cpk_symbol": getattr(dim, "cpk_symbol", ""),
                 "tol_mode": dim.tol_mode,
                 "fit_class": dim.fit_class,
                 "upper_dev": dim.upper_dev,
@@ -299,6 +300,8 @@ def build_v3_historical_corpus(
                 "feature_role": role,
                 "feature_subtype": subtype,
                 "view_type": inf["view_type"],
+                "placement_side": inf.get("placement_side"),
+                "clock_angle_deg": inf.get("clock_angle_deg"),
                 "evidence_tier": tier,
                 "confidence": round(conf, 3),
                 "retrieval_eligible": eligible,
@@ -378,6 +381,8 @@ def build_v3_historical_corpus(
                 "dim_count": len(drawing_cases),
                 "notes_excerpt": ctx.notes_excerpt,
                 "process_callouts": ctx.process_callouts,
+                "view_topology": infer2d.get_view_topology(),
+                "general_tolerance_table": list(ctx.general_tolerance_table or []),
             }
         )
         store.upsert_cases_batch(drawing_cases)

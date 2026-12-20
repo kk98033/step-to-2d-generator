@@ -197,9 +197,9 @@ def _clean_mtext(text: str) -> str:
     if not text:
         return ""
     s = decode_autocad_mif(str(text))
-    s = s.replace("\\P", " ").replace("\\p", " ")
+    s = re.sub(r"\\p[^;]*;", " ", s)
     s = re.sub(r"\\[fFHCAWQT][^;]*;", "", s)
-    s = re.sub(r"\\p[txqi][^;]*;", "", s)
+    s = s.replace("\\P", " ").replace("\\~", " ")
     s = re.sub(r"\\[LlOoKk]", "", s)
     s = re.sub(r"\\S([^;]+);", r" \1 ", s)
     s = s.replace("{", "").replace("}", "")
@@ -630,7 +630,8 @@ class DxfParserV3:
         ]
         if notes_anchors:
             na = max(notes_anchors, key=lambda t: (len(t.text_clean), t.y))
-            raw_lines = max(2, na.raw_text.count("\\P") + na.raw_text.count("\\p") + na.raw_text.count("\n") + 1)
+            raw_wo_pfmt = re.sub(r"\\p[^;]*;", "", na.raw_text)
+            raw_lines = max(2, raw_wo_pfmt.count("\\P") + raw_wo_pfmt.count("\n") + 1)
             char_h = max(na.height, span_y * 0.009, 1.5)
             est_h = min(span_y * 0.35, max(char_h * raw_lines * 1.65, span_y * 0.06))
             est_w = min(span_x * 0.32, max(na.width, span_x * 0.22))

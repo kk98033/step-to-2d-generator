@@ -706,7 +706,25 @@ def render_drawing_v3(
     bridge = _require_bridge()
     model_id = str(body.get("model_id") or "")
     part_id = str(body.get("part_id") or "")
-    selections = list(body.get("selections") or [])
+    raw_selections = list(body.get("selections") or [])
+    if not raw_selections:
+        raise HTTPException(status_code=400, detail="selections must not be empty")
+    selections: List[Dict[str, Any]] = []
+    for raw_sel in raw_selections:
+        if not isinstance(raw_sel, dict):
+            continue
+        sel_item = dict(raw_sel)
+        if "pattern_count" in sel_item:
+            raw_pat = sel_item.get("pattern_count")
+            try:
+                pat_val = 0 if (raw_pat is None or isinstance(raw_pat, bool)) else int(raw_pat)
+            except (TypeError, ValueError):
+                pat_val = 0
+            if pat_val >= 1:
+                sel_item["pattern_count"] = pat_val
+            else:
+                sel_item.pop("pattern_count", None)
+        selections.append(sel_item)
     if not selections:
         raise HTTPException(status_code=400, detail="selections must not be empty")
     stp_path = _resolve_model_step(current_user, model_id, part_id)

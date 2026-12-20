@@ -306,16 +306,24 @@ def _detect_harmonic_subpatterns(patterns: Sequence[dict[str, Any]]) -> list[dic
                         if chains:
                             measured_harm = float(median(float(r["angle"]) for r in pair_rels))
                             n_harm_full = max(2, int(round(360.0 / measured_harm)))
-                            # Prefer an explicit omitted-slot chain (n_harm_full - 1) if present, else longest chain
-                            omitted_chains = [ch for ch in chains if len(ch) == n_harm_full - 1]
+                            chain_info: list[tuple[list[int], bool, int]] = []
+                            for ch in chains:
+                                is_closed = bool(ch[-1] in next_map and next_map[ch[-1]][0] == ch[0])
+                                interval_cnt = len(ch) if is_closed else max(1, len(ch) - 1)
+                                chain_info.append((ch, is_closed, interval_cnt))
+                            # Prefer an explicit omitted-slot / open chain (n_harm_full - 1 intervals) if present,
+                            # else longest interval chain; open chains of N ribs count N - 1 intervals!
+                            omitted_chains = [
+                                info for info in chain_info
+                                if info[2] == n_harm_full - 1 or (not info[1] and info[2] < n_harm_full)
+                            ]
                             if omitted_chains:
-                                best_chain = omitted_chains[0]
+                                omitted_chains.sort(key=lambda info: (info[2] == n_harm_full - 1, info[2]), reverse=True)
+                                best_chain, _is_closed, raw_cnt = omitted_chains[0]
                                 is_omitted = True
-                                raw_cnt = len(best_chain)
                             else:
-                                best_chain = max(chains, key=len)
-                                is_omitted = len(best_chain) < n_harm_full
-                                raw_cnt = len(best_chain)
+                                best_chain, is_closed, raw_cnt = max(chain_info, key=lambda info: info[2])
+                                is_omitted = (not is_closed) or (raw_cnt < n_harm_full)
                             guarded_cnt = enforce_physical_pattern_count(raw_cnt, measured_harm)
                             rep_rels = _representative_relations(pair_rels)
                             rep_rel = rep_rels[0]

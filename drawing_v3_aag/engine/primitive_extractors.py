@@ -289,6 +289,89 @@ def extract_chamfers_and_fillets(aag: BRepAAG) -> tuple[list[dict[str, Any]], li
     return chamfers, tapers, fillets
 
 
+def _face_bbox_3d_list(face: Any) -> list[float]:
+    return [
+        float(face.bbox_min[0]),
+        float(face.bbox_min[1]),
+        float(face.bbox_min[2]),
+        float(face.bbox_max[0]),
+        float(face.bbox_max[1]),
+        float(face.bbox_max[2]),
+    ]
+
+
+def _union_bboxes_3d(bboxes: Sequence[Sequence[float]]) -> list[float] | None:
+    valid = [b for b in bboxes if b is not None and len(b) == 6]
+    if not valid:
+        return None
+    return [
+        min(float(b[0]) for b in valid),
+        min(float(b[1]) for b in valid),
+        min(float(b[2]) for b in valid),
+        max(float(b[3]) for b in valid),
+        max(float(b[4]) for b in valid),
+        max(float(b[5]) for b in valid),
+    ]
+
+
+def _lateral_span_ratio_3d(
+    face_bbox_3d: Sequence[float],
+    part_bmin: Vec3,
+    part_bmax: Vec3,
+    axis_dir: Vec3,
+) -> float:
+    """Compute lateral span ratio of a 3D face bbox perpendicular to ``axis_dir`` vs overall part."""
+    ax = _unit(axis_dir)
+    seed = (1.0, 0.0, 0.0) if abs(ax[0]) < 0.8 else (0.0, 1.0, 0.0)
+    u_lat = _unit((
+        seed[1] * ax[2] - seed[2] * ax[1],
+        seed[2] * ax[0] - seed[0] * ax[2],
+        seed[0] * ax[1] - seed[1] * ax[0],
+    ))
+    v_lat = _unit((
+        ax[1] * u_lat[2] - ax[2] * u_lat[1],
+        ax[2] * u_lat[0] - ax[0] * u_lat[2],
+        ax[0] * u_lat[1] - ax[1] * u_lat[0],
+    ))
+
+    def _span_along(b: Sequence[float], vec: Vec3) -> float:
+        vals = [
+            x * vec[0] + y * vec[1] + z * vec[2]
+            for x in (float(b[0]), float(b[3]))
+            for y in (float(b[1]), float(b[4]))
+            for z in (float(b[2]), float(b[5]))
+        ]
+        return max(vals) - min(vals)
+
+    part_b = [
+        float(part_bmin[0]), float(part_bmin[1]), float(part_bmin[2]),
+        float(part_bmax[0]), float(part_bmax[1]), float(part_bmax[2]),
+    ]
+    pu = max(_span_along(part_b, u_lat), 1e-6)
+    pv = max(_span_along(part_b, v_lat), 1e-6)
+    fu = _span_along(face_bbox_3d, u_lat)
+    fv = _span_along(face_bbox_3d, v_lat)
+    return min(1.0, max(fu / pu, fv / pv))
+
+
+def _is_internal_feature_pair(
+    p1_bbox: Sequence[float] | None,
+    p2_bbox: Sequence[float] | None,
+    part_bmin: Vec3,
+    part_bmax: Vec3,
+    axis_dir: Vec3,
+    threshold: float = 0.78,
+) -> bool:
+    ratios: list[float] = []
+    if p1_bbox is not None and len(p1_bbox) == 6:
+        ratios.append(_lateral_span_ratio_3d(p1_bbox, part_bmin, part_bmax, axis_dir))
+    if p2_bbox is not None and len(p2_bbox) == 6:
+        ratios.append(_lateral_span_ratio_3d(p2_bbox, part_bmin, part_bmax, axis_dir))
+    if not ratios:
+        return False
+    return min(ratios) < threshold
+
+
 def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 28) -> list[dict[str, Any]]:
     """Find opposing parallel planar faces representing plate/wall thickness or overall spans."""
     planes = [
@@ -343,6 +426,9 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 28) -> list[dict
             p2 = (p1[0] - dist * na[0], p1[1] - dist * na[1], p1[2] - dist * na[2])
             min_area = min(fa.area, fb.area)
             is_thin = dist <= max(3.5, aag.diagonal * 0.12)
+            p1_fbbox = _face_bbox_3d_list(fa)
+            p2_fbbox = _face_bbox_3d_list(fb)
+            is_internal = _is_internal_feature_pair(p1_fbbox, p2_fbbox, aag.bbox_min, aag.bbox_max, ax)
             pairs.append({
                 "id": f"planar_span_{len(pairs) + 1:03d}",
                 "face_ids": [fa.face_id, fb.face_id],
@@ -351,6 +437,9 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 28) -> list[dict
                 "axis_dir": ax,
                 "p1": p1,
                 "p2": p2,
+                "p1_face_bbox_3d": p1_fbbox,
+                "p2_face_bbox_3d": p2_fbbox,
+                "is_internal_feature": is_internal,
                 "min_area": min_area,
                 "is_thin_wall": is_thin,
                 "role": "PLANAR_WALL_THICKNESS" if is_thin else "PLANAR_SPAN_DISTANCE",
@@ -962,11 +1051,14 @@ def extract_datum_feature_spans(
     # 1. Determine primary central bore datum (largest bore/cylinder with diameter >= 12% of max_dim)
     central_datum: Vec3 | None = None
     central_axis: Vec3 | None = None
+    central_bore_bbox: list[float] | None = None
     big_bores = [c for c in cylinders if c.is_concave and c.diameter >= max_dim * 0.12]
     if big_bores:
         top_bore = max(big_bores, key=lambda c: (c.diameter, c.axial_length))
         central_datum = top_bore.center
         central_axis = top_bore.axis_dir
+        bore_faces = [aag.faces[fid] for fid in top_bore.face_ids if fid in aag.faces]
+        central_bore_bbox = _union_bboxes_3d([_face_bbox_3d_list(bf) for bf in bore_faces])
 
     candidates: list[dict[str, Any]] = []
     fine_candidates: list[dict[str, Any]] = []
@@ -982,6 +1074,9 @@ def extract_datum_feature_spans(
         fids: list[str],
         *,
         cold_start_opt_out: bool = False,
+        p1_face_bbox_3d: list[float] | None = None,
+        p2_face_bbox_3d: list[float] | None = None,
+        is_internal_feature: bool | None = None,
     ) -> None:
         if dist < 0.50 or abs(dist - size[axis_i]) < 0.25:
             return
@@ -991,11 +1086,18 @@ def extract_datum_feature_spans(
         seen.add(k)
         ax = tuple(1.0 if j == axis_i else 0.0 for j in range(3))
         is_fine = bool(cold_start_opt_out or dist < 1.50)
+        if is_internal_feature is None:
+            is_internal = _is_internal_feature_pair(p1_face_bbox_3d, p2_face_bbox_3d, bmin, bmax, ax)
+        else:
+            is_internal = bool(is_internal_feature)
         rec = {
             "axis_i": axis_i,
             "axis_dir": ax,
             "p1": p1,
             "p2": p2,
+            "p1_face_bbox_3d": p1_face_bbox_3d,
+            "p2_face_bbox_3d": p2_face_bbox_3d,
+            "is_internal_feature": is_internal,
             "distance": dist,
             "score": score,
             "role": role,
@@ -1010,9 +1112,11 @@ def extract_datum_feature_spans(
     # A. Major planar ledges measured from outer datum planes (captures internal housing/hub step heights!)
     planes = [f for f in aag.faces.values() if f.surface_type == "PLANE" and f.outward_normal is not None and f.area >= 4.0]
     planes.sort(key=lambda f: -f.area)
+    all_planes = [f for f in aag.faces.values() if f.surface_type == "PLANE" and f.outward_normal is not None and f.area >= 0.25]
     for pf in planes[:45]:
         n = pf.outward_normal
         assert n is not None
+        pf_bbox = _face_bbox_3d_list(pf)
         for axis_i in range(3):
             if abs(n[axis_i]) < 0.985:
                 continue
@@ -1026,6 +1130,29 @@ def extract_datum_feature_spans(
                     p2 = list(pf.center)
                     p1[axis_i] = bound_val
                     p2[axis_i] = coord
+                    # Find actual planar datum face(s) at bound_val laterally overlapping pf
+                    bound_overlap_boxes: list[list[float]] = []
+                    for bf in all_planes:
+                        bn = bf.outward_normal
+                        if bn is None or abs(bn[axis_i]) < 0.985:
+                            continue
+                        if abs(bf.center[axis_i] - bound_val) > 0.25:
+                            continue
+                        ov_lat = True
+                        for k_ax in range(3):
+                            if k_ax == axis_i:
+                                continue
+                            if min(bf.bbox_max[k_ax], pf.bbox_max[k_ax]) < max(bf.bbox_min[k_ax], pf.bbox_min[k_ax]) - 1.5:
+                                ov_lat = False
+                                break
+                        if ov_lat:
+                            bound_overlap_boxes.append(_face_bbox_3d_list(bf))
+                    if bound_overlap_boxes:
+                        p1_bbox = _union_bboxes_3d(bound_overlap_boxes)
+                    else:
+                        p1_bbox = [float(bmin[0]), float(bmin[1]), float(bmin[2]), float(bmax[0]), float(bmax[1]), float(bmax[2])]
+                        p1_bbox[axis_i] = float(bound_val)
+                        p1_bbox[axis_i + 3] = float(bound_val)
                     _add_span(
                         axis_i,
                         tuple(p1),
@@ -1035,6 +1162,8 @@ def extract_datum_feature_spans(
                         "DATUM_STEP_SPAN",
                         [pf.face_id],
                         cold_start_opt_out=(d_val < 1.50),
+                        p1_face_bbox_3d=p1_bbox,
+                        p2_face_bbox_3d=pf_bbox,
                     )
 
             # Distance from central bore datum along lateral axes (sheet-metal datum A -> ear/edge coordinates!)
@@ -1044,7 +1173,17 @@ def extract_datum_feature_spans(
                     p1 = list(central_datum)
                     p2 = list(central_datum)
                     p2[axis_i] = coord
-                    _add_span(axis_i, tuple(p1), tuple(p2), d_c, pf.area * 1.5, "DATUM_FEATURE_COORD", [pf.face_id])
+                    _add_span(
+                        axis_i,
+                        tuple(p1),
+                        tuple(p2),
+                        d_c,
+                        pf.area * 1.5,
+                        "DATUM_FEATURE_COORD",
+                        [pf.face_id],
+                        p1_face_bbox_3d=central_bore_bbox,
+                        p2_face_bbox_3d=pf_bbox,
+                    )
 
     # B. Central bore datum -> mounting hole centers along lateral principal axes
     if central_datum is not None and central_axis is not None:
@@ -1056,6 +1195,10 @@ def extract_datum_feature_spans(
             if cyl.is_concave and 0.8 <= cyl.diameter < max_dim * 0.25 and _axes_parallel(cyl.axis_dir, central_axis):
                 hole_pts.append((cyl.center, 80.0 + cyl.diameter * 8.0, list(cyl.face_ids)[:2]))
         for hpt, sc, fids in hole_pts[:32]:
+            h_faces = [aag.faces[fid] for fid in fids if fid in aag.faces]
+            h_bbox = _union_bboxes_3d([_face_bbox_3d_list(hf) for hf in h_faces])
+            if h_bbox is None:
+                h_bbox = [hpt[0] - 1.0, hpt[1] - 1.0, hpt[2] - 1.0, hpt[0] + 1.0, hpt[1] + 1.0, hpt[2] + 1.0]
             for axis_i in range(3):
                 if abs(central_axis[axis_i]) > 0.5:
                     continue
@@ -1068,7 +1211,17 @@ def extract_datum_feature_spans(
                         if j != axis_i:
                             p1[j] = hpt[j]
                     p1[axis_i] = central_datum[axis_i]
-                    _add_span(axis_i, tuple(p1), tuple(p2), d_h, sc, "DATUM_HOLE_COORD", fids)
+                    _add_span(
+                        axis_i,
+                        tuple(p1),
+                        tuple(p2),
+                        d_h,
+                        sc,
+                        "DATUM_HOLE_COORD",
+                        fids,
+                        p1_face_bbox_3d=central_bore_bbox,
+                        p2_face_bbox_3d=h_bbox,
+                    )
 
     # C. Fine coaxial cylindrical step / counterbore depths (0.50 <= depth < 1.50 mm, cold_start_opt_out=True)
     #    Universal B-Rep detector for shallow blind counterbores, snap-fit seats, and stepped recesses.
@@ -1100,6 +1253,16 @@ def extract_datum_feature_spans(
             p_hi[1] + cyl.radius * u_rad[1],
             p_hi[2] + cyl.radius * u_rad[2],
         )
+        rim1_bbox = [
+            p_lo[k] - (0.0 if k == dom_axis_i else cyl.radius) for k in range(3)
+        ] + [
+            p_lo[k] + (0.0 if k == dom_axis_i else cyl.radius) for k in range(3)
+        ]
+        rim2_bbox = [
+            p_hi[k] - (0.0 if k == dom_axis_i else cyl.radius) for k in range(3)
+        ] + [
+            p_hi[k] + (0.0 if k == dom_axis_i else cyl.radius) for k in range(3)
+        ]
         score_c = (150.0 if cyl.is_concave else 90.0) + cyl.diameter * 4.0
         _add_span(
             dom_axis_i,
@@ -1110,6 +1273,8 @@ def extract_datum_feature_spans(
             "COAXIAL_FINE_STEP",
             list(cyl.face_ids)[:4],
             cold_start_opt_out=True,
+            p1_face_bbox_3d=rim1_bbox,
+            p2_face_bbox_3d=rim2_bbox,
         )
 
     candidates.sort(key=lambda c: (-c["score"], c["distance"]))

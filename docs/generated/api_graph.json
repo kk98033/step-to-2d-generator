@@ -1766,6 +1766,11 @@
       "type": "calls"
     },
     {
+      "from": "backend:server:system_status",
+      "to": "backend:server:_get_frontend_build_id",
+      "type": "calls"
+    },
+    {
       "from": "backend:server:upload_file",
       "to": "backend:server:_active_job_for_user",
       "type": "calls"
@@ -3158,7 +3163,7 @@
       "raw_url": "${API_BASE}/api/annotation/history/${encodeURIComponent(modelId)}/${encodeURIComponent(selectedPart)}?engine=${candidateEngine}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 954,
+        "line": 975,
         "symbol": "restoreDrawingDraft"
       }
     },
@@ -3169,7 +3174,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 972,
+        "line": 993,
         "symbol": "restore"
       }
     },
@@ -3180,7 +3185,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/${annotationJobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 997,
+        "line": 1018,
         "symbol": "poll"
       }
     },
@@ -3191,7 +3196,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1039,
+        "line": 1060,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -3202,7 +3207,7 @@
       "raw_url": "${API_BASE}/api/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1087,
+        "line": 1108,
         "symbol": "restore"
       }
     },
@@ -3213,7 +3218,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(saved.modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1103,
+        "line": 1124,
         "symbol": "restore"
       }
     },
@@ -3224,7 +3229,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1133,
+        "line": 1165,
         "symbol": "restore"
       }
     },
@@ -3235,7 +3240,7 @@
       "raw_url": "${API_BASE}/api/tolerance/stats",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1144,
+        "line": 1176,
         "symbol": "restore"
       }
     },
@@ -3246,7 +3251,7 @@
       "raw_url": "${API_BASE}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1152,
+        "line": 1184,
         "symbol": "restore"
       }
     },
@@ -3257,7 +3262,7 @@
       "raw_url": "${API_BASE}/api/features/${modelId}/${selectedPart}${forceRefresh ? '?refresh=true' : ''}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1252,
+        "line": 1284,
         "symbol": "restore"
       }
     },
@@ -3268,7 +3273,7 @@
       "raw_url": "${API_BASE}/api/annotation/candidate-rules/${modelId}/${selectedPart}?engine=${candidateEngine}${refreshParam}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1327,
+        "line": 1359,
         "symbol": "restore"
       }
     },
@@ -3279,7 +3284,7 @@
       "raw_url": "${API_BASE}/api/models/${modelId}/reanalyze",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1438,
+        "line": 1470,
         "symbol": "reanalyzeWholeModel"
       }
     },
@@ -3290,7 +3295,7 @@
       "raw_url": "${API_BASE}/api/health",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1642,
+        "line": 1674,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3301,7 +3306,7 @@
       "raw_url": "${API_BASE}/api/tolerance/experimental/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1662,
+        "line": 1694,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3312,7 +3317,7 @@
       "raw_url": "${API_BASE}/api/tolerance/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1663,
+        "line": 1695,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3323,7 +3328,7 @@
       "raw_url": "${API_BASE}/api/tolerance/save-case",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1754,
+        "line": 1786,
         "symbol": "handleSaveAsHistoricalCase"
       }
     },
@@ -3334,7 +3339,7 @@
       "raw_url": "${API_BASE}/api/annotation/apply-template",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1787,
+        "line": 1819,
         "symbol": "handleApplyTemplate"
       }
     },
@@ -3345,7 +3350,7 @@
       "raw_url": "${API_BASE}/api/annotation/render",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1869,
+        "line": 1901,
         "symbol": "handleRenderCustomDrawing"
       }
     },
@@ -3356,7 +3361,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1954,
+        "line": 1986,
         "symbol": "handleSaveNewTemplate"
       }
     },
@@ -3367,7 +3372,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates/${templateId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1979,
+        "line": 2011,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -3378,7 +3383,7 @@
       "raw_url": "${API_BASE}/api/models",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2047,
+        "line": 2079,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3389,7 +3394,7 @@
       "raw_url": "${API_BASE}/api/examples",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2051,
+        "line": 2083,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3400,7 +3405,7 @@
       "raw_url": "${API_BASE}/api/processed/fan-20260625",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2054,
+        "line": 2086,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3411,7 +3416,7 @@
       "raw_url": "${API_BASE}/api/status/${jobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2070,
+        "line": 2102,
         "symbol": "handleTreeNewScroll"
       }
     },
@@ -3422,7 +3427,7 @@
       "raw_url": "${API_BASE}/api/results/${id}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2115,
+        "line": 2147,
         "symbol": "fetchResults"
       }
     },
@@ -3433,7 +3438,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2157,
+        "line": 2189,
         "symbol": "loadExistingModel"
       }
     },
@@ -3444,7 +3449,7 @@
       "raw_url": "${API_BASE}/api/upload",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2195,
+        "line": 2227,
         "symbol": "handleUpload"
       }
     },
@@ -3455,7 +3460,7 @@
       "raw_url": "${API_BASE}/api/compare",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2226,
+        "line": 2258,
         "symbol": "handleDiffUpload"
       }
     },
@@ -3466,7 +3471,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 4985,
+        "line": 5035,
         "symbol": "App"
       }
     },
@@ -3477,7 +3482,7 @@
       "raw_url": "${API_BASE}/api/auth/logout",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 5018,
+        "line": 5068,
         "symbol": "logout"
       }
     },
@@ -3686,7 +3691,7 @@
       "raw_url": "${API_BASE}/api/system/status",
       "source": {
         "file": "web_app/frontend/src/SystemStatus.tsx",
-        "line": 27,
+        "line": 63,
         "symbol": "load"
       }
     },
@@ -3697,7 +3702,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 487,
+        "line": 491,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -3708,7 +3713,7 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 626,
+        "line": 630,
         "symbol": "saveV3DemonstrationRule"
       }
     }
@@ -3722,7 +3727,7 @@
       "path": "/admin",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3733,7 +3738,7 @@
       "path": "/admin/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3744,7 +3749,7 @@
       "path": "/admin/accounts",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3755,7 +3760,7 @@
       "path": "/admin/accounts/import",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3766,7 +3771,7 @@
       "path": "/admin/accounts/passwords",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3777,7 +3782,7 @@
       "path": "/admin/api-graph",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5559,
+        "line": 5590,
         "symbol": "admin_api_graph_page"
       }
     },
@@ -3788,7 +3793,7 @@
       "path": "/admin/knowledge-base",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5571,
+        "line": 5602,
         "symbol": "admin_knowledge_base_page"
       }
     },
@@ -3799,7 +3804,7 @@
       "path": "/admin/logs",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3810,7 +3815,7 @@
       "path": "/admin/operations/{operation_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5575,
+        "line": 5606,
         "symbol": "admin_operation_replay_page"
       }
     },
@@ -3821,7 +3826,7 @@
       "path": "/admin/presence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3832,7 +3837,7 @@
       "path": "/admin/service-control",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3843,7 +3848,7 @@
       "path": "/admin/settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3854,7 +3859,7 @@
       "path": "/admin/stress-test",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5563,
+        "line": 5594,
         "symbol": "admin_stress_test_page"
       }
     },
@@ -3865,7 +3870,7 @@
       "path": "/admin/system",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5567,
+        "line": 5598,
         "symbol": "admin_system_page"
       }
     },
@@ -3876,7 +3881,7 @@
       "path": "/admin/tags",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3887,7 +3892,7 @@
       "path": "/admin/trash",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5551,
+        "line": 5582,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3997,7 +4002,7 @@
       "path": "/api/admin/operation-logs/{operation_id}/replay",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4121,
+        "line": 4152,
         "symbol": "replay_annotation_operation"
       }
     },
@@ -4052,7 +4057,7 @@
       "path": "/api/admin/runtime",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3727,
+        "line": 3758,
         "symbol": "admin_runtime_status"
       }
     },
@@ -4063,7 +4068,7 @@
       "path": "/api/admin/runtime/maintenance",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3900,
+        "line": 3931,
         "symbol": "admin_set_runtime_maintenance"
       }
     },
@@ -4074,7 +4079,7 @@
       "path": "/api/admin/runtime/restart",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3919,
+        "line": 3950,
         "symbol": "admin_restart_runtime"
       }
     },
@@ -4129,7 +4134,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4003,
+        "line": 4034,
         "symbol": "admin_list_stress_tests"
       }
     },
@@ -4140,7 +4145,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4008,
+        "line": 4039,
         "symbol": "admin_start_stress_test"
       }
     },
@@ -4151,7 +4156,7 @@
       "path": "/api/admin/stress-tests/auto-safe",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3960,
+        "line": 3991,
         "symbol": "admin_start_auto_safe_stress_test"
       }
     },
@@ -4162,7 +4167,7 @@
       "path": "/api/admin/stress-tests/config",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3945,
+        "line": 3976,
         "symbol": "admin_stress_test_config"
       }
     },
@@ -4173,7 +4178,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4054,
+        "line": 4085,
         "symbol": "admin_delete_stress_test"
       }
     },
@@ -4184,7 +4189,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4046,
+        "line": 4077,
         "symbol": "admin_get_stress_test"
       }
     },
@@ -4195,7 +4200,7 @@
       "path": "/api/admin/stress-tests/{run_id}/apply-recommendation",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4073,
+        "line": 4104,
         "symbol": "admin_apply_stress_recommendation"
       }
     },
@@ -4206,7 +4211,7 @@
       "path": "/api/admin/stress-tests/{run_id}/restore-settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4104,
+        "line": 4135,
         "symbol": "admin_restore_stress_settings"
       }
     },
@@ -4217,7 +4222,7 @@
       "path": "/api/admin/stress-tests/{run_id}/stop",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4065,
+        "line": 4096,
         "symbol": "admin_stop_stress_test"
       }
     },
@@ -4382,7 +4387,7 @@
       "path": "/api/admin/workforce",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3756,
+        "line": 3787,
         "symbol": "admin_workforce_dashboard"
       }
     },
@@ -4404,7 +4409,7 @@
       "path": "/api/annotation/candidate-rules/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4292,
+        "line": 4323,
         "symbol": "get_candidate_annotation_rules"
       }
     },
@@ -4547,7 +4552,7 @@
       "path": "/api/compare",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5082,
+        "line": 5113,
         "symbol": "compare_files"
       }
     },
@@ -4558,7 +4563,7 @@
       "path": "/api/drawings/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5185,
+        "line": 5216,
         "symbol": "get_drawing_package"
       }
     },
@@ -4569,7 +4574,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5228,
+        "line": 5259,
         "symbol": "get_part_annotations"
       }
     },
@@ -4580,7 +4585,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5252,
+        "line": 5283,
         "symbol": "save_part_annotations"
       }
     },
@@ -4591,7 +4596,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/features",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5195,
+        "line": 5226,
         "symbol": "get_drawing_part_features"
       }
     },
@@ -4712,7 +4717,7 @@
       "path": "/api/examples",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5408,
+        "line": 5439,
         "symbol": "list_examples"
       }
     },
@@ -4723,7 +4728,7 @@
       "path": "/api/features/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4313,
+        "line": 4344,
         "symbol": "get_part_features"
       }
     },
@@ -4734,7 +4739,7 @@
       "path": "/api/health",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5454,
+        "line": 5485,
         "symbol": "health_check"
       }
     },
@@ -4767,7 +4772,7 @@
       "path": "/api/jobs/active",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4980,
+        "line": 5011,
         "symbol": "get_active_job"
       }
     },
@@ -4778,7 +4783,7 @@
       "path": "/api/model/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5161,
+        "line": 5192,
         "symbol": "get_model"
       }
     },
@@ -4789,7 +4794,7 @@
       "path": "/api/models",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5141,
+        "line": 5172,
         "symbol": "list_models"
       }
     },
@@ -4800,7 +4805,7 @@
       "path": "/api/models/{model_id}/reanalyze",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4909,
+        "line": 4940,
         "symbol": "reanalyze_model"
       }
     },
@@ -4822,7 +4827,7 @@
       "path": "/api/processed/fan-20260625",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5434,
+        "line": 5465,
         "symbol": "list_processed_fan_20260625"
       }
     },
@@ -4844,7 +4849,7 @@
       "path": "/api/results/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4989,
+        "line": 5020,
         "symbol": "get_results"
       }
     },
@@ -4855,7 +4860,7 @@
       "path": "/api/status/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4965,
+        "line": 4996,
         "symbol": "get_status"
       }
     },
@@ -4866,7 +4871,7 @@
       "path": "/api/system/status",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3670,
+        "line": 3700,
         "symbol": "system_status"
       }
     },
@@ -5086,7 +5091,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5482,
+        "line": 5513,
         "symbol": "get_tolerances"
       }
     },
@@ -5097,7 +5102,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5488,
+        "line": 5519,
         "symbol": "update_tolerances"
       }
     },
@@ -5108,7 +5113,7 @@
       "path": "/api/upload",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4853,
+        "line": 4884,
         "symbol": "upload_file"
       }
     },
@@ -5119,7 +5124,7 @@
       "path": "/tolerance-audit-v2.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5525,
+        "line": 5556,
         "symbol": "tolerance_audit_v2_page"
       }
     },
@@ -5130,7 +5135,7 @@
       "path": "/tolerance-inspector.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5507,
+        "line": 5538,
         "symbol": "tolerance_inspector_page"
       }
     }
@@ -5271,7 +5276,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1039,
+        "line": 1060,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -5480,7 +5485,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 487,
+        "line": 491,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -5491,7 +5496,7 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 626,
+        "line": 630,
         "symbol": "saveV3DemonstrationRule"
       }
     }

@@ -3666,6 +3666,36 @@ def _active_heavy_job_summary() -> Dict[str, int]:
     return {"analysis": int(analysis_count), "annotation": int(annotation_count)}
 
 
+_frontend_build_id_cache: Dict[str, Any] = {"key": None, "build_id": "dev"}
+
+
+def _get_frontend_build_id() -> str:
+    """Return a short SHA-256 fingerprint of dist/index.html (memoized by path/mtime_ns/size)."""
+    frontend_dir = globals().get("FRONTEND_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "frontend",
+        "dist",
+    )
+    index_path = os.path.join(frontend_dir, "index.html")
+    try:
+        st = os.stat(index_path)
+        cache_key = (index_path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        _frontend_build_id_cache["key"] = None
+        _frontend_build_id_cache["build_id"] = "dev"
+        return "dev"
+    if _frontend_build_id_cache.get("key") == cache_key:
+        return str(_frontend_build_id_cache["build_id"])
+    try:
+        with open(index_path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()[:12]
+    except OSError:
+        return "dev"
+    _frontend_build_id_cache["key"] = cache_key
+    _frontend_build_id_cache["build_id"] = digest
+    return digest
+
+
 @app.get("/api/system/status")
 def system_status(current_user: CurrentUser = Depends(require_user)):
     """Authenticated aggregate counters only; no names, IPs, jobs or models."""
@@ -3690,6 +3720,7 @@ def system_status(current_user: CurrentUser = Depends(require_user)):
         "v3_active_jobs_count": len(v3_active),
         "running_jobs_count": running_jobs_count,
         "queued_jobs_count": queued_jobs_count,
+        "frontend_build_id": _get_frontend_build_id(),
     }
 
 

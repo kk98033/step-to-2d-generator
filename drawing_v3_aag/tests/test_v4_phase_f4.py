@@ -85,11 +85,13 @@ def test_adaptive_two_decimal_tolerance_formatting():
 
     ov_dual_neg3: dict = {}
     txt_dual3 = _apply_native_tolerance("%%c", -0.006, -0.009, ov_dual_neg3, 1.0)
-    assert "(-0.006/-0.009)" in txt_dual3
+    assert "{\\H0.72x;\\S-0.006^ -0.009;}" in txt_dual3
+    assert "(-0.006/-0.009)" not in txt_dual3
 
     ov_dual_pos2: dict = {}
     txt_dual2 = _apply_native_tolerance("%%c", 0.05, 0.02, ov_dual_pos2, 1.0)
-    assert "(+0.05/+0.02)" in txt_dual2
+    assert "{\\H0.72x;\\S+0.05^ +0.02;}" in txt_dual2
+    assert "(+0.05/+0.02)" not in txt_dual2
 
 
 def test_cpk_symbol_parser_and_general_tolerance_defaults():

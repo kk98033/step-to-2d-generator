@@ -80,6 +80,7 @@ export interface V3DimensionIntent {
   nominal_value: number;
   unit: string;
   default_prefix: string;
+  pattern_count?: number;
   label: string;
   face_ids: string[];
   preferred_view: string;
@@ -149,6 +150,7 @@ export interface V3SimilarDrawing {
     view?: string;
     views?: string[];
     side?: string;
+    pattern_count?: number;
     fit_function?: string;
     tolerance_config?: V3ToleranceConfig;
   }>;
@@ -284,6 +286,8 @@ export interface V3CompanyMatchedItem {
   model_nominal: number;
   source_nominal?: number;
   source_prefix?: string;
+  pattern_count?: number;
+  source_pattern_count?: number;
   match_tier?: number;
   match_label?: string;
   preferred_view?: string;
@@ -638,6 +642,7 @@ export async function renderV3Drawing(
       side?: string;
       placement_side?: string | null;
       clock_angle_deg?: number | null;
+      pattern_count?: number;
       fit_function?: string;
       tolerance_config?: V3ToleranceConfig;
       cpk_symbol?: string | null;

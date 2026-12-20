@@ -720,8 +720,10 @@ def _decode_dxf_mtext_preserve_newlines(raw: str) -> str:
     s = str(raw)
     # Decode \U+XXXX unicode escapes
     s = _RE_UNICODE_ESC.sub(lambda m: chr(int(m.group(1), 16)), s)
-    # Preserve paragraph breaks
-    s = s.replace("\\P", "\n").replace("\\p", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    # Strip AutoCAD paragraph formatting (\pxt...;, \pxq...;, \pt...;, \pi...;) BEFORE newline expansion
+    s = re.sub(r"\\p[^;]*;", "\n", s)
+    # Preserve explicit paragraph breaks (\P) and linebreaks
+    s = s.replace("\\P", "\n").replace("\r\n", "\n").replace("\r", "\n")
     # Convert AutoCAD %% symbols
     s = re.sub(r"%%[cC]", "Ø", s)
     s = re.sub(r"%%[dD]", "°", s)
@@ -729,7 +731,6 @@ def _decode_dxf_mtext_preserve_newlines(raw: str) -> str:
     # Strip formatting codes
     s = re.sub(r"\\[fF][^;]*;", "", s)
     s = re.sub(r"\\[HhWwQqTtAaCc][^;]*;", "", s)
-    s = re.sub(r"\\p[xti][^;]*;", "", s)
     s = re.sub(r"\\S([^;]*);", lambda m: m.group(1).replace("^", "/").strip(), s)
     s = re.sub(r"\\[LlOoKk]", "", s)
     s = s.replace("\\~", " ").replace("{", "").replace("}", "")

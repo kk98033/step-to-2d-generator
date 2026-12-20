@@ -1769,9 +1769,16 @@ class V3EngineService:
                 raw_clk = g2d_c.get("clock_angle_deg")
             clk_deg_norm = round(float(raw_clk), 2) if raw_clk is not None else None
 
+            intent_name_eff = str(it["name"])
+            if eff_pat != it_pat and it_pat >= 2:
+                old_pat_tok = f"{it_pat}-"
+                new_pat_tok = f"{eff_pat}-" if eff_pat >= 2 else ""
+                if old_pat_tok in intent_name_eff:
+                    intent_name_eff = intent_name_eff.replace(old_pat_tok, new_pat_tok, 1)
+
             matched_items.append({
                 "intent_id": str(it["intent_id"]),
-                "intent_name": str(it["name"]),
+                "intent_name": intent_name_eff,
                 "intent_role": str(it.get("measurement_role") or ""),
                 "intent_nominal": float(it["nominal_value"]),
                 "dim_type": str(it.get("dim_type") or ""),
@@ -2419,6 +2426,15 @@ class V3EngineService:
             ref_view_topology,
             classification=analysis.get("classification"),
         )
+        _sec_inf = str(ref_view_topology.get("section_inference") or "").strip()
+        if not _sec_inf:
+            for _rv in (ref_view_topology.get("views") or []):
+                if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
+                    _cand_inf = str(_rv.get("section_inference")).strip()
+                    if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf:
+                        _sec_inf = _cand_inf
+        if _sec_inf:
+            view_alignment_plan["section_inference"] = _sec_inf
         recommended_views = list(
             view_alignment_plan.get("recommended_views")
             or _derive_recommended_views(ref_view_topology)
@@ -2521,6 +2537,16 @@ class V3EngineService:
                             ref_vt,
                             classification=enriched_analysis.get("classification"),
                         )
+                    if eff_alignment_plan is not None and isinstance(ref_vt, dict) and not eff_alignment_plan.get("section_inference"):
+                        _sec_inf_r = str(ref_vt.get("section_inference") or "").strip()
+                        if not _sec_inf_r:
+                            for _rv in (ref_vt.get("views") or []):
+                                if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
+                                    _cand_inf = str(_rv.get("section_inference")).strip()
+                                    if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf_r:
+                                        _sec_inf_r = _cand_inf
+                        if _sec_inf_r:
+                            eff_alignment_plan["section_inference"] = _sec_inf_r
                     if eff_enabled_views is None:
                         if eff_alignment_plan and eff_alignment_plan.get("recommended_views"):
                             eff_enabled_views = list(eff_alignment_plan["recommended_views"])

@@ -560,7 +560,7 @@ class V3KnowledgeBaseAdminService:
                         doc, ctx, dims = parser.parse_file(str(archived_dxf), step_path=item["step_path"])
                         _apply_filename_domain_guard(ctx, item["orig_stem"], item["base"])
                         msp = doc.modelspace()
-                        infer2d = Geometry2DInferV3(msp, ctx)
+                        infer2d = Geometry2DInferV3(msp, ctx, dims=dims)
 
                         is_core = ctx.drawing_domain == "CORE_MECHANICAL"
                         drawing_cases: List[Dict[str, Any]] = []
@@ -598,6 +598,7 @@ class V3KnowledgeBaseAdminService:
                                     "is_reference": dim.is_reference,
                                     "is_critical_cpk": dim.is_critical_cpk,
                                     "cpk_marker": dim.cpk_marker,
+                                    "cpk_symbol": getattr(dim, "cpk_symbol", ""),
                                     "tol_mode": dim.tol_mode,
                                     "fit_class": dim.fit_class,
                                     "upper_dev": dim.upper_dev,
@@ -611,6 +612,8 @@ class V3KnowledgeBaseAdminService:
                                     "feature_role": inf["feature_role"],
                                     "feature_subtype": inf["feature_subtype"],
                                     "view_type": inf.get("view_type", "ORTHO"),
+                                    "placement_side": inf.get("placement_side"),
+                                    "clock_angle_deg": inf.get("clock_angle_deg"),
                                     "evidence_tier": tier,
                                     "confidence": conf,
                                     "retrieval_eligible": elig,
@@ -644,6 +647,8 @@ class V3KnowledgeBaseAdminService:
                                 "dim_count": len(dims),
                                 "notes_excerpt": ctx.notes_excerpt,
                                 "process_callouts": list(ctx.process_callouts or []),
+                                "view_topology": infer2d.get_view_topology(),
+                                "general_tolerance_table": list(ctx.general_tolerance_table or []),
                                 "batch_id": batch_id,
                                 "scheme_id": scheme_id,
                                 "file_sha256": item["sha256"],

@@ -63,6 +63,7 @@ class View2D:
     circle_indices: List[int] = field(default_factory=list)
     is_section: bool = False
     has_section_label: bool = False
+    section_inference: str = ""
     is_detail: bool = False
     is_end_view: bool = False
     view_type: str = "front"  # front | back | top | bottom | left | right | section | detail
@@ -144,11 +145,15 @@ class Geometry2DInferV3:
         dims: Optional[List[ParsedDimensionV3]] = None,
     ):
         self.ctx = ctx
+        self._dims: List[ParsedDimensionV3] = list(dims) if dims else []
         self.geoms: List[Geom2D] = []
         self.hatches: List[Hatch2D] = []
         self.hatch_bboxes: List[BBox2D] = []
         self.views: List[View2D] = []
-        self._dim_anchor_groups: List[List[Point2D]] = self._collect_dim_anchor_groups(msp, dims)
+        self._dim_records: List[Dict[str, Any]] = self._collect_dim_records(msp, dims)
+        self._dim_anchor_groups: List[List[Point2D]] = [
+            rec["anchors"] for rec in self._dim_records if rec["anchors"]
+        ]
         self.view_topology: Dict[str, Any] = {
             "views": [],
             "view_count": 0,
@@ -173,21 +178,39 @@ class Geometry2DInferV3:
         self._tag_process_callouts_with_views()
 
     @classmethod
-    def _collect_dim_anchor_groups(
+    def _collect_dim_records(
         cls,
         msp,
         dims: Optional[List[ParsedDimensionV3]] = None,
-    ) -> List[List[Point2D]]:
-        """Collect per-dimension anchor point groups for tiny-cluster pruning."""
-        groups: List[List[Point2D]] = []
+    ) -> List[Dict[str, Any]]:
+        """Collect per-dimension anchor points and lightweight semantic metadata."""
+        records: List[Dict[str, Any]] = []
         if dims:
             for d in dims:
                 pts = cls._get_dim_anchor_points(d)
-                if pts:
-                    groups.append(pts)
-            return groups
+                if not pts:
+                    continue
+                raw_l = str(getattr(d, "raw_text", "") or "").lower()
+                clean_l = str(getattr(d, "clean_text", "") or "").lower()
+                pref = str(getattr(d, "prefix", "") or "")
+                is_diam = (
+                    d.dimension_category == "DIAMETER"
+                    or d.dim_type == "DIAMETER"
+                    or "%%c" in raw_l
+                    or any(ch in pref for ch in ("Ø", "Φ", "∅"))
+                    or any(ch in clean_l for ch in ("ø", "φ", "∅"))
+                )
+                records.append(
+                    {
+                        "anchors": pts,
+                        "dim_type": str(d.dim_type or "LINEAR"),
+                        "is_diameter": bool(is_diam),
+                        "nominal": float(getattr(d, "nominal_value", 0.0) or 0.0),
+                    }
+                )
+            return records
         if msp is None:
-            return groups
+            return records
 
         def _is_origin(px: float, py: float) -> bool:
             return abs(px) < 1e-4 and abs(py) < 1e-4
@@ -218,18 +241,217 @@ class Geometry2DInferV3:
                         cand = [pts_map[k] for k in ("defpoint", "defpoint4") if k in pts_map]
                 if not cand and "text_midpoint" in pts_map:
                     cand = [pts_map["text_midpoint"]]
-                if cand:
-                    groups.append(cand)
+                if not cand:
+                    continue
+                raw_txt = str(getattr(e.dxf, "text", "") or "")
+                raw_l = raw_txt.lower()
+                is_diam = (
+                    dimtype_code == 3
+                    or "%%c" in raw_l
+                    or any(ch in raw_txt for ch in ("Ø", "Φ", "∅", "ø", "φ"))
+                )
+                meas = getattr(e.dxf, "actual_measurement", None)
+                if meas is None:
+                    try:
+                        meas = float(e.get_measurement())
+                    except Exception:
+                        meas = 0.0
+                else:
+                    meas = float(meas)
+                if meas <= 0.0 and len(cand) >= 2:
+                    meas = math.hypot(cand[1][0] - cand[0][0], cand[1][1] - cand[0][1])
+                dt_name = {0: "LINEAR", 1: "ALIGNED", 2: "ANGULAR", 3: "DIAMETER", 4: "RADIUS", 5: "ANGULAR", 6: "ORDINATE"}.get(dimtype_code, "LINEAR")
+                records.append(
+                    {
+                        "anchors": cand,
+                        "dim_type": dt_name,
+                        "is_diameter": bool(is_diam),
+                        "nominal": float(meas or 0.0),
+                    }
+                )
             except Exception:
                 continue
-        return groups
+        return records
+
+    @classmethod
+    def _collect_dim_anchor_groups(
+        cls,
+        msp,
+        dims: Optional[List[ParsedDimensionV3]] = None,
+    ) -> List[List[Point2D]]:
+        """Collect per-dimension anchor point groups for tiny-cluster pruning."""
+        return [rec["anchors"] for rec in cls._collect_dim_records(msp, dims) if rec["anchors"]]
 
     # ------------------------------------------------------------------
     # 1. Collect 2D Geometry & HATCH (with recursive INSERT expansion)
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _entity_raw_bbox(e) -> Optional[BBox2D]:
+    def _arc_exact_geometry(e) -> Optional[Tuple[BBox2D, Point2D, Point2D, Point2D, float, float]]:
+        """Compute exact tight 2D bbox and endpoints for a DXF ARC entity.
+
+        Returns (bbox, p1, p2, center_xy, radius, span_rad) using only start,
+        end, and cardinal angles {0, 90, 180, 270} strictly inside the CCW sweep.
+        """
+        c = e.dxf.center
+        r = abs(float(e.dxf.radius))
+        if r < 1e-4:
+            return None
+        sa_raw = float(e.dxf.start_angle)
+        ea_raw = float(e.dxf.end_angle)
+        sa_deg = sa_raw % 360.0
+        ea_deg = ea_raw % 360.0
+        mod_span = (ea_deg - sa_deg) % 360.0
+        if abs(ea_raw - sa_raw) >= 360.0 - 1e-4 and (mod_span <= 1e-4 or mod_span >= 360.0 - 1e-4):
+            span_deg = 360.0
+        else:
+            span_deg = mod_span
+        span_rad = math.radians(span_deg)
+
+        ext = getattr(e.dxf, "extrusion", None)
+        is_std_z = (
+            ext is None
+            or (abs(float(ext.x)) < 1e-5 and abs(float(ext.y)) < 1e-5 and abs(float(ext.z) - 1.0) < 1e-5)
+        )
+
+        cx, cy = float(c.x), float(c.y)
+        cz = float(getattr(c, "z", 0.0) or 0.0)
+        sa_rad = math.radians(sa_deg)
+        ea_rad = math.radians(ea_deg)
+
+        if is_std_z:
+            p1 = (cx + r * math.cos(sa_rad), cy + r * math.sin(sa_rad))
+            p2 = (cx + r * math.cos(ea_rad), cy + r * math.sin(ea_rad))
+            xs = [p1[0], p2[0]]
+            ys = [p1[1], p2[1]]
+            if span_deg >= 360.0 - 1e-4:
+                xs.extend([cx - r, cx + r])
+                ys.extend([cy - r, cy + r])
+            else:
+                for card_deg, dx, dy in (
+                    (0.0, r, 0.0),
+                    (90.0, 0.0, r),
+                    (180.0, -r, 0.0),
+                    (270.0, 0.0, -r),
+                ):
+                    off = (card_deg - sa_deg) % 360.0
+                    if 1e-6 < off < span_deg - 1e-6:
+                        xs.append(cx + dx)
+                        ys.append(cy + dy)
+            bbox = (min(xs), min(ys), max(xs), max(ys))
+            return bbox, p1, p2, (cx, cy), r, span_rad
+
+        # Non-default extrusion (e.g. mirrored OCS (0, 0, -1)): transform exact OCS arc points to WCS
+        ocs = e.ocs()
+        ang_degs = [sa_deg, ea_deg]
+        if span_deg >= 360.0 - 1e-4:
+            ang_degs.extend([0.0, 90.0, 180.0, 270.0])
+        else:
+            for card_deg in (0.0, 90.0, 180.0, 270.0):
+                off = (card_deg - sa_deg) % 360.0
+                if 1e-6 < off < span_deg - 1e-6:
+                    ang_degs.append(card_deg)
+        wcs_pts = [
+            ocs.to_wcs((cx + r * math.cos(math.radians(a)), cy + r * math.sin(math.radians(a)), cz))
+            for a in ang_degs
+        ]
+        wcs_c = ocs.to_wcs((cx, cy, cz))
+        p1 = (float(wcs_pts[0].x), float(wcs_pts[0].y))
+        p2 = (float(wcs_pts[1].x), float(wcs_pts[1].y))
+        xs = [float(p.x) for p in wcs_pts]
+        ys = [float(p.y) for p in wcs_pts]
+        bbox = (min(xs), min(ys), max(xs), max(ys))
+        return bbox, p1, p2, (float(wcs_c.x), float(wcs_c.y)), r, span_rad
+
+    @staticmethod
+    def _ellipse_sample_geometry(
+        e,
+    ) -> Optional[Tuple[str, BBox2D, Point2D, float, List[Point2D], float, float]]:
+        """Evaluate exact parametric 2D geometry for a DXF ELLIPSE entity.
+
+        Returns (mode, bbox, center_xy, r_eff, pts, poly_len, span_rad) where
+        mode is "CIRCLE" ONLY for full closed circular ellipses (ratio in [0.95, 1.05]),
+        and "POLY" with tight parametric samples for all partial or non-circular ellipses.
+        """
+        c = e.dxf.center
+        ma = e.dxf.major_axis
+        cx, cy = float(c.x), float(c.y)
+        mx, my = float(ma.x), float(ma.y)
+        mz = float(getattr(ma, "z", 0.0) or 0.0)
+        ma_len3 = math.sqrt(mx * mx + my * my + mz * mz)
+        r_maj = math.hypot(mx, my)
+        if ma_len3 < 1e-5:
+            return None
+
+        raw_ratio = getattr(e.dxf, "ratio", None)
+        ratio = 1.0 if raw_ratio is None else abs(float(raw_ratio))
+        if ratio < 1e-6:
+            ratio = 1e-6
+
+        ext = getattr(e.dxf, "extrusion", None)
+        if ext is not None:
+            nx, ny, nz = float(ext.x), float(ext.y), float(ext.z)
+            n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+            if n_len > 1e-9:
+                nx, ny, nz = nx / n_len, ny / n_len, nz / n_len
+            else:
+                nx, ny, nz = 0.0, 0.0, 1.0
+        else:
+            nx, ny, nz = 0.0, 0.0, 1.0
+
+        # Exact WCS minor axis: (unit_extrusion x major_axis) * ratio
+        mix = (ny * mz - nz * my) * ratio
+        miy = (nz * mx - nx * mz) * ratio
+
+        two_pi = 2.0 * math.pi
+        raw_sp = getattr(e.dxf, "start_param", None)
+        raw_ep = getattr(e.dxf, "end_param", None)
+        start_param = 0.0 if raw_sp is None else float(raw_sp)
+        end_param = two_pi if raw_ep is None else float(raw_ep)
+        raw_diff = end_param - start_param
+
+        is_full = False
+        mod_span = raw_diff % two_pi
+        if abs(raw_diff) >= two_pi - 1e-3 and (mod_span <= 1e-3 or mod_span >= two_pi - 1e-3):
+            is_full = True
+            span_eff = two_pi
+        elif mod_span <= 1e-6:
+            if abs(raw_diff) > 1e-3:
+                is_full = True
+                span_eff = two_pi
+            else:
+                return None
+        else:
+            span_eff = mod_span
+
+        r_eff = max(r_maj, r_maj * ratio)
+        if is_full and 0.95 <= ratio <= 1.05 and abs(nz) >= 0.98 and abs(mz) <= 1e-3 * ma_len3:
+            if r_eff < 1e-4:
+                return None
+            bbox = (cx - r_eff, cy - r_eff, cx + r_eff, cy + r_eff)
+            return ("CIRCLE", bbox, (cx, cy), r_eff, [], two_pi * r_eff, two_pi)
+
+        n_pts = max(5, min(32, int(math.ceil(abs(span_eff) / 0.20)) + 1))
+        pts: List[Point2D] = []
+        denom = float(n_pts - 1)
+        for k in range(n_pts):
+            t = start_param + span_eff * (k / denom)
+            ct = math.cos(t)
+            st = math.sin(t)
+            pts.append((cx + mx * ct + mix * st, cy + my * ct + miy * st))
+
+        poly_len = sum(
+            math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])
+        )
+        if poly_len < 1e-4:
+            return None
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        bbox = (min(xs), min(ys), max(xs), max(ys))
+        return ("POLY", bbox, (cx, cy), r_eff, pts, poly_len, span_eff)
+
+    @classmethod
+    def _entity_raw_bbox(cls, e) -> Optional[BBox2D]:
         t = e.dxftype()
         try:
             if t == "LINE":
@@ -239,8 +461,11 @@ class Geometry2DInferV3:
                 c, r = e.dxf.center, abs(float(e.dxf.radius))
                 return (float(c.x) - r, float(c.y) - r, float(c.x) + r, float(c.y) + r)
             if t == "ARC":
-                c, r = e.dxf.center, abs(float(e.dxf.radius))
-                return (float(c.x) - r, float(c.y) - r, float(c.x) + r, float(c.y) + r)
+                arc_g = cls._arc_exact_geometry(e)
+                return arc_g[0] if arc_g is not None else None
+            if t == "ELLIPSE":
+                ell_g = cls._ellipse_sample_geometry(e)
+                return ell_g[1] if ell_g is not None else None
             if t == "LWPOLYLINE":
                 pts = [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
                 if pts:
@@ -322,29 +547,20 @@ class Geometry2DInferV3:
                 return
         elif t == "ARC":
             try:
-                c = e.dxf.center
-                cx, cy, r = float(c.x), float(c.y), abs(float(e.dxf.radius))
-                if r < 1e-4:
+                arc_g = self._arc_exact_geometry(e)
+                if arc_g is None:
                     return
-                sa = math.radians(float(e.dxf.start_angle))
-                ea = math.radians(float(e.dxf.end_angle))
-                p1 = (cx + r * math.cos(sa), cy + r * math.sin(sa))
-                p2 = (cx + r * math.cos(ea), cy + r * math.sin(ea))
-                span = (ea - sa) % (2.0 * math.pi)
-                mid = sa + span * 0.5
-                pm = (cx + r * math.cos(mid), cy + r * math.sin(mid))
-                xs = [p1[0], p2[0], pm[0]]
-                ys = [p1[1], p2[1], pm[1]]
+                bbox, p1, p2, center_xy, r, span = arc_g
                 out_geoms.append(
                     Geom2D(
                         kind="ARC",
-                        bbox=(min(xs), min(ys), max(xs), max(ys)),
+                        bbox=bbox,
                         layer=layer,
                         is_hidden=is_hidden,
                         is_center=is_center,
                         p1=p1,
                         p2=p2,
-                        center=(cx, cy),
+                        center=center_xy,
                         radius=r,
                         length=r * max(0.05, span),
                         span_deg=math.degrees(span),
@@ -404,26 +620,62 @@ class Geometry2DInferV3:
                 return
         elif t == "ELLIPSE":
             try:
-                c = e.dxf.center
-                ma = e.dxf.major_axis
-                r_maj = math.hypot(float(ma.x), float(ma.y))
-                r_min = r_maj * abs(float(getattr(e.dxf, "ratio", 1.0) or 1.0))
-                r_eff = max(r_maj, r_min)
-                if r_eff < 1e-4:
+                ell_g = self._ellipse_sample_geometry(e)
+                if ell_g is None:
                     return
-                cx, cy = float(c.x), float(c.y)
-                out_geoms.append(
-                    Geom2D(
-                        kind="CIRCLE",
-                        bbox=(cx - r_eff, cy - r_eff, cx + r_eff, cy + r_eff),
-                        layer=layer,
-                        is_hidden=is_hidden,
-                        is_center=is_center,
-                        center=(cx, cy),
-                        radius=r_eff,
-                        length=2.0 * math.pi * r_eff,
+                mode, bbox, center_xy, r_eff, pts, poly_len, span_eff = ell_g
+                if mode == "CIRCLE":
+                    out_geoms.append(
+                        Geom2D(
+                            kind="CIRCLE",
+                            bbox=bbox,
+                            layer=layer,
+                            is_hidden=is_hidden,
+                            is_center=is_center,
+                            center=center_xy,
+                            radius=r_eff,
+                            length=poly_len,
+                        )
                     )
-                )
+                else:
+                    bw = bbox[2] - bbox[0]
+                    bh = bbox[3] - bbox[1]
+                    if span_eff > 0.55 and max(bw, bh) > 4.0 and len(pts) >= 4:
+                        # Subdivide large curved ellipses into tight chords so view clustering
+                        # traces the true contour instead of filling a solid bounding rectangle.
+                        stride = max(1, (len(pts) - 1) // 16)
+                        sampled = pts[::stride]
+                        if sampled[-1] != pts[-1]:
+                            sampled.append(pts[-1])
+                        for a, b in zip(sampled, sampled[1:]):
+                            ln = math.hypot(b[0] - a[0], b[1] - a[1])
+                            if ln < 1e-4:
+                                continue
+                            out_geoms.append(
+                                Geom2D(
+                                    kind="LINE",
+                                    bbox=(min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])),
+                                    layer=layer,
+                                    is_hidden=is_hidden,
+                                    is_center=is_center,
+                                    p1=a,
+                                    p2=b,
+                                    length=ln,
+                                )
+                            )
+                    else:
+                        out_geoms.append(
+                            Geom2D(
+                                kind="LINE",
+                                bbox=bbox,
+                                layer=layer,
+                                is_hidden=is_hidden,
+                                is_center=is_center,
+                                p1=pts[0],
+                                p2=pts[-1],
+                                length=poly_len,
+                            )
+                        )
             except Exception:
                 return
         elif t == "SPLINE":
@@ -741,8 +993,151 @@ class Geometry2DInferV3:
         )
         has_sheet_border_in_geoms = (
             spans_sheet_anchors
-            and ((giant_h_lines >= 2 and giant_v_lines >= 2) or (giant_h_lines + giant_v_lines >= 3))
+            and giant_h_lines >= 1
+            and giant_v_lines >= 1
+            and (giant_h_lines + giant_v_lines >= 3)
         )
+
+        # Geometric rim collinear border detection (catches segmented outer borders even on layer "0"):
+        # Collect horizontal segments in bottom/top 3.5% rim and vertical segments in left/right 3.5% rim.
+        rim_h_bot: List[Tuple[float, float, float, int]] = []
+        rim_h_top: List[Tuple[float, float, float, int]] = []
+        rim_v_left: List[Tuple[float, float, float, int]] = []
+        rim_v_right: List[Tuple[float, float, float, int]] = []
+        for idx_g, g in enumerate(self.geoms):
+            if g.kind != "LINE":
+                continue
+            bx0, by0, bx1, by1 = g.bbox
+            dx = bx1 - bx0
+            dy = by1 - by0
+            if dy < gh * 0.012 and dx >= gw * 0.01:
+                ym = (by0 + by1) * 0.5
+                if ym <= gymin + gh * 0.035:
+                    rim_h_bot.append((ym, bx0, bx1, idx_g))
+                elif ym >= gymax - gh * 0.035:
+                    rim_h_top.append((ym, bx0, bx1, idx_g))
+            elif dx < gw * 0.012 and dy >= gh * 0.01:
+                xm = (bx0 + bx1) * 0.5
+                if xm <= gxmin + gw * 0.035:
+                    rim_v_left.append((xm, by0, by1, idx_g))
+                elif xm >= gxmax - gw * 0.035:
+                    rim_v_right.append((xm, by0, by1, idx_g))
+
+        def _detect_collinear_rim(
+            segs: List[Tuple[float, float, float, int]],
+            perp_span: float,
+            axis_span: float,
+        ) -> set[int]:
+            if not segs:
+                return set()
+            segs_s = sorted(segs, key=lambda it: it[0])
+            col_tol = max(0.2, 0.004 * perp_span)
+            gap_tol = max(0.3, 0.004 * axis_span)
+            hit_idxs: set[int] = set()
+            i = 0
+            n = len(segs_s)
+            while i < n:
+                j = i + 1
+                c0 = segs_s[i][0]
+                while j < n and (segs_s[j][0] - c0) <= col_tol:
+                    j += 1
+                grp = segs_s[i:j]
+                intervals = sorted((it[1], it[2]) for it in grp)
+                merged_cov = 0.0
+                cur_a, cur_b = intervals[0]
+                for a, b in intervals[1:]:
+                    if a <= cur_b + gap_tol:
+                        if b > cur_b:
+                            cur_b = b
+                    else:
+                        merged_cov += cur_b - cur_a
+                        cur_a, cur_b = a, b
+                merged_cov += cur_b - cur_a
+                if merged_cov >= 0.72 * axis_span:
+                    for it in grp:
+                        hit_idxs.add(it[3])
+                i = j
+            return hit_idxs
+
+        rim_hits = {
+            "bottom": _detect_collinear_rim(rim_h_bot, gh, gw),
+            "top": _detect_collinear_rim(rim_h_top, gh, gw),
+            "left": _detect_collinear_rim(rim_v_left, gw, gh),
+            "right": _detect_collinear_rim(rim_v_right, gw, gh),
+        }
+        detected_rim_sides = [k for k, v in rim_hits.items() if v]
+        has_h_rim = bool(rim_hits["bottom"] or rim_hits["top"])
+        has_v_rim = bool(rim_hits["left"] or rim_hits["right"])
+        cand_rim_idxs: set[int] = set()
+        for v in rim_hits.values():
+            cand_rim_idxs |= v
+
+        segmented_rim_border_idxs: set[int] = set()
+        has_segmented_rim_border = False
+        if spans_sheet_anchors and has_h_rim and has_v_rim and len(detected_rim_sides) >= 2 and cand_rim_idxs:
+            rx0 = min(self.geoms[i].bbox[0] for i in cand_rim_idxs)
+            ry0 = min(self.geoms[i].bbox[1] for i in cand_rim_idxs)
+            rx1 = max(self.geoms[i].bbox[2] for i in cand_rim_idxs)
+            ry1 = max(self.geoms[i].bbox[3] for i in cand_rim_idxs)
+            enclosed_area_ratio = ((rx1 - rx0) * (ry1 - ry0)) / max(1.0, gw * gh)
+            if enclosed_area_ratio >= 0.80:
+                # Verify distinct internal geometry exists strictly inside the 4% margin
+                in_x0 = gxmin + gw * 0.04
+                in_x1 = gxmax - gw * 0.04
+                in_y0 = gymin + gh * 0.04
+                in_y1 = gymax - gh * 0.04
+                inner_geoms = [
+                    g for idx_g, g in enumerate(self.geoms)
+                    if idx_g not in cand_rim_idxs
+                    and g.bbox[0] >= in_x0 and g.bbox[2] <= in_x1
+                    and g.bbox[1] >= in_y0 and g.bbox[3] <= in_y1
+                ]
+                if len(inner_geoms) >= 6:
+                    # Quick connected-component count on interior geoms (excludes table/anchor boxes)
+                    ic_cell = max(1.0, max(gw, gh) * 0.025)
+                    ic_grid: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+                    for ii, ig in enumerate(inner_geoms):
+                        icx = (ig.bbox[0] + ig.bbox[2]) * 0.5
+                        icy = (ig.bbox[1] + ig.bbox[3]) * 0.5
+                        if tb is not None and _bbox_contains(tb, icx, icy, pad=0.0):
+                            continue
+                        if rev_b is not None and _bbox_contains(rev_b, icx, icy, pad=0.0):
+                            continue
+                        gx0 = int(math.floor(ig.bbox[0] / ic_cell))
+                        gx1 = int(math.floor(ig.bbox[2] / ic_cell))
+                        gy0 = int(math.floor(ig.bbox[1] / ic_cell))
+                        gy1 = int(math.floor(ig.bbox[3] / ic_cell))
+                        if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) > 400:
+                            ic_grid[(int(math.floor(icx / ic_cell)), int(math.floor(icy / ic_cell)))].append(ii)
+                        else:
+                            for gx in range(gx0, gx1 + 1):
+                                for gy in range(gy0, gy1 + 1):
+                                    ic_grid[(gx, gy)].append(ii)
+                    seen_ic: set[Tuple[int, int]] = set()
+                    inner_clusters = 0
+                    for ck in list(ic_grid.keys()):
+                        if ck in seen_ic:
+                            continue
+                        stk = [ck]
+                        seen_ic.add(ck)
+                        c_items: set[int] = set()
+                        while stk:
+                            cx_i, cy_i = stk.pop()
+                            c_items.update(ic_grid[(cx_i, cy_i)])
+                            for ddx in (-1, 0, 1):
+                                for ddy in (-1, 0, 1):
+                                    nb = (cx_i + ddx, cy_i + ddy)
+                                    if nb not in seen_ic and nb in ic_grid:
+                                        seen_ic.add(nb)
+                                        stk.append(nb)
+                        if len(c_items) >= 3:
+                            inner_clusters += 1
+                    has_anchor_inside = bool(sheet_anchors) and any(
+                        _bbox_overlaps(geoms_bbox, ab, pad=0.0) for ab in sheet_anchors
+                    )
+                    if inner_clusters >= 2 or (inner_clusters >= 1 and has_anchor_inside):
+                        has_segmented_rim_border = True
+                        segmented_rim_border_idxs = cand_rim_idxs
 
         auto_border_layers: set[str] = set()
         if has_sheet_border_in_geoms:
@@ -756,9 +1151,21 @@ class Geometry2DInferV3:
                 auto_border_layers = cand_lays
 
         filtered: List[Geom2D] = []
-        for g in self.geoms:
+        for idx_g, g in enumerate(self.geoms):
             if g.layer in auto_border_layers:
                 continue
+            if has_segmented_rim_border:
+                if idx_g in segmented_rim_border_idxs:
+                    continue
+                # Strip short rim zone-ticks strictly inside outer 2.5% margin
+                if g.kind == "LINE" and g.length <= max(gw, gh) * 0.06:
+                    if (
+                        g.bbox[2] <= gxmin + gw * 0.025
+                        or g.bbox[0] >= gxmax - gw * 0.025
+                        or g.bbox[3] <= gymin + gh * 0.025
+                        or g.bbox[1] >= gymax - gh * 0.025
+                    ):
+                        continue
             # Drop giant sheet-border lines & outer 1.8% rim ONLY when a real sheet border is present
             if has_sheet_border_in_geoms and g.kind == "LINE":
                 dx = abs(g.bbox[2] - g.bbox[0])
@@ -905,6 +1312,138 @@ class Geometry2DInferV3:
                                 p2_conn = True
                             break
                 if not (p1_conn and p2_conn):
+                    skip_bridge_lines.add(li)
+
+        # Secondary bridge-line check: detect isolated long empty-space bridge/cutting-plane lines
+        # crossing whitespace between views while strictly protecting rectangular part & shaft outlines.
+        min_bridge_len = max(18.0, part_span * 0.12)
+        cand_bridge_idxs = [
+            idx for idx, g in enumerate(self.geoms)
+            if idx not in skip_bridge_lines
+            and not g.is_center
+            and g.kind == "LINE"
+            and g.length >= min_bridge_len
+            and g.p1 is not None
+            and g.p2 is not None
+        ]
+        if cand_bridge_idxs:
+            ep_tol_b = max(0.15, min(1.5, part_span * 0.005))
+            empty_r = 2.2 * vc_size
+            dense_r = max(3.0, 2.5 * vc_size)
+            partner_min_len = max(8.0, min_bridge_len * 0.55)
+            partner_lines = [
+                (pi, self.geoms[pi])
+                for pi, pg in enumerate(self.geoms)
+                if not pg.is_center
+                and pg.kind == "LINE"
+                and pg.length >= partner_min_len
+                and pg.p1 is not None
+                and pg.p2 is not None
+            ]
+
+            def _point_near_geom(px: float, py: float, og: Geom2D, thresh: float) -> bool:
+                if og.kind == "LINE" and og.p1 and og.p2:
+                    return _point_to_seg_dist(px, py, og.p1[0], og.p1[1], og.p2[0], og.p2[1]) <= thresh
+                if og.kind == "CIRCLE" and og.center is not None:
+                    return abs(math.hypot(px - og.center[0], py - og.center[1]) - og.radius) <= thresh
+                if og.kind == "ARC":
+                    dx_b = max(og.bbox[0] - px, 0.0, px - og.bbox[2])
+                    dy_b = max(og.bbox[1] - py, 0.0, py - og.bbox[3])
+                    return math.hypot(dx_b, dy_b) <= thresh
+                return False
+
+            for li in cand_bridge_idxs:
+                lg = self.geoms[li]
+                assert lg.p1 is not None and lg.p2 is not None
+                x1, y1 = lg.p1
+                x2, y2 = lg.p2
+                ux = (x2 - x1) / lg.length
+                uy = (y2 - y1) / lg.length
+                nx, ny = -uy, ux
+
+                # Test 5 interior sample points; require >= 3 consecutive empty points
+                max_consec = 0
+                cur_consec = 0
+                for t in (0.25, 0.40, 0.50, 0.60, 0.75):
+                    sx = x1 + (x2 - x1) * t
+                    sy = y1 + (y2 - y1) * t
+                    occupied = False
+                    for oi in self._query_near(sx, sy, empty_r):
+                        if oi == li:
+                            continue
+                        og = self.geoms[oi]
+                        if og.is_center:
+                            continue
+                        if _point_near_geom(sx, sy, og, empty_r):
+                            occupied = True
+                            break
+                    if not occupied:
+                        cur_consec += 1
+                        if cur_consec > max_consec:
+                            max_consec = cur_consec
+                    else:
+                        cur_consec = 0
+                if max_consec < 3:
+                    continue
+
+                # Protect shaft walls (parallel partner within 0.35*L) and closed rectangular housing
+                # outlines (same-length parallel wall within 1.25*L with >=75% overlap).
+                has_parallel_wall = False
+                for pi, pg in partner_lines:
+                    if pi == li:
+                        continue
+                    assert pg.p1 is not None and pg.p2 is not None
+                    vx = (pg.p2[0] - pg.p1[0]) / pg.length
+                    vy = (pg.p2[1] - pg.p1[1]) / pg.length
+                    if abs(ux * vx + uy * vy) < 0.985:
+                        continue
+                    # Perpendicular distance from partner midpoint to lg line
+                    pmx = (pg.p1[0] + pg.p2[0]) * 0.5
+                    pmy = (pg.p1[1] + pg.p2[1]) * 0.5
+                    perp_d = abs((pmx - x1) * nx + (pmy - y1) * ny)
+                    if perp_d <= 0.05 or perp_d > 1.25 * lg.length:
+                        continue
+                    # Longitudinal projection overlap along lg axis
+                    q1 = (pg.p1[0] - x1) * ux + (pg.p1[1] - y1) * uy
+                    q2 = (pg.p2[0] - x1) * ux + (pg.p2[1] - y1) * uy
+                    qa, qb = (q1, q2) if q1 <= q2 else (q2, q1)
+                    ov = max(0.0, min(lg.length, qb) - max(0.0, qa))
+                    min_l = min(lg.length, pg.length)
+                    if perp_d <= 0.35 * lg.length and ov >= 0.60 * min_l:
+                        has_parallel_wall = True
+                        break
+                    if (
+                        0.75 * lg.length <= pg.length <= 1.35 * lg.length
+                        and ov >= 0.75 * min_l
+                    ):
+                        has_parallel_wall = True
+                        break
+                if has_parallel_wall:
+                    continue
+
+                # Confirm either dangling free endpoint(s) OR both ends sit in distinct dense view regions
+                p1_conn = False
+                p2_conn = False
+                p1_dense = 0
+                p2_dense = 0
+                for pt_i, pt in enumerate((lg.p1, lg.p2)):
+                    for oi in self._query_near(pt[0], pt[1], dense_r):
+                        if oi == li:
+                            continue
+                        og = self.geoms[oi]
+                        if og.is_center:
+                            continue
+                        if _point_near_geom(pt[0], pt[1], og, dense_r):
+                            if pt_i == 0:
+                                p1_dense += 1
+                            else:
+                                p2_dense += 1
+                            if _point_near_geom(pt[0], pt[1], og, ep_tol_b):
+                                if pt_i == 0:
+                                    p1_conn = True
+                                else:
+                                    p2_conn = True
+                if (not (p1_conn and p2_conn)) or (p1_dense >= 4 and p2_dense >= 4):
                     skip_bridge_lines.add(li)
 
         cell_to_geoms: Dict[Tuple[int, int], List[int]] = defaultdict(list)
@@ -1068,6 +1607,7 @@ class Geometry2DInferV3:
             if _bbox_dist_pt(best_v.bbox, sx, sy) <= max_lbl_d:
                 best_v.is_section = True
                 best_v.has_section_label = True
+                best_v.section_inference = "section_label"
                 section_labeled_views.add(best_i)
 
         for dl in self.ctx.detail_labels:
@@ -1149,6 +1689,7 @@ class Geometry2DInferV3:
                 for h in v.hatches:
                     h.is_cosmetic_paint = True
                 v.is_section = False
+                v.section_inference = ""
                 continue
 
             v_area = max(1e-4, v.width * v.height)
@@ -1157,6 +1698,8 @@ class Geometry2DInferV3:
             )
             if len(v.hatches) >= 2 or (len(v.hatches) == 1 and hatch_area >= 0.004 * v_area):
                 v.is_section = True
+                if not v.section_inference:
+                    v.section_inference = "hatch"
 
         # Guard: if ALL views were flagged as section (e.g. surface/coating hatches drawn on main plan views),
         # promote broad unlabeled plan views back to orthographic views so the drawing retains a primary FRONT view.
@@ -1169,12 +1712,14 @@ class Geometry2DInferV3:
                 key=lambda v: -(v.width * v.height * (min(v.width, v.height) / max(1e-4, max(v.width, v.height)))),
             )
             cands_sorted[0].is_section = False
+            cands_sorted[0].section_inference = ""
             # Also promote a second broad plan view if it matches the primary view's height/width (front+back pair)
             p0 = cands_sorted[0]
             for cand in cands_sorted[1:]:
                 aspect = min(cand.width, cand.height) / max(1e-4, max(cand.width, cand.height))
                 if aspect >= 0.45 and abs(cand.height - p0.height) <= 0.25 * max(cand.height, p0.height):
                     cand.is_section = False
+                    cand.section_inference = ""
 
         # Prune tiny stray artifact clusters (stray revision triangles, CPK legend boxes, unattached tiny shards):
         # drop when max(w, h) < max(6.0, 0.08 * largest_view_span) with 0 attached dimensions and NOT labeled DETAIL.
@@ -1235,6 +1780,102 @@ class Geometry2DInferV3:
                 ):
                     v.is_end_view = True
             v.silhouette_profile = self._compute_silhouette_profile(v)
+
+        # Unlabeled Multi-Blade Rotor Side/Bottom Cross-Section Fallback Classifier:
+        # Only triggers when NO view already has is_section==True and the sheet has at least one
+        # circular plan view; promotes thin orthogonal companion views carrying internal bore/hub
+        # diameter (%%C / Ø) and interior axial step dimensions.
+        if merged and not any(v.is_section for v in merged) and self._dim_records:
+            circular_plans: List[Tuple[View2D, float]] = []
+            for v in merged:
+                if v.is_detail:
+                    continue
+                v_asp = min(v.width, v.height) / max(1e-4, max(v.width, v.height))
+                if v_asp < 0.80:
+                    continue
+                if v.is_end_view or (
+                    len(v.geom_indices) >= 18
+                    and v.dominant_circle_r > 0.0
+                    and (2.0 * v.dominant_circle_r) >= 0.70 * min(v.width, v.height)
+                ):
+                    circular_plans.append((v, max(v.width, v.height)))
+
+            if circular_plans:
+                circular_set = {id(cp[0]) for cp in circular_plans}
+                # Assign each dim record strictly to its closest view using _find_view_for_dim scoring
+                view_dim_recs: List[List[Dict[str, Any]]] = [[] for _ in merged]
+                for rec in self._dim_records:
+                    pts = rec["anchors"]
+                    if not pts:
+                        continue
+                    best_vi = -1
+                    best_sc = -1e18
+                    for vi, v in enumerate(merged):
+                        pad = max(v.width, v.height) * 0.12 + 2.0
+                        hits = sum(1 for px, py in pts if _bbox_contains(v.bbox, px, py, pad=pad))
+                        d_edge_avg = sum(_bbox_dist_pt(v.bbox, px, py) for px, py in pts) / len(pts)
+                        cx_v, cy_v = v.center
+                        avg_d = sum(math.hypot(px - cx_v, py - cy_v) for px, py in pts) / len(pts)
+                        sc = hits * 10000.0 - d_edge_avg * 40.0 - avg_d
+                        if hits > 0:
+                            sc -= math.sqrt(v.width * v.height) * 0.05
+                        if sc > best_sc:
+                            best_sc = sc
+                            best_vi = vi
+                    if best_vi >= 0:
+                        view_dim_recs[best_vi].append(rec)
+
+                for vi, u in enumerate(merged):
+                    if id(u) in circular_set or u.is_end_view or u.is_detail:
+                        continue
+                    u_min = min(u.width, u.height)
+                    u_max = max(u.width, u.height)
+                    if (u_min / max(1e-4, u_max)) > 0.45:
+                        continue
+                    matched_ds = [
+                        d_outer for _cp, d_outer in circular_plans
+                        if (0.70 * d_outer) <= u_max <= (1.25 * d_outer)
+                    ]
+                    if not matched_ds:
+                        continue
+                    d_ref = min(matched_ds, key=lambda d_o: abs(d_o - u_max))
+
+                    internal_diam_cnt = 0
+                    internal_axial_cnt = 0
+                    ux0, uy0, ux1, uy1 = u.bbox
+                    is_vertical_major = u.height >= u.width
+                    for rec in view_dim_recs[vi]:
+                        nom = float(rec.get("nominal") or 0.0)
+                        if nom <= 0.0:
+                            continue
+                        if rec.get("is_diameter"):
+                            if nom < 0.70 * d_ref:
+                                internal_diam_cnt += 1
+                        elif rec.get("dim_type") in ("LINEAR", "ALIGNED"):
+                            pts = rec["anchors"]
+                            if len(pts) >= 2 and nom <= u_max * 0.45:
+                                if is_vertical_major:
+                                    lo_m = uy0 + u.height * 0.15
+                                    hi_m = uy1 - u.height * 0.15
+                                    if all(lo_m <= py <= hi_m for _px, py in pts[:2]):
+                                        internal_axial_cnt += 1
+                                else:
+                                    lo_m = ux0 + u.width * 0.15
+                                    hi_m = ux1 - u.width * 0.15
+                                    if all(lo_m <= px <= hi_m for px, _py in pts[:2]):
+                                        internal_axial_cnt += 1
+
+                    # Require at least 1 internal diameter callout (<0.70*D) so flat sheet covers
+                    # with only thin edge-step dims are never misclassified as rotor sections.
+                    if internal_diam_cnt >= 1 and (internal_diam_cnt + internal_axial_cnt) >= 2:
+                        u.is_section = True
+                        u.section_inference = "unlabeled_rotor_internal_dims"
+
+                # Safety guard: circular plan views are never sections
+                if all(v.is_section for v in merged):
+                    for cp_v, _ in circular_plans:
+                        cp_v.is_section = False
+                        cp_v.section_inference = ""
 
         self.views = merged
 
@@ -1516,6 +2157,7 @@ class Geometry2DInferV3:
                     "geom_count": len(v.geom_indices),
                     "hatch_count": len(v.hatch_bboxes),
                     "is_section": bool(v.is_section),
+                    "section_inference": v.section_inference or "",
                     "is_detail": bool(v.is_detail),
                     "is_end_view": bool(v.is_end_view),
                     "silhouette_profile": dict(v.silhouette_profile),

@@ -3,7 +3,7 @@ import {
   FileText, File, Folder, FolderOpen, Loader2, CheckCircle, 
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
-  Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw,
+  Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw, RefreshCw,
   Cpu, Database, ExternalLink, FlaskConical, X, UserRound, ShieldCheck
 } from 'lucide-react';
 import axios from 'axios';
@@ -774,7 +774,13 @@ function ExampleTreeNode({ node, onSelect, selectedExample }: any) {
 }
 
 // --- Main App ---
-function WorkspaceApp({ user }: { user: AuthUser }) {
+function WorkspaceApp({
+  user,
+  onWorkspaceStatusChange,
+}: {
+  user: AuthUser;
+  onWorkspaceStatusChange?: (effectiveStatus: string) => void;
+}) {
   const [uploadMode, setUploadMode] = useState<'single' | 'diff'>('single');
   const [visibleLayers, setVisibleLayers] = useState({ added: true, removed: true, unchanged: true });
   const [viewMode, setViewMode] = useState<'overlay' | 'wireframe' | 'wiper'>('overlay');
@@ -818,6 +824,21 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   const handleV3BusyStateChange = useCallback((busy: boolean, label?: string) => {
     setIsV3PartBusy(busy);
     setV3BusyLabel(busy ? (label || '解析與繪圖中，暫時鎖定切換...') : '');
+  }, []);
+  const resetToHome = useCallback(() => {
+    setStatus('idle');
+    setFile(null);
+    setFileOld(null);
+    setFileNew(null);
+    setSelectedPart(null);
+    setResults(null);
+    setJobId(null);
+    setIsV3PartBusy(false);
+    setV3BusyLabel('');
+    setCustomDrawingResult(null);
+    setSelectedExample(null);
+    setZoom(1);
+    setShowFeatureLayer(false);
   }, []);
   const [annotationTemplates, setAnnotationTemplates] = useState<any[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('shaft_standard_preset');
@@ -1124,6 +1145,17 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       });
     } else if (status === 'idle') saveWorkspace(window.sessionStorage, user.id, null);
   }, [workspaceRestored, status, results, selectedPart, viewTab, candidateEngine, customDrawingResult, user.id]);
+
+  useEffect(() => {
+    const isIdleHome =
+      workspaceRestored &&
+      (status === 'idle' || !status) &&
+      !file &&
+      !fileOld &&
+      !fileNew &&
+      !jobId;
+    onWorkspaceStatusChange?.(isIdleHome ? 'idle' : (status || 'busy'));
+  }, [workspaceRestored, status, file, fileOld, fileNew, jobId, onWorkspaceStatusChange]);
 
   // --- Tree Diff State ---
   const [diffedTreeOld, setDiffedTreeOld] = useState<any>(null);
@@ -2405,7 +2437,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         <header style={{ height: 56, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <button
-              onClick={() => { setStatus('idle'); setSelectedExample(null); setZoom(1); }}
+              onClick={resetToHome}
               style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 6, color: '#fff', cursor: 'pointer', fontSize: 13 }}
             >
               <ArrowLeft size={16} /> 返回
@@ -2542,7 +2574,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>處理發生錯誤</h2>
           <p style={{ fontSize: 14, color: '#aaa', marginBottom: 24, minHeight: 40 }}>{progressMsg}</p>
           <button 
-            onClick={() => { setStatus('idle'); setFile(null); setFileOld(null); setFileNew(null); setJobId(null); }}
+            onClick={resetToHome}
             style={{ width: '100%', background: '#ef4444', color: '#fff', fontWeight: 500, padding: '10px 0', borderRadius: 8, border: 'none', cursor: 'pointer', fontSize: 14 }}
           >
             返回首頁
@@ -2563,7 +2595,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#0A0A0A', color: '#fff' }}>
         <header style={{ height: 56, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
           <div 
-            onClick={() => { setStatus('idle'); setFileOld(null); setFileNew(null); setResults(null); }}
+            onClick={resetToHome}
             style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', opacity: 0.9, transition: 'opacity 0.2s' }}
             onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '1'; }}
             onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '0.9'; }}
@@ -2574,7 +2606,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
             <CheckCircle size={16} color="#22c55e" />
             <span>3D 比對完成</span>
-            <button onClick={() => { setStatus('idle'); setFileOld(null); setFileNew(null); setResults(null); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13 }}>
+            <button onClick={resetToHome} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13 }}>
               <Home size={14} /> 返回首頁
             </button>
           </div>
@@ -2778,7 +2810,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       {/* Header */}
       <header style={{ height: 56, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
         <div 
-          onClick={() => { setStatus('idle'); setFile(null); setSelectedPart(null); }}
+          onClick={resetToHome}
           style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', opacity: 0.9, transition: 'opacity 0.2s' }}
           onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '1'; }}
           onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '0.9'; }}
@@ -2789,7 +2821,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
           <CheckCircle size={16} color="#22c55e" />
           <span>處理完成 ({distinctPartKeys.length || Object.keys(partsMap).length} 零件)</span>
-          <button onClick={() => { setStatus('idle'); setFile(null); setSelectedPart(null); setIsV3PartBusy(false); setV3BusyLabel(''); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
+          <button onClick={resetToHome} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
             <Home size={14} /> 返回首頁
           </button>
         </div>
@@ -4980,6 +5012,24 @@ function App() {
   const [checkingSession, setCheckingSession] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
   const [v4LabInfo, setV4LabInfo] = useState<V4LabInfoResponse | null>(null);
+  const [outdatedFrontendBuild, setOutdatedFrontendBuild] = useState<string | null>(null);
+  const workspaceStatusRef = useRef<string>('restoring');
+  const autoReloadedRef = useRef<boolean>(false);
+
+  const handleWorkspaceStatusChange = useCallback((nextStatus: string) => {
+    workspaceStatusRef.current = nextStatus;
+  }, []);
+
+  const handleFrontendBuildOutdated = useCallback((newBuildId: string) => {
+    if (workspaceStatusRef.current === 'idle') {
+      if (!autoReloadedRef.current) {
+        autoReloadedRef.current = true;
+        window.location.reload();
+      }
+      return;
+    }
+    setOutdatedFrontendBuild(newBuildId);
+  }, []);
 
   useEffect(() => {
     axios.get(`${API_BASE}/api/auth/me`, { withCredentials: true })
@@ -5073,7 +5123,7 @@ function App() {
             </span>
           )}
         </div>
-        <SystemStatus />
+        <SystemStatus onFrontendBuildOutdated={handleFrontendBuildOutdated} />
         <button
           type="button"
           onClick={() => setAccountOpen(true)}
@@ -5083,8 +5133,50 @@ function App() {
           <UserRound size={15} /> {user.display_name}
         </button>
       </div>
+      {outdatedFrontendBuild && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 12,
+            padding: '7px 16px',
+            background: '#1e3a8a',
+            borderBottom: '1px solid #2563eb',
+            color: '#eff6ff',
+            fontSize: 12,
+            fontWeight: 500,
+            flexShrink: 0,
+          }}
+        >
+          <RefreshCw size={14} color="#93c5fd" />
+          <span>系統前端已更新，請點此重新載入以套用最新繪圖引擎與介面</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 10px',
+              borderRadius: 4,
+              border: '1px solid #3b82f6',
+              background: '#2563eb',
+              color: '#ffffff',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <RefreshCw size={12} />
+            <span>立即更新</span>
+          </button>
+        </div>
+      )}
       <div style={{ flex: 1, minHeight: 0 }}>
-        <WorkspaceApp key={user.id} user={user} />
+        <WorkspaceApp key={user.id} user={user} onWorkspaceStatusChange={handleWorkspaceStatusChange} />
       </div>
       {accountOpen && (
         <AccountDialog
