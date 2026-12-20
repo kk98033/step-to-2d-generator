@@ -28,6 +28,7 @@ import {
   generateV4EngineeringNotes,
   generateV4Parametric2DSheet,
   getV3ReferenceDrawingUrl,
+  isRequestAborted,
   type V3ProcessCalloutItem,
   type V3SimilarDrawing,
   type V4DerivedMaterialItem,
@@ -97,6 +98,59 @@ interface GeneratedSheetRecord {
   sourceItemName: string;
   sourceItemCode: string;
   createdAt: string;
+}
+
+interface V4NotesCacheEntry {
+  notesData: V4GenerateNotesResponse;
+  materialProcess: string;
+  materialGrade: string;
+  includedIds: Set<string>;
+  confirmedIds: Set<string>;
+  editedTexts: Record<string, string>;
+  customNotes: CustomNoteEntry[];
+  readyNotes: string[];
+}
+
+interface V4DerivedCacheEntry {
+  derivedData: V4DerivedMaterialsResponse;
+  generatedSheets: GeneratedSheetRecord[];
+}
+
+const V4_PANEL_CACHE_MAX_ENTRIES = 64;
+const v4NotesPanelCache = new Map<string, V4NotesCacheEntry>();
+const v4DerivedPanelCache = new Map<string, V4DerivedCacheEntry>();
+
+function makeV4PanelCacheKey(
+  modelId: string,
+  partId: string,
+  referenceDrawingFile?: string | null,
+): string {
+  return `${modelId}::${partId}::${referenceDrawingFile || ''}`;
+}
+
+function setBoundedCache<T>(map: Map<string, T>, key: string, value: T): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > V4_PANEL_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+export function clearV4PanelCache(modelId?: string, partId?: string): void {
+  if (!modelId) {
+    v4NotesPanelCache.clear();
+    v4DerivedPanelCache.clear();
+    return;
+  }
+  const prefix = partId ? `${modelId}::${partId}::` : `${modelId}::`;
+  for (const key of Array.from(v4NotesPanelCache.keys())) {
+    if (key.startsWith(prefix)) v4NotesPanelCache.delete(key);
+  }
+  for (const key of Array.from(v4DerivedPanelCache.keys())) {
+    if (key.startsWith(prefix)) v4DerivedPanelCache.delete(key);
+  }
 }
 
 interface SheetFormState {
@@ -399,29 +453,52 @@ export function V4NotesAndDerivedPanel({
   const [expanded, setExpanded] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'notes' | 'derived'>('notes');
 
+  const panelCacheKey = makeV4PanelCacheKey(modelId, partId, referenceDrawingFile);
+  const normalizedMaterialProcess = materialProcess || 'UNSPECIFIED';
+  const initialNotesHit = (() => {
+    if (!modelId || !partId) return null;
+    const entry = v4NotesPanelCache.get(panelCacheKey);
+    return entry && entry.materialProcess === normalizedMaterialProcess ? entry : null;
+  })();
+  const initialDerivedHit = modelId && partId ? v4DerivedPanelCache.get(panelCacheKey) || null : null;
+
   // --- Tab 1: 4-Tier Notes State ---
-  const [materialGrade, setMaterialGrade] = useState<string>('');
-  const [notesData, setNotesData] = useState<V4GenerateNotesResponse | null>(null);
+  const [materialGrade, setMaterialGrade] = useState<string>(() => initialNotesHit?.materialGrade ?? '');
+  const [notesData, setNotesData] = useState<V4GenerateNotesResponse | null>(
+    () => initialNotesHit?.notesData ?? null,
+  );
   const [loadingNotes, setLoadingNotes] = useState<boolean>(false);
   const [notesError, setNotesError] = useState<string | null>(null);
 
-  const [includedIds, setIncludedIds] = useState<Set<string>>(new Set());
-  const [confirmedIds, setConfirmedIds] = useState<Set<string>>(new Set());
-  const [editedTexts, setEditedTexts] = useState<Record<string, string>>({});
+  const [includedIds, setIncludedIds] = useState<Set<string>>(
+    () => (initialNotesHit ? new Set(initialNotesHit.includedIds) : new Set()),
+  );
+  const [confirmedIds, setConfirmedIds] = useState<Set<string>>(
+    () => (initialNotesHit ? new Set(initialNotesHit.confirmedIds) : new Set()),
+  );
+  const [editedTexts, setEditedTexts] = useState<Record<string, string>>(
+    () => (initialNotesHit ? { ...initialNotesHit.editedTexts } : {}),
+  );
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>('');
-  const [customNotes, setCustomNotes] = useState<CustomNoteEntry[]>([]);
+  const [customNotes, setCustomNotes] = useState<CustomNoteEntry[]>(
+    () => (initialNotesHit ? [...initialNotesHit.customNotes] : []),
+  );
   const [newCustomNoteText, setNewCustomNoteText] = useState<string>('');
   const [collapsedTiers, setCollapsedTiers] = useState<Set<V4NoteTier>>(new Set());
 
   // --- Tab 2: Derived Materials & 2D Sheets State ---
-  const [derivedData, setDerivedData] = useState<V4DerivedMaterialsResponse | null>(null);
+  const [derivedData, setDerivedData] = useState<V4DerivedMaterialsResponse | null>(
+    () => initialDerivedHit?.derivedData ?? null,
+  );
   const [loadingDerived, setLoadingDerived] = useState<boolean>(false);
   const [derivedError, setDerivedError] = useState<string | null>(null);
   const [collapsedStatuses, setCollapsedStatuses] = useState<Set<V4DerivedMaterialStatus>>(new Set());
   const [includeHistInZip, setIncludeHistInZip] = useState<boolean>(true);
   const [downloadingPack, setDownloadingPack] = useState<boolean>(false);
-  const [generatedSheets, setGeneratedSheets] = useState<GeneratedSheetRecord[]>([]);
+  const [generatedSheets, setGeneratedSheets] = useState<GeneratedSheetRecord[]>(
+    () => (initialDerivedHit ? [...initialDerivedHit.generatedSheets] : []),
+  );
 
   // --- Parametric 2D Modal State ---
   const [sheetModalOpen, setSheetModalOpen] = useState<boolean>(false);
@@ -439,32 +516,66 @@ export function V4NotesAndDerivedPanel({
   onApplyNotesRef.current = onApplyDrawingNotes;
   const materialGradeRef = useRef(materialGrade);
   materialGradeRef.current = materialGrade;
-  const notesLoadedRef = useRef(false);
+  const notesLoadedRef = useRef(Boolean(initialNotesHit));
   const notesReqSeqRef = useRef(0);
   const derivedReqSeqRef = useRef(0);
+  const notesAbortRef = useRef<AbortController | null>(null);
+  const derivedAbortRef = useRef<AbortController | null>(null);
+  const activeNotesKeyRef = useRef<string>(initialNotesHit ? panelCacheKey : '');
+  const activeDerivedKeyRef = useRef<string>(initialDerivedHit ? panelCacheKey : '');
 
   const partBboxKey = partBboxMm ? partBboxMm.join(',') : '';
 
   const loadNotes = useCallback(
-    async (gradeOverride?: string) => {
+    async (gradeOverride?: string, forceRefresh = false) => {
       if (!modelId || !partId) return;
+      const key = makeV4PanelCacheKey(modelId, partId, referenceDrawingFile);
+      if (!forceRefresh && gradeOverride === undefined) {
+        const cached = v4NotesPanelCache.get(key);
+        if (cached && cached.materialProcess === normalizedMaterialProcess) {
+          notesAbortRef.current?.abort();
+          notesReqSeqRef.current += 1;
+          activeNotesKeyRef.current = key;
+          materialGradeRef.current = cached.materialGrade;
+          setMaterialGrade(cached.materialGrade);
+          setNotesData(cached.notesData);
+          setIncludedIds(new Set(cached.includedIds));
+          setConfirmedIds(new Set(cached.confirmedIds));
+          setEditedTexts({ ...cached.editedTexts });
+          setEditingNoteId(null);
+          setCustomNotes([...cached.customNotes]);
+          setNotesError(null);
+          setLoadingNotes(false);
+          notesLoadedRef.current = true;
+          onApplyNotesRef.current([...cached.readyNotes]);
+          return;
+        }
+      }
+
+      notesAbortRef.current?.abort();
+      const controller = new AbortController();
+      notesAbortRef.current = controller;
       const reqSeq = ++notesReqSeqRef.current;
       const gradeToUse = gradeOverride !== undefined ? gradeOverride : materialGradeRef.current;
       setLoadingNotes(true);
       setNotesError(null);
       try {
-        const res = await generateV4EngineeringNotes({
-          model_id: modelId,
-          part_id: partId,
-          reference_drawing_file: referenceDrawingFile || null,
-          material_process: materialProcess || 'UNSPECIFIED',
-          material_grade: gradeToUse.trim() || null,
-          part_family: partFamily || null,
-          selected_tolerances: selectedTolerancesRef.current || [],
-        });
-        if (reqSeq !== notesReqSeqRef.current) return;
+        const res = await generateV4EngineeringNotes(
+          {
+            model_id: modelId,
+            part_id: partId,
+            reference_drawing_file: referenceDrawingFile || null,
+            material_process: normalizedMaterialProcess,
+            material_grade: gradeToUse.trim() || null,
+            part_family: partFamily || null,
+            selected_tolerances: selectedTolerancesRef.current || [],
+          },
+          controller.signal,
+        );
+        if (reqSeq !== notesReqSeqRef.current || controller.signal.aborted) return;
         setNotesData(res);
         notesLoadedRef.current = true;
+        activeNotesKeyRef.current = key;
 
         // Initialize strict governance defaults: ONLY L1 & L3 included by default; L2 & L4 strictly unconfirmed
         const initIncluded = new Set<string>();
@@ -482,9 +593,19 @@ export function V4NotesAndDerivedPanel({
         const safeDefaults = Array.isArray(res.default_drawing_notes)
           ? res.default_drawing_notes
           : [];
+        setBoundedCache(v4NotesPanelCache, key, {
+          notesData: res,
+          materialProcess: normalizedMaterialProcess,
+          materialGrade: gradeToUse,
+          includedIds: new Set<string>(initIncluded),
+          confirmedIds: new Set<string>(),
+          editedTexts: {},
+          customNotes: [],
+          readyNotes: [...safeDefaults],
+        });
         onApplyNotesRef.current(safeDefaults);
       } catch (err) {
-        if (reqSeq !== notesReqSeqRef.current) return;
+        if (reqSeq !== notesReqSeqRef.current || isRequestAborted(err)) return;
         setNotesError(extractErr(err, '載入 V4 四層工程註記失敗'));
       } finally {
         if (reqSeq === notesReqSeqRef.current) {
@@ -492,76 +613,147 @@ export function V4NotesAndDerivedPanel({
         }
       }
     },
-    [modelId, partId, referenceDrawingFile, materialProcess, partFamily],
+    [modelId, partId, referenceDrawingFile, normalizedMaterialProcess, partFamily],
   );
 
-  const loadDerived = useCallback(async () => {
-    if (!modelId || !partId) return;
-    const reqSeq = ++derivedReqSeqRef.current;
-    setLoadingDerived(true);
-    setDerivedError(null);
-    try {
-      const compactSimilar = (similarDrawingsRef.current || [])
-        .filter((s) => s.drawing_file)
-        .slice(0, 4)
-        .map((s) => ({
-          drawing_file: s.drawing_file,
-          part_name: s.part_name,
-          similarity: s.similarity,
-        }));
-      const res = await fetchV4DerivedMaterials({
-        model_id: modelId,
-        part_id: partId,
-        part_no: partName?.trim() || undefined,
-        reference_drawing_file: referenceDrawingFile || null,
-        similar_drawings: compactSimilar,
-        part_family: partFamily || undefined,
-        part_bbox_mm: partBboxMm || null,
-      });
-      if (reqSeq !== derivedReqSeqRef.current) return;
-      setDerivedData(res);
-    } catch (err) {
-      if (reqSeq !== derivedReqSeqRef.current) return;
-      setDerivedError(extractErr(err, '載入 V4 衍生材料與 BOM 階層失敗'));
-    } finally {
-      if (reqSeq === derivedReqSeqRef.current) {
-        setLoadingDerived(false);
+  const loadDerived = useCallback(
+    async (forceRefresh = false) => {
+      if (!modelId || !partId) return;
+      const key = makeV4PanelCacheKey(modelId, partId, referenceDrawingFile);
+      if (!forceRefresh) {
+        const cached = v4DerivedPanelCache.get(key);
+        if (cached) {
+          derivedAbortRef.current?.abort();
+          derivedReqSeqRef.current += 1;
+          activeDerivedKeyRef.current = key;
+          setDerivedData(cached.derivedData);
+          setGeneratedSheets([...cached.generatedSheets]);
+          setDerivedError(null);
+          setLoadingDerived(false);
+          return;
+        }
       }
-    }
-  }, [modelId, partId, partName, referenceDrawingFile, partFamily, partBboxKey]);
 
-  const prevPartKeyRef = useRef<string>('');
+      derivedAbortRef.current?.abort();
+      const controller = new AbortController();
+      derivedAbortRef.current = controller;
+      const reqSeq = ++derivedReqSeqRef.current;
+      setLoadingDerived(true);
+      setDerivedError(null);
+      try {
+        const compactSimilar = (similarDrawingsRef.current || [])
+          .filter((s) => s.drawing_file)
+          .slice(0, 4)
+          .map((s) => ({
+            drawing_file: s.drawing_file,
+            part_name: s.part_name,
+            similarity: s.similarity,
+          }));
+        const res = await fetchV4DerivedMaterials(
+          {
+            model_id: modelId,
+            part_id: partId,
+            part_no: partName?.trim() || undefined,
+            reference_drawing_file: referenceDrawingFile || null,
+            similar_drawings: compactSimilar,
+            part_family: partFamily || undefined,
+            part_bbox_mm: partBboxMm || null,
+          },
+          controller.signal,
+        );
+        if (reqSeq !== derivedReqSeqRef.current || controller.signal.aborted) return;
+        activeDerivedKeyRef.current = key;
+        setDerivedData(res);
+        setBoundedCache(v4DerivedPanelCache, key, {
+          derivedData: res,
+          generatedSheets: [],
+        });
+      } catch (err) {
+        if (reqSeq !== derivedReqSeqRef.current || isRequestAborted(err)) return;
+        setDerivedError(extractErr(err, '載入 V4 衍生材料與 BOM 階層失敗'));
+      } finally {
+        if (reqSeq === derivedReqSeqRef.current) {
+          setLoadingDerived(false);
+        }
+      }
+    },
+    [modelId, partId, partName, referenceDrawingFile, partFamily, partBboxKey],
+  );
 
-  // Reset per-part state strictly on [modelId, partId] change so stale materialGrade never leaks across parts
+  const prevPartKeyRef = useRef<string>(initialNotesHit || initialDerivedHit ? `${modelId}:${partId}` : '');
+
+  // Abort pending V4 requests cleanly on unmount
+  useEffect(() => {
+    return () => {
+      notesAbortRef.current?.abort();
+      derivedAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Restore from per-part cache synchronously on cache hit, or fetch on cache miss
   useEffect(() => {
     if (!modelId || !partId) return;
     const nextKey = `${modelId}:${partId}`;
     const isPartSwitch = prevPartKeyRef.current !== nextKey;
+    prevPartKeyRef.current = nextKey;
+
+    const cached = v4NotesPanelCache.get(panelCacheKey);
+    if (cached && cached.materialProcess === normalizedMaterialProcess) {
+      if (activeNotesKeyRef.current !== panelCacheKey || !notesLoadedRef.current) {
+        activeNotesKeyRef.current = panelCacheKey;
+        materialGradeRef.current = cached.materialGrade;
+        setMaterialGrade(cached.materialGrade);
+        setNotesData(cached.notesData);
+        setIncludedIds(new Set(cached.includedIds));
+        setConfirmedIds(new Set(cached.confirmedIds));
+        setEditedTexts({ ...cached.editedTexts });
+        setEditingNoteId(null);
+        setCustomNotes([...cached.customNotes]);
+        setNotesError(null);
+        setLoadingNotes(false);
+        notesLoadedRef.current = true;
+      }
+      onApplyNotesRef.current([...cached.readyNotes]);
+      return;
+    }
+
     if (isPartSwitch) {
-      prevPartKeyRef.current = nextKey;
       notesLoadedRef.current = false;
+      activeNotesKeyRef.current = '';
       materialGradeRef.current = '';
       setMaterialGrade('');
       setNotesData(null);
-      setDerivedData(null);
       setIncludedIds(new Set());
       setConfirmedIds(new Set());
       setEditedTexts({});
       setEditingNoteId(null);
       setCustomNotes([]);
-      setGeneratedSheets([]);
       setLatestSheetResult(null);
       onApplyNotesRef.current([]);
-      loadNotes('');
+      loadNotes('', false);
     } else {
-      loadNotes();
+      loadNotes(undefined, false);
     }
-  }, [modelId, partId, loadNotes]);
+  }, [modelId, partId, panelCacheKey, normalizedMaterialProcess, loadNotes]);
 
   useEffect(() => {
     if (!modelId || !partId) return;
-    loadDerived();
-  }, [modelId, partId, loadDerived]);
+    const cached = v4DerivedPanelCache.get(panelCacheKey);
+    if (cached) {
+      if (activeDerivedKeyRef.current !== panelCacheKey || !derivedData) {
+        activeDerivedKeyRef.current = panelCacheKey;
+        setDerivedData(cached.derivedData);
+        setGeneratedSheets([...cached.generatedSheets]);
+        setDerivedError(null);
+        setLoadingDerived(false);
+      }
+      return;
+    }
+    activeDerivedKeyRef.current = '';
+    setDerivedData(null);
+    setGeneratedSheets([]);
+    loadDerived(false);
+  }, [modelId, partId, panelCacheKey, loadDerived]);
 
   // Compute drawing-ready notes strictly enforcing 4-tier governance
   const computedReadyNotes = useMemo(() => {
@@ -599,11 +791,41 @@ export function V4NotesAndDerivedPanel({
     return { list: out, tierBreakdown, customCount };
   }, [notesData, includedIds, confirmedIds, editedTexts, customNotes]);
 
-  // Auto-sync confirmed notes into appliedDrawingNotes whenever user confirms/toggles/edits
+  // Auto-sync confirmed notes into appliedDrawingNotes & persist into cache whenever user confirms/toggles/edits
   useEffect(() => {
     if (!notesLoadedRef.current) return;
     onApplyNotesRef.current(computedReadyNotes.list);
-  }, [computedReadyNotes.list]);
+    if (notesData && activeNotesKeyRef.current === panelCacheKey) {
+      setBoundedCache(v4NotesPanelCache, panelCacheKey, {
+        notesData,
+        materialProcess: normalizedMaterialProcess,
+        materialGrade,
+        includedIds: new Set(includedIds),
+        confirmedIds: new Set(confirmedIds),
+        editedTexts: { ...editedTexts },
+        customNotes: [...customNotes],
+        readyNotes: [...computedReadyNotes.list],
+      });
+    }
+  }, [
+    panelCacheKey,
+    normalizedMaterialProcess,
+    notesData,
+    materialGrade,
+    includedIds,
+    confirmedIds,
+    editedTexts,
+    customNotes,
+    computedReadyNotes.list,
+  ]);
+
+  useEffect(() => {
+    if (!derivedData || activeDerivedKeyRef.current !== panelCacheKey) return;
+    setBoundedCache(v4DerivedPanelCache, panelCacheKey, {
+      derivedData,
+      generatedSheets: [...generatedSheets],
+    });
+  }, [panelCacheKey, derivedData, generatedSheets]);
 
   const notesDirty = useMemo(() => {
     if (editingNoteId !== null) return true;
@@ -975,8 +1197,8 @@ export function V4NotesAndDerivedPanel({
             <button
               type="button"
               onClick={() => {
-                loadNotes();
-                loadDerived();
+                loadNotes(undefined, true);
+                loadDerived(true);
               }}
               disabled={loadingNotes || loadingDerived}
               title="重新同步工程註記與衍生材料"
@@ -1024,8 +1246,8 @@ export function V4NotesAndDerivedPanel({
           <button
             type="button"
             onClick={() => {
-              if (activeSection === 'notes') loadNotes();
-              else loadDerived();
+              if (activeSection === 'notes') loadNotes(undefined, true);
+              else loadDerived(true);
             }}
             disabled={activeSection === 'notes' ? loadingNotes : loadingDerived}
             title={activeSection === 'notes' ? '重新載入工程註記' : '重新載入衍生材料'}
@@ -1135,7 +1357,7 @@ export function V4NotesAndDerivedPanel({
                     onChange={(e) => {
                       const val = e.target.value;
                       setMaterialGrade(val);
-                      loadNotes(val);
+                      loadNotes(val, true);
                     }}
                     style={{
                       flex: 1,

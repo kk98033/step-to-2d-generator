@@ -49,6 +49,7 @@ from web_app.backend.v3_aag_api import (
     V3RuntimeBridge,
     configure_v3_runtime_bridge,
     get_v3_active_jobs_snapshot,
+    is_full_assembly_part_id,
     router as v3_aag_router,
 )
 from web_app.backend.v3_kb_admin_api import router as v3_kb_admin_router
@@ -88,6 +89,12 @@ app.include_router(v4_lab_router)
 @app.middleware("http")
 async def add_no_cache_header(request, call_next):
     response = await call_next(request)
+    refresh_param = str(request.query_params.get("refresh") or "").strip().lower()
+    is_refresh = refresh_param in {"1", "true", "yes"}
+    cacheable_mesh = (
+        request.url.path.startswith("/api/v3/mesh/")
+        and not is_refresh
+    )
     cacheable_visual = (
         (
             request.url.path.startswith("/api/tolerance/drawing-svg/")
@@ -98,6 +105,8 @@ async def add_no_cache_header(request, call_next):
     )
     if cacheable_visual:
         response.headers["Cache-Control"] = "private, max-age=86400"
+    elif cacheable_mesh and response.status_code == 200:
+        response.headers["Cache-Control"] = "private, max-age=300"
     else:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -232,7 +241,7 @@ def _resolve_part_step_for_v3(model_id: str, part_id: str) -> Path:
     _safe_part_id(part_id)
     model_stem = model_id[:-6] if model_id.endswith("_batch") else model_id
 
-    if part_id == "__full_assembly__":
+    if is_full_assembly_part_id(part_id):
         full_candidates: List[str] = [
             os.path.join(MODELS_DIR, f"{model_id}.stp"),
             os.path.join(MODELS_DIR, f"{model_id}.step"),
@@ -3669,9 +3678,19 @@ def system_status(current_user: CurrentUser = Depends(require_user)):
     active = analysis + annotations + v3_active
     executing = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") != "queued"}
     queued = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") == "queued"}
-    return {"status": "ok", "maintenance_mode": runtime_control_service.maintenance_mode,
-            "online": summary["online"], "idle": summary["idle"],
-            "executing_users": len(executing), "queued_users": len(queued)}
+    running_jobs_count = sum(1 for job in active if job.get("status") != "queued")
+    queued_jobs_count = sum(1 for job in active if job.get("status") == "queued")
+    return {
+        "status": "ok",
+        "maintenance_mode": runtime_control_service.maintenance_mode,
+        "online": summary["online"],
+        "idle": summary["idle"],
+        "executing_users": len(executing),
+        "queued_users": len(queued),
+        "v3_active_jobs_count": len(v3_active),
+        "running_jobs_count": running_jobs_count,
+        "queued_jobs_count": queued_jobs_count,
+    }
 
 
 def _interrupt_active_jobs_for_forced_restart() -> None:
@@ -3747,6 +3766,16 @@ def admin_workforce_dashboard(admin: CurrentUser = Depends(require_admin)):
             if job.get("status") in ANNOTATION_ACTIVE_STATUSES
         ]
 
+    v3_active = get_v3_active_jobs_snapshot()
+    for v3_job in v3_active:
+        v3_jid = str(v3_job.get("job_id") or "")
+        if not v3_jid:
+            continue
+        if v3_job.get("kind") == "annotation":
+            annotation_items.append((v3_jid, dict(v3_job)))
+        else:
+            analysis_items.append((v3_jid, dict(v3_job)))
+
     analysis_queue = {
         job_id: index for index, (job_id, _) in enumerate(
             sorted(
@@ -3795,8 +3824,10 @@ def admin_workforce_dashboard(admin: CurrentUser = Depends(require_admin)):
                 "job_id": job_id,
                 "user_id": job.get("owner_user_id"),
                 "workload": workload,
+                "engine": job.get("engine"),
+                "operation": job.get("operation"),
                 "status": job.get("status"),
-                "message": job.get("message"),
+                "message": job.get("message") or job.get("operation"),
                 "model_id": job.get("model_id") or job.get("requested_model_id"),
                 "part_id": job.get("part_id"),
                 "filename": job.get("filename"),
@@ -3850,10 +3881,11 @@ def admin_workforce_dashboard(admin: CurrentUser = Depends(require_admin)):
         "sampled_at": presence["sampled_at"],
         "summary": {
             **presence["summary"],
-            "active_cad_users": len({row["user_id"] for row in job_rows if row["status"] != "queued"}),
-            "queued_cad_users": len({row["user_id"] for row in job_rows if row["status"] == "queued"}),
+            "active_cad_users": len({row["user_id"] for row in job_rows if row.get("user_id") and row["status"] != "queued"}),
+            "queued_cad_users": len({row["user_id"] for row in job_rows if row.get("user_id") and row["status"] == "queued"}),
             "active_jobs": sum(row["status"] != "queued" for row in job_rows),
             "queued_jobs": sum(row["status"] == "queued" for row in job_rows),
+            "v3_active_jobs_count": len(v3_active),
         },
         "users": users,
         "jobs": sorted(job_rows, key=lambda item: item.get("created_at") or "", reverse=True),

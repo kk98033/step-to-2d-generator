@@ -22,7 +22,7 @@ import re
 import sqlite3
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -93,19 +93,46 @@ def _safe_id(value: str, label: str) -> str:
     return cleaned
 
 
+def _run_v4_with_capacity_slot(
+    *,
+    kind: str,
+    current_user: CurrentUser,
+    model_id: str,
+    part_id: str,
+    operation: str,
+    fn: Callable[[], Any],
+    fast_cached: bool = False,
+) -> Any:
+    """Route heavy V4 Lab endpoints through V3's capacity slot + active-job visibility bridge."""
+    if getattr(v3_aag_api, "_bridge", None) is not None:
+        return v3_aag_api._run_with_capacity_slot(
+            kind=kind,
+            current_user=current_user,
+            model_id=model_id or "v4_lab",
+            part_id=part_id or operation,
+            operation=operation,
+            engine="v4_lab",
+            fast_cached=fast_cached,
+            fn=fn,
+        )
+    return fn()
+
+
 def _load_step_context_optional(
     current_user: CurrentUser,
     model_id: str,
     part_id: str,
+    *,
+    stp_path: Optional[Path] = None,
 ) -> Tuple[Any, Any, Optional[Dict[str, Any]]]:
     """Load cached or freshly analysed `(shape, aag, analysis)` when `model_id` & `part_id` are given."""
-    if not model_id or not part_id:
-        return (None, None, None)
-    stp_path = v3_aag_api._resolve_model_step(current_user, model_id, part_id)
+    if stp_path is None:
+        if not model_id or not part_id:
+            return (None, None, None)
+        stp_path = v3_aag_api._resolve_model_step(current_user, model_id, part_id)
     svc = v3_aag_api.get_v3_service()
-    key = str(stp_path.resolve())
     analysis_result = svc.load_and_analyse(stp_path, profile_id=current_user.id)
-    cached = svc._shape_cache.get(key)
+    cached = svc.get_cached_shape_and_aag(stp_path)
     shape = cached[0] if cached else None
     aag = cached[1] if cached else None
     return (shape, aag, analysis_result)
@@ -185,37 +212,52 @@ def generate_notes_v4(
     """Generate strict 4-tier (L1/L2/L3/L4) evidence-backed engineering notes."""
     model_id = str(body.get("model_id") or "").strip()
     part_id = str(body.get("part_id") or "").strip()
-
-    shape, aag, analysis = _load_step_context_optional(current_user, model_id, part_id)
-    if analysis is None and isinstance(body.get("analysis_override"), dict):
-        analysis = body["analysis_override"]
+    stp_path: Optional[Path] = None
+    if model_id and part_id:
+        stp_path = v3_aag_api._resolve_model_step(current_user, model_id, part_id)
 
     db_path, _ = _resolve_v4_db_path()
     stats_path = _resolve_v4_stats_path()
 
-    res = generate_structured_engineering_notes(
-        shape=shape,
-        aag=aag,
-        analysis=analysis,
-        reference_drawing_file=body.get("reference_drawing_file") or None,
-        material_process=str(body.get("material_process") or "UNSPECIFIED"),
-        material_grade=body.get("material_grade") or None,
-        part_family=body.get("part_family") or None,
-        selected_tolerances=body.get("selected_tolerances") or None,
-        historical_db_path=db_path if db_path.is_file() else None,
-        corpus_stats_path=stats_path if stats_path.is_file() else None,
-    )
+    def _work() -> Dict[str, Any]:
+        shape, aag, analysis = _load_step_context_optional(
+            current_user, model_id, part_id, stp_path=stp_path
+        )
+        if analysis is None and isinstance(body.get("analysis_override"), dict):
+            analysis = body["analysis_override"]
 
-    confirmed_ids = body.get("confirmed_note_ids")
-    excluded_ids = body.get("excluded_note_ids")
-    edited_texts = body.get("edited_texts") if isinstance(body.get("edited_texts"), dict) else None
-    res["drawing_ready_notes"] = filter_confirmed_notes_for_drawing(
-        res,
-        confirmed_ids=confirmed_ids,
-        excluded_ids=excluded_ids,
-        edited_texts=edited_texts,
+        res = generate_structured_engineering_notes(
+            shape=shape,
+            aag=aag,
+            analysis=analysis,
+            reference_drawing_file=body.get("reference_drawing_file") or None,
+            material_process=str(body.get("material_process") or "UNSPECIFIED"),
+            material_grade=body.get("material_grade") or None,
+            part_family=body.get("part_family") or None,
+            selected_tolerances=body.get("selected_tolerances") or None,
+            historical_db_path=db_path if db_path.is_file() else None,
+            corpus_stats_path=stats_path if stats_path.is_file() else None,
+        )
+
+        confirmed_ids = body.get("confirmed_note_ids")
+        excluded_ids = body.get("excluded_note_ids")
+        edited_texts = body.get("edited_texts") if isinstance(body.get("edited_texts"), dict) else None
+        res["drawing_ready_notes"] = filter_confirmed_notes_for_drawing(
+            res,
+            confirmed_ids=confirmed_ids,
+            excluded_ids=excluded_ids,
+            edited_texts=edited_texts,
+        )
+        return res
+
+    return _run_v4_with_capacity_slot(
+        kind="analysis",
+        current_user=current_user,
+        model_id=model_id,
+        part_id=part_id or str(body.get("reference_drawing_file") or "notes"),
+        operation="v4_generate_notes",
+        fn=_work,
     )
-    return res
 
 
 # ---------------------------------------------------------------------------
@@ -231,6 +273,9 @@ def resolve_derived_materials_v4(
     """Resolve derived companion materials via full parent-child BOM hierarchy (blind hold-outs excluded)."""
     model_id = str(body.get("model_id") or "").strip()
     part_id = str(body.get("part_id") or "").strip()
+    stp_path: Optional[Path] = None
+    if model_id and part_id:
+        stp_path = v3_aag_api._resolve_model_step(current_user, model_id, part_id)
 
     part_no = str(body.get("part_no") or "").strip()
     revision = str(body.get("revision") or "").strip()
@@ -239,40 +284,58 @@ def resolve_derived_materials_v4(
     part_family = str(body.get("part_family") or "").strip()
     present_3d_part_nos = list(body.get("present_3d_part_nos") or ())
     part_bbox_mm = body.get("part_bbox_mm")
-
-    if model_id and part_id:
-        _, aag, analysis = _load_step_context_optional(current_user, model_id, part_id)
-        if not part_no:
-            p_from_id, rev_from_id = extract_part_no_and_rev(part_id)
-            if p_from_id:
-                part_no = p_from_id
-                if not revision and rev_from_id:
-                    revision = rev_from_id
-        if analysis:
-            if not part_family:
-                part_family = str((analysis.get("classification") or {}).get("part_family") or "GENERAL")
-            if not part_bbox_mm:
-                if aag is not None and getattr(aag, "size", None) is not None:
-                    part_bbox_mm = [round(float(v), 3) for v in aag.size]
-                else:
-                    sz = (analysis.get("aag_summary") or {}).get("bbox_size")
-                    if sz:
-                        part_bbox_mm = sz
-            if not similar_drawings:
-                similar_drawings = list(analysis.get("similar_drawings") or ())
-
     db_path, _ = _resolve_v4_db_path()
-    # Strict governance: user-facing API ALWAYS keeps include_blind=False!
-    return resolve_derived_materials(
-        part_no=part_no or None,
-        revision=revision or None,
-        reference_drawing_file=reference_drawing_file,
-        similar_drawings=similar_drawings,
-        part_family=part_family or "GENERAL",
-        present_3d_part_nos=present_3d_part_nos,
-        part_bbox_mm=part_bbox_mm,
-        historical_db_path=db_path if db_path.is_file() else None,
-        include_blind=False,
+
+    def _work() -> Dict[str, Any]:
+        eff_part_no = part_no
+        eff_revision = revision
+        eff_part_family = part_family
+        eff_bbox = part_bbox_mm
+        eff_similar = list(similar_drawings)
+
+        if stp_path is not None:
+            _, aag, analysis = _load_step_context_optional(
+                current_user, model_id, part_id, stp_path=stp_path
+            )
+            if not eff_part_no:
+                p_from_id, rev_from_id = extract_part_no_and_rev(part_id)
+                if p_from_id:
+                    eff_part_no = p_from_id
+                    if not eff_revision and rev_from_id:
+                        eff_revision = rev_from_id
+            if analysis:
+                if not eff_part_family:
+                    eff_part_family = str((analysis.get("classification") or {}).get("part_family") or "GENERAL")
+                if not eff_bbox:
+                    if aag is not None and getattr(aag, "size", None) is not None:
+                        eff_bbox = [round(float(v), 3) for v in aag.size]
+                    else:
+                        sz = (analysis.get("aag_summary") or {}).get("bbox_size")
+                        if sz:
+                            eff_bbox = sz
+                if not eff_similar:
+                    eff_similar = list(analysis.get("similar_drawings") or ())
+
+        # Strict governance: user-facing API ALWAYS keeps include_blind=False!
+        return resolve_derived_materials(
+            part_no=eff_part_no or None,
+            revision=eff_revision or None,
+            reference_drawing_file=reference_drawing_file,
+            similar_drawings=eff_similar,
+            part_family=eff_part_family or "GENERAL",
+            present_3d_part_nos=present_3d_part_nos,
+            part_bbox_mm=eff_bbox,
+            historical_db_path=db_path if db_path.is_file() else None,
+            include_blind=False,
+        )
+
+    return _run_v4_with_capacity_slot(
+        kind="analysis",
+        current_user=current_user,
+        model_id=model_id,
+        part_id=part_id or part_no or "derived_materials",
+        operation="v4_derived_materials",
+        fn=_work,
     )
 
 
@@ -319,11 +382,18 @@ def generate_parametric_2d_sheet_v4(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        gen_res = generate_parametric_2d_sheet(
-            spec,
-            out_dir,
-            stem=sheet_id,
-            render_visuals=bool(body.get("render_visuals", True)),
+        gen_res = _run_v4_with_capacity_slot(
+            kind="annotation",
+            current_user=current_user,
+            model_id=model_id,
+            part_id=spec["part_name"],
+            operation="v4_generate_2d_sheet",
+            fn=lambda: generate_parametric_2d_sheet(
+                spec,
+                out_dir,
+                stem=sheet_id,
+                render_visuals=bool(body.get("render_visuals", True)),
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

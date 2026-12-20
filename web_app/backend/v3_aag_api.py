@@ -67,6 +67,24 @@ _v3_service: Optional[V3EngineService] = None
 _v3_jobs_lock = threading.RLock()
 _v3_active_jobs: Dict[str, Dict[str, Any]] = {}
 
+FULL_ASSEMBLY_PART_IDS = ("_full_assembly", "__full_assembly__")
+
+_OPERATION_LABELS: Dict[str, str] = {
+    "v3_analyse": "V3 B-Rep AAG 特徵分析",
+    "v3_mesh": "V3 3D 面網格匯出",
+    "v3_recommend_tolerances": "V3 公差推薦計算",
+    "v3_apply_company_drawing": "V3 套用參考圖規則",
+    "v3_render": "V3 多視圖工程圖產出",
+    "v4_generate_notes": "V4 工程註記生成",
+    "v4_derived_materials": "V4 BOM 衍生包材解析",
+    "v4_generate_2d_sheet": "V4 參數化 2D 圖紙產出",
+}
+
+
+def is_full_assembly_part_id(part_id: Optional[str]) -> bool:
+    """Return True for both canonical single-underscore and double-underscore full-assembly tokens."""
+    return str(part_id or "").strip() in FULL_ASSEMBLY_PART_IDS
+
 
 def configure_v3_runtime_bridge(bridge: V3RuntimeBridge) -> None:
     """Wire main server's concurrency limiters, model access guard, and paths."""
@@ -141,38 +159,56 @@ def _run_with_capacity_slot(
     model_id: str,
     part_id: str,
     fn: Callable[[], Any],
+    operation: str = "",
+    engine: str = ENGINE_ID,
+    fast_cached: bool = False,
+    allow_unbridged: bool = False,
 ) -> Any:
-    bridge = _require_bridge()
-    bridge.reject_heavy_fn()
+    bridge = _bridge
+    if bridge is None:
+        if not allow_unbridged:
+            bridge = _require_bridge()
+    else:
+        bridge.reject_heavy_fn()
 
+    if fast_cached:
+        return fn()
+
+    op_name = str(operation or kind)
     job_id = f"v3-{kind[:4]}-{uuid.uuid4().hex[:8]}"
-    limiter = bridge.analysis_slots if kind == "analysis" else bridge.annotation_slots
-    cap_fn = bridge.analysis_capacity_fn if kind == "analysis" else bridge.annotation_capacity_fn
+    owner_id = str(getattr(current_user, "id", "") or "")
+    owner_name = str(getattr(current_user, "display_name", "") or owner_id)
 
     with _v3_jobs_lock:
         _v3_active_jobs[job_id] = {
             "job_id": job_id,
             "kind": kind,
-            "engine": ENGINE_ID,
-            "status": "queued",
-            "owner_user_id": current_user.id,
-            "owner_name": current_user.display_name,
+            "engine": engine,
+            "operation": op_name,
+            "message": _OPERATION_LABELS.get(op_name, op_name),
+            "status": "queued" if bridge is not None else "processing",
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
             "model_id": model_id,
             "part_id": part_id,
             "created_at": _utc_iso(),
         }
 
+    limiter = None
     acquired = False
     try:
-        limiter.acquire(cap_fn, blocking=True)
-        acquired = True
+        if bridge is not None:
+            limiter = bridge.analysis_slots if kind == "analysis" else bridge.annotation_slots
+            cap_fn = bridge.analysis_capacity_fn if kind == "analysis" else bridge.annotation_capacity_fn
+            limiter.acquire(cap_fn, blocking=True)
+            acquired = True
         with _v3_jobs_lock:
             if job_id in _v3_active_jobs:
                 _v3_active_jobs[job_id]["status"] = "processing"
                 _v3_active_jobs[job_id]["started_at"] = _utc_iso()
         return fn()
     finally:
-        if acquired:
+        if acquired and limiter is not None:
             limiter.release()
         with _v3_jobs_lock:
             _v3_active_jobs.pop(job_id, None)
@@ -273,13 +309,15 @@ def update_engineer_profile(
     current_user: CurrentUser = Depends(require_user),
 ):
     svc = get_v3_service()
-    return svc.store.update_profile(
+    res = svc.store.update_profile(
         current_user.id,
         display_name=body.get("display_name") or current_user.display_name,
         tolerance_display_format=body.get("tolerance_display_format"),
         default_material_process=body.get("default_material_process"),
         default_customer_id=body.get("default_customer_id"),
     )
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
+    return res
 
 
 @router.get("/customers")
@@ -297,11 +335,13 @@ def create_engineer_customer(
     if not name:
         raise HTTPException(status_code=400, detail="Customer name is required")
     svc = get_v3_service()
-    return svc.store.create_customer(
+    res = svc.store.create_customer(
         name=name,
         profile_id=current_user.id,
         notes=str(body.get("notes") or ""),
     )
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
+    return res
 
 
 @router.get("/personal-cases")
@@ -327,6 +367,7 @@ def delete_personal_case(
     deleted = svc.store.delete_personal_case(case_id=case_id, profile_id=current_user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Personal case not found")
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
     return {"status": "deleted", "case_id": case_id}
 
 
@@ -365,6 +406,7 @@ def save_demo_rule(
         measurement_role=str(body.get("measurement_role") or ""),
         tolerance_config=body.get("tolerance_config"),
     )
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
     return {"status": "saved", "rule": rule}
 
 
@@ -383,9 +425,9 @@ def _compute_assembly_hint(
 ) -> Optional[Dict[str, Any]]:
     """Detect when a single child part matches a historical assembly drawing whose envelope
     height exceeds the child part's height with matching outer diameter, recommending a
-    switch to full-assembly mode (part_id='__full_assembly__').
+    switch to full-assembly mode (part_id='_full_assembly' or '__full_assembly__').
     """
-    if part_id == "__full_assembly__":
+    if is_full_assembly_part_id(part_id):
         return None
     similar = result.get("similar_drawings") or []
     top_comp = next(
@@ -515,6 +557,7 @@ def analyse_part_v3(
     model_id = str(body.get("model_id") or "")
     part_id = str(body.get("part_id") or "")
     customer_id = body.get("customer_id") or None
+    force_refresh = bool(body.get("force_refresh", False))
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
 
@@ -523,13 +566,21 @@ def analyse_part_v3(
             stp_path,
             profile_id=current_user.id,
             customer_id=customer_id,
+            force_refresh=force_refresh,
         )
 
+    fast_hit = (not force_refresh) and svc.is_analysis_cached(
+        stp_path,
+        profile_id=current_user.id,
+        customer_id=customer_id,
+    )
     result = _run_with_capacity_slot(
         kind="analysis",
         current_user=current_user,
         model_id=model_id,
         part_id=part_id,
+        operation="v3_analyse",
+        fast_cached=fast_hit,
         fn=_work,
     )
     assembly_hint = _compute_assembly_hint(result, part_id, svc)
@@ -546,11 +597,21 @@ def analyse_part_v3(
 def get_face_mesh_v3(
     model_id: str,
     part_id: str,
+    refresh: bool = Query(False),
     current_user: CurrentUser = Depends(require_user),
 ):
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
-    return svc.get_face_mesh(stp_path)
+    fast_hit = (not refresh) and svc.is_mesh_cached(stp_path)
+    return _run_with_capacity_slot(
+        kind="analysis",
+        current_user=current_user,
+        model_id=model_id,
+        part_id=part_id,
+        operation="v3_mesh",
+        fast_cached=fast_hit,
+        fn=lambda: svc.get_face_mesh(stp_path, force_refresh=refresh),
+    )
 
 
 @router.post("/measure-faces")
@@ -578,16 +639,28 @@ def recommend_tolerances_v3(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
     ref_dwg = body.get("reference_drawing_file")
-    return svc.recommend_tolerances(
-        stp_path,
-        extra_intents=body.get("extra_intents") or (),
-        profile_id=current_user.id,
-        customer_id=body.get("customer_id") or None,
-        material_process=str(body.get("material_process") or "UNSPECIFIED"),
-        fit_functions=body.get("fit_functions") or None,
-        include_company_cases=bool(body.get("include_company_cases", True)),
-        company_source=str(body.get("company_source") or "auto"),
-        reference_drawing_file=str(ref_dwg).strip() if ref_dwg else None,
+
+    def _work():
+        return svc.recommend_tolerances(
+            stp_path,
+            extra_intents=body.get("extra_intents") or (),
+            profile_id=current_user.id,
+            customer_id=body.get("customer_id") or None,
+            material_process=str(body.get("material_process") or "UNSPECIFIED"),
+            fit_functions=body.get("fit_functions") or None,
+            include_company_cases=bool(body.get("include_company_cases", True)),
+            company_source=str(body.get("company_source") or "auto"),
+            reference_drawing_file=str(ref_dwg).strip() if ref_dwg else None,
+        )
+
+    return _run_with_capacity_slot(
+        kind="analysis",
+        current_user=current_user,
+        model_id=model_id,
+        part_id=part_id,
+        operation="v3_recommend_tolerances",
+        allow_unbridged=True,
+        fn=_work,
     )
 
 
@@ -603,12 +676,23 @@ def apply_company_drawing_v3(
         raise HTTPException(status_code=400, detail="drawing_ref is required")
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
-    try:
+
+    def _work():
         return svc.map_company_drawing_rules(
             stp_path,
             drawing_ref,
             profile_id=current_user.id,
             customer_id=body.get("customer_id") or None,
+        )
+
+    try:
+        return _run_with_capacity_slot(
+            kind="analysis",
+            current_user=current_user,
+            model_id=model_id,
+            part_id=part_id,
+            operation="v3_apply_company_drawing",
+            fn=_work,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -667,6 +751,7 @@ def render_drawing_v3(
         current_user=current_user,
         model_id=model_id,
         part_id=part_id,
+        operation="v3_render",
         fn=_work,
     )
 

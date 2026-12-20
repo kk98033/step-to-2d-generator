@@ -2,8 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
+import json
 import math
+import os
 import re
+import threading
+import time
+import weakref
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -357,8 +365,48 @@ def _compute_recommended_include_section(
     return False, "no_internal_stepped_geometry"
 
 
+class _KeyLockBox:
+    """Weak-referenceable wrapper around threading.RLock for leak-free per-key locking."""
+
+    __slots__ = ("lock", "__weakref__")
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+
+
+def _step_file_key(step_path: Path) -> tuple[str, int, int]:
+    """Return `(resolved_path, st_mtime_ns, st_size)` so modified STEP files auto-invalidate."""
+    resolved = Path(step_path).resolve()
+    try:
+        st = resolved.stat()
+        return (str(resolved), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (str(resolved), 0, 0)
+
+
+def _sqlite_mtime_ns(db_path: Path | None) -> int:
+    """Return max `st_mtime_ns` across a SQLite file and its `-wal` sidecar (0 if missing)."""
+    if db_path is None:
+        return 0
+    best = 0
+    for candidate in (db_path, Path(f"{db_path}-wal")):
+        try:
+            st = candidate.stat()
+            if int(st.st_mtime_ns) > best:
+                best = int(st.st_mtime_ns)
+        except OSError:
+            continue
+    return best
+
+
 class V3EngineService:
     """Stateful lightweight facade used by the V3 workbench API and CLI scripts."""
+
+    _SHAPE_CACHE_MAX = 24
+    _MESH_CACHE_MAX = 32
+    _ANALYSIS_CACHE_MAX = 32
+    _ANALYSIS_CACHE_TTL_SEC = 300.0
+    _MESH_DISK_CACHE_MAX_FILES = 128
 
     def __init__(
         self,
@@ -376,7 +424,274 @@ class V3EngineService:
             self.store,
             v3_historical_db_path=str(historical_db_path) if historical_db_path else None,
         )
-        self._shape_cache: dict[str, tuple[Any, BRepAAG, dict[str, Any]]] = {}
+        self._cache_lock = threading.RLock()
+        self._key_locks_guard = threading.Lock()
+        self._key_locks: weakref.WeakValueDictionary[Any, _KeyLockBox] = weakref.WeakValueDictionary()
+
+        self._shape_cache: OrderedDict[tuple[str, int, int], tuple[Any, BRepAAG, dict[str, Any]]] = OrderedDict()
+        self._mesh_cache: OrderedDict[tuple[str, int, int, float], dict[str, Any]] = OrderedDict()
+        self._mesh_default_defl: OrderedDict[tuple[str, int, int], float] = OrderedDict()
+        self._mesh_cache_dir = self.runs_dir / "_mesh_cache"
+        self._mesh_cache_dir.mkdir(parents=True, exist_ok=True)
+        self._analysis_payload_cache: OrderedDict[
+            tuple[str, int, int, str, str, int, int], tuple[float, dict[str, Any]]
+        ] = OrderedDict()
+
+    def _get_key_lock(self, lock_key: Any) -> _KeyLockBox:
+        with self._key_locks_guard:
+            box = self._key_locks.get(lock_key)
+            if box is None:
+                box = _KeyLockBox()
+                self._key_locks[lock_key] = box
+            return box
+
+    def _current_hist_db_path(self) -> Path | None:
+        raw = getattr(self.tolerance, "_v3_hist_db_path", None)
+        if raw:
+            p = Path(raw)
+            return p if p.exists() else None
+        hstore = getattr(self.tolerance, "_v3_hist_store", None)
+        if hstore is not None and getattr(hstore, "db_path", None) is not None:
+            p = Path(hstore.db_path)
+            return p if p.exists() else None
+        try:
+            from ..historical_v3.schema_store import DEFAULT_V3_HIST_DB
+            return DEFAULT_V3_HIST_DB if DEFAULT_V3_HIST_DB.is_file() else None
+        except Exception:
+            return None
+
+    def _analysis_cache_key(
+        self,
+        step_path: Path,
+        *,
+        profile_id: str,
+        customer_id: str | None,
+    ) -> tuple[str, int, int, str, str, int, int]:
+        resolved_str, mtime_ns, size = _step_file_key(step_path)
+        p_mtime = _sqlite_mtime_ns(getattr(self.store, "db_path", None))
+        h_mtime = _sqlite_mtime_ns(self._current_hist_db_path())
+        return (
+            resolved_str,
+            mtime_ns,
+            size,
+            str(profile_id or ""),
+            str(customer_id or ""),
+            p_mtime,
+            h_mtime,
+        )
+
+    def _lookup_analysis_cache(
+        self,
+        analysis_key: tuple[str, int, int, str, str, int, int],
+    ) -> dict[str, Any] | None:
+        now = time.monotonic()
+        with self._cache_lock:
+            entry = self._analysis_payload_cache.get(analysis_key)
+            if entry is None:
+                return None
+            ts, payload = entry
+            if (now - ts) > self._ANALYSIS_CACHE_TTL_SEC:
+                self._analysis_payload_cache.pop(analysis_key, None)
+                return None
+            self._analysis_payload_cache.move_to_end(analysis_key)
+            return payload
+
+    def _store_analysis_cache(
+        self,
+        analysis_key: tuple[str, int, int, str, str, int, int],
+        payload: dict[str, Any],
+    ) -> None:
+        now = time.monotonic()
+        with self._cache_lock:
+            stale = [
+                k for k in self._analysis_payload_cache
+                if k[0] == analysis_key[0]
+                and k[3] == analysis_key[3]
+                and k[4] == analysis_key[4]
+                and k != analysis_key
+            ]
+            for sk in stale:
+                self._analysis_payload_cache.pop(sk, None)
+            self._analysis_payload_cache[analysis_key] = (now, copy.deepcopy(payload))
+            self._analysis_payload_cache.move_to_end(analysis_key)
+            while len(self._analysis_payload_cache) > self._ANALYSIS_CACHE_MAX:
+                self._analysis_payload_cache.popitem(last=False)
+
+    def is_analysis_cached(
+        self,
+        step_path: Path,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+    ) -> bool:
+        """Fast thread-safe check for whether an up-to-date analysis payload is in RAM cache."""
+        key = self._analysis_cache_key(step_path, profile_id=profile_id, customer_id=customer_id)
+        return self._lookup_analysis_cache(key) is not None
+
+    def is_mesh_cached(
+        self,
+        step_path: Path,
+        *,
+        linear_deflection: float | None = None,
+    ) -> bool:
+        """Fast thread-safe check for whether an up-to-date face mesh is in RAM cache."""
+        shape_key = _step_file_key(step_path)
+        with self._cache_lock:
+            defl = (
+                round(float(linear_deflection), 4)
+                if linear_deflection is not None
+                else self._mesh_default_defl.get(shape_key)
+            )
+            if defl is None:
+                return False
+            return (*shape_key, defl) in self._mesh_cache
+
+    def invalidate_analysis_cache(
+        self,
+        *,
+        profile_id: str | None = None,
+        step_path: Path | None = None,
+    ) -> int:
+        """Evict cached analysis payloads matching optional profile_id / step_path filter."""
+        resolved_filter = str(Path(step_path).resolve()) if step_path is not None else None
+        profile_filter = str(profile_id) if profile_id is not None else None
+        with self._cache_lock:
+            to_drop = [
+                k for k in self._analysis_payload_cache
+                if (resolved_filter is None or k[0] == resolved_filter)
+                and (profile_filter is None or k[3] == profile_filter)
+            ]
+            for k in to_drop:
+                self._analysis_payload_cache.pop(k, None)
+            return len(to_drop)
+
+    def get_cached_shape_and_aag(self, step_path: Path) -> tuple[Any, BRepAAG] | None:
+        """Thread-safe lookup of `(shape, aag)` from the LRU `_shape_cache`."""
+        shape_key = _step_file_key(step_path)
+        with self._cache_lock:
+            cached = self._shape_cache.get(shape_key)
+            if cached is None:
+                return None
+            self._shape_cache.move_to_end(shape_key)
+            return (cached[0], cached[1])
+
+    def _ensure_shape_loaded(
+        self,
+        step_path: Path,
+        *,
+        force_refresh: bool = False,
+    ) -> tuple[tuple[str, int, int], Any, BRepAAG, dict[str, Any]]:
+        """Thread-safe LRU loader with per-key lock so concurrent requests never double-parse."""
+        shape_key = _step_file_key(step_path)
+        if not force_refresh:
+            with self._cache_lock:
+                cached = self._shape_cache.get(shape_key)
+                if cached is not None:
+                    self._shape_cache.move_to_end(shape_key)
+                    return shape_key, cached[0], cached[1], cached[2]
+
+        lock_box = self._get_key_lock(("shape", shape_key))
+        with lock_box.lock:
+            if not force_refresh:
+                with self._cache_lock:
+                    cached = self._shape_cache.get(shape_key)
+                    if cached is not None:
+                        self._shape_cache.move_to_end(shape_key)
+                        return shape_key, cached[0], cached[1], cached[2]
+
+            shape = load_step(shape_key[0])
+            if shape is None or shape.IsNull():
+                raise ValueError(f"無法解析 STEP 模型：{Path(step_path).name}")
+            aag = BRepAAG(shape)
+            analysis = build_v3_analysis(shape, aag=aag)
+            with self._cache_lock:
+                stale_keys = [k for k in self._shape_cache if k[0] == shape_key[0] and k != shape_key]
+                for sk in stale_keys:
+                    self._shape_cache.pop(sk, None)
+                self._shape_cache[shape_key] = (shape, aag, analysis)
+                self._shape_cache.move_to_end(shape_key)
+                while len(self._shape_cache) > self._SHAPE_CACHE_MAX:
+                    self._shape_cache.popitem(last=False)
+            return shape_key, shape, aag, analysis
+
+    def _mesh_disk_file_for_defl(self, shape_key: tuple[str, int, int], defl_rounded: float) -> Path:
+        digest = hashlib.sha1(
+            f"{shape_key[0]}|{shape_key[1]}|{shape_key[2]}|{defl_rounded:.4f}".encode("utf-8", errors="ignore")
+        ).hexdigest()
+        return self._mesh_cache_dir / f"{digest}.json"
+
+    def _mesh_auto_meta_file(self, shape_key: tuple[str, int, int]) -> Path:
+        digest = hashlib.sha1(
+            f"{shape_key[0]}|{shape_key[1]}|{shape_key[2]}|auto".encode("utf-8", errors="ignore")
+        ).hexdigest()
+        return self._mesh_cache_dir / f"{digest}.meta.json"
+
+    def _read_mesh_disk_cache(
+        self,
+        shape_key: tuple[str, int, int],
+        linear_deflection: float | None,
+    ) -> tuple[float, dict[str, Any]] | None:
+        try:
+            if linear_deflection is not None:
+                defl_rounded = round(float(linear_deflection), 4)
+                disk_path = self._mesh_disk_file_for_defl(shape_key, defl_rounded)
+                if disk_path.is_file():
+                    data = json.loads(disk_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and "positions" in data and "face_ranges" in data:
+                        return (defl_rounded, data)
+                return None
+
+            meta_path = self._mesh_auto_meta_file(shape_key)
+            if not meta_path.is_file():
+                return None
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or "defl" not in meta:
+                return None
+            defl_rounded = round(float(meta["defl"]), 4)
+            disk_path = self._mesh_disk_file_for_defl(shape_key, defl_rounded)
+            if not disk_path.is_file():
+                return None
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and "positions" in data and "face_ranges" in data:
+                return (defl_rounded, data)
+        except Exception:
+            return None
+        return None
+
+    def _write_mesh_disk_cache(
+        self,
+        shape_key: tuple[str, int, int],
+        defl_rounded: float,
+        payload: dict[str, Any],
+        *,
+        is_default: bool,
+    ) -> None:
+        try:
+            self._mesh_cache_dir.mkdir(parents=True, exist_ok=True)
+            disk_path = self._mesh_disk_file_for_defl(shape_key, defl_rounded)
+            tid = threading.get_ident()
+            tmp_path = disk_path.with_suffix(f".{tid}.tmp")
+            tmp_path.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            os.replace(str(tmp_path), str(disk_path))
+            if is_default:
+                meta_path = self._mesh_auto_meta_file(shape_key)
+                meta_tmp = meta_path.with_suffix(f".{tid}.tmp")
+                meta_tmp.write_text(
+                    json.dumps({"defl": defl_rounded, "mesh_file": disk_path.name}, separators=(",", ":")),
+                    encoding="utf-8",
+                )
+                os.replace(str(meta_tmp), str(meta_path))
+            # Bounded disk cache pruning
+            json_files = [p for p in self._mesh_cache_dir.glob("*.json") if not p.name.endswith(".tmp")]
+            if len(json_files) > self._MESH_DISK_CACHE_MAX_FILES * 2:
+                json_files.sort(key=lambda p: p.stat().st_mtime_ns)
+                for old in json_files[: len(json_files) - self._MESH_DISK_CACHE_MAX_FILES]:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
 
     def load_and_analyse(
         self,
@@ -384,16 +699,48 @@ class V3EngineService:
         *,
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
+        force_refresh: bool = False,
     ) -> dict[str, Any]:
-        key = str(Path(step_path).resolve())
-        if key not in self._shape_cache:
-            shape = load_step(key)
-            if shape is None or shape.IsNull():
-                raise ValueError(f"無法解析 STEP 模型：{Path(step_path).name}")
-            aag = BRepAAG(shape)
-            analysis = build_v3_analysis(shape, aag=aag)
-            self._shape_cache[key] = (shape, aag, analysis)
-        _, aag, analysis = self._shape_cache[key]
+        analysis_key = self._analysis_cache_key(
+            step_path,
+            profile_id=profile_id,
+            customer_id=customer_id,
+        )
+        if not force_refresh:
+            cached = self._lookup_analysis_cache(analysis_key)
+            if cached is not None:
+                return copy.deepcopy(cached)
+
+        lock_box = self._get_key_lock(("analysis", analysis_key))
+        with lock_box.lock:
+            if not force_refresh:
+                cached = self._lookup_analysis_cache(analysis_key)
+                if cached is not None:
+                    return copy.deepcopy(cached)
+
+            payload = self._compute_analysis_payload(
+                step_path,
+                profile_id=profile_id,
+                customer_id=customer_id,
+                force_refresh=force_refresh,
+            )
+            final_key = self._analysis_cache_key(
+                step_path,
+                profile_id=profile_id,
+                customer_id=customer_id,
+            )
+            self._store_analysis_cache(final_key, payload)
+            return copy.deepcopy(payload)
+
+    def _compute_analysis_payload(
+        self,
+        step_path: Path,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        _, _, aag, analysis = self._ensure_shape_loaded(step_path, force_refresh=force_refresh)
 
         # Attach personalized/customer selection habits + empirical company historical priors
         fam = str(analysis["classification"].get("part_family") or "GENERAL")
@@ -758,6 +1105,7 @@ class V3EngineService:
 
         # Also query Company Historical Official Drawings (v3_historical_tolerances.db) for cold-start & original-drawing traceability!
         company_similar: list[dict[str, Any]] = []
+        cyls_merged: list[LogicalCylinder] | None = None
         if hstore is not None:
             try:
                 sig = analysis.get("structural_signature") or {}
@@ -789,7 +1137,9 @@ class V3EngineService:
                     is_open_inlet_cover_3d = False
                     if fam == "PLATE_HOUSING_BRACKET" and not is_axial_frame_3d:
                         try:
-                            cyls_cur = merge_logical_cylinders(aag)
+                            if cyls_merged is None:
+                                cyls_merged = merge_logical_cylinders(aag)
+                            cyls_cur = cyls_merged
                             sz_cur = aag.size
                             thin_ax = min(range(3), key=lambda k: sz_cur[k])
                             u_axes = [k for k in range(3) if k != thin_ax]
@@ -864,7 +1214,7 @@ class V3EngineService:
             key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
         )
 
-        cylinders_for_sec = merge_logical_cylinders(aag)
+        cylinders_for_sec = cyls_merged if cyls_merged is not None else merge_logical_cylinders(aag)
         rec_include_section, rec_section_reason = _compute_recommended_include_section(
             aag, analysis, cylinders_for_sec
         )
@@ -887,18 +1237,111 @@ class V3EngineService:
             "fit_options": FIT_FUNCTIONS,
         }
 
-    def get_face_mesh(self, step_path: Path) -> dict[str, Any]:
-        key = str(Path(step_path).resolve())
-        if key not in self._shape_cache:
-            self.load_and_analyse(step_path)
-        _, aag, _ = self._shape_cache[key]
-        return aag.export_face_indexed_mesh()
+    def get_face_mesh(
+        self,
+        step_path: Path,
+        *,
+        linear_deflection: float | None = None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        shape_key = _step_file_key(step_path)
+        explicit_defl = round(float(linear_deflection), 4) if linear_deflection is not None else None
+
+        if not force_refresh:
+            with self._cache_lock:
+                known_defl = (
+                    explicit_defl
+                    if explicit_defl is not None
+                    else self._mesh_default_defl.get(shape_key)
+                )
+                if known_defl is not None:
+                    mesh_key = (*shape_key, known_defl)
+                    cached_mesh = self._mesh_cache.get(mesh_key)
+                    if cached_mesh is not None:
+                        self._mesh_cache.move_to_end(mesh_key)
+                        return cached_mesh
+
+        lock_token = ("mesh", shape_key, explicit_defl if explicit_defl is not None else "auto")
+        lock_box = self._get_key_lock(lock_token)
+        with lock_box.lock:
+            if not force_refresh:
+                with self._cache_lock:
+                    known_defl = (
+                        explicit_defl
+                        if explicit_defl is not None
+                        else self._mesh_default_defl.get(shape_key)
+                    )
+                    if known_defl is not None:
+                        mesh_key = (*shape_key, known_defl)
+                        cached_mesh = self._mesh_cache.get(mesh_key)
+                        if cached_mesh is not None:
+                            self._mesh_cache.move_to_end(mesh_key)
+                            return cached_mesh
+
+                disk_hit = self._read_mesh_disk_cache(shape_key, explicit_defl)
+                if disk_hit is not None:
+                    defl_rounded, payload = disk_hit
+                    self._store_mesh_in_ram(
+                        shape_key,
+                        defl_rounded,
+                        payload,
+                        is_default=(explicit_defl is None),
+                    )
+                    return payload
+
+            _, _, aag, _ = self._ensure_shape_loaded(step_path)
+            defl_rounded = (
+                explicit_defl
+                if explicit_defl is not None
+                else aag.default_mesh_deflection()
+            )
+            payload = aag.export_face_indexed_mesh(linear_deflection=defl_rounded)
+            self._store_mesh_in_ram(
+                shape_key,
+                defl_rounded,
+                payload,
+                is_default=(explicit_defl is None),
+            )
+            self._write_mesh_disk_cache(
+                shape_key,
+                defl_rounded,
+                payload,
+                is_default=(explicit_defl is None),
+            )
+            return payload
+
+    def _store_mesh_in_ram(
+        self,
+        shape_key: tuple[str, int, int],
+        defl_rounded: float,
+        payload: dict[str, Any],
+        *,
+        is_default: bool,
+    ) -> None:
+        mesh_key = (*shape_key, defl_rounded)
+        with self._cache_lock:
+            stale_mesh = [
+                k for k in self._mesh_cache
+                if k[0] == shape_key[0] and (k[1] != shape_key[1] or k[2] != shape_key[2])
+            ]
+            for sk in stale_mesh:
+                self._mesh_cache.pop(sk, None)
+            self._mesh_cache[mesh_key] = payload
+            self._mesh_cache.move_to_end(mesh_key)
+            while len(self._mesh_cache) > self._MESH_CACHE_MAX:
+                self._mesh_cache.popitem(last=False)
+
+            if is_default:
+                stale_defl = [k for k in self._mesh_default_defl if k[0] == shape_key[0] and k != shape_key]
+                for sk in stale_defl:
+                    self._mesh_default_defl.pop(sk, None)
+                self._mesh_default_defl[shape_key] = defl_rounded
+                self._mesh_default_defl.move_to_end(shape_key)
+                while len(self._mesh_default_defl) > self._MESH_CACHE_MAX:
+                    self._mesh_default_defl.popitem(last=False)
 
     def measure_picked_faces(self, step_path: Path, face_ids: Sequence[str]) -> list[dict[str, Any]]:
-        key = str(Path(step_path).resolve())
-        if key not in self._shape_cache:
-            self.load_and_analyse(step_path)
-        _, aag, _ = self._shape_cache[key]
+        _, _, aag, _ = self._ensure_shape_loaded(step_path)
         from .intent_builder import _make_verified_intent
         raw_list = measure_faces(aag, face_ids)
         intents = []
@@ -1028,10 +1471,10 @@ class V3EngineService:
             raise ValueError(f"找不到公司原圖紀錄：{drawing_ref}")
 
         analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
-        raw_key = str(Path(step_path).resolve())
+        _, _, _, raw_analysis = self._ensure_shape_loaded(step_path)
         raw_intents_by_id = {
             str(it["intent_id"]): it
-            for it in (self._shape_cache.get(raw_key, (None, None, {}))[2].get("intents") or [])
+            for it in (raw_analysis.get("intents") or [])
         }
         profile = self.store.get_profile(profile_id)
         display_format = str(profile.get("tolerance_display_format") or "LIMITS")
@@ -1970,11 +2413,10 @@ class V3EngineService:
         general_tolerance_table: Sequence[dict[str, Any]] | None = None,
         approved_process_callouts: Sequence[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        key = str(Path(step_path).resolve())
         enriched_analysis = self.load_and_analyse(
             step_path, profile_id=profile_id, customer_id=customer_id
         )
-        shape, aag, _raw_analysis = self._shape_cache[key]
+        _, shape, aag, _raw_analysis = self._ensure_shape_loaded(step_path)
         mat_entry = MATERIAL_PROCESSES.get(material_process, {})
         mat_label = mat_entry.get("dxf_label") or mat_entry.get("label") or material_process
         render_id = output_dir.name
@@ -2097,5 +2539,6 @@ class V3EngineService:
                 "archived_case_count": len(archived_cases),
                 "saved_demonstration_rules": saved_demos,
             }
+            self.invalidate_analysis_cache(profile_id=profile_id)
 
         return result

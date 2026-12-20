@@ -477,62 +477,126 @@ export async function deleteV3PersonalCase(caseId: string): Promise<void> {
   await axios.delete(`/api/v3/personal-cases/${encodeURIComponent(caseId)}`);
 }
 
+export const V3_JOB_ACTIVITY_EVENT = 'v3-job-activity';
+
+export function notifyV3JobActivity(active: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent(V3_JOB_ACTIVITY_EVENT, { detail: { active } }));
+  } catch {
+    // Non-fatal browser event dispatch guard
+  }
+}
+
+export function isRequestAborted(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (axios.isCancel(err)) return true;
+  const e = err as { name?: string; code?: string };
+  return e.name === 'CanceledError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED';
+}
+
+async function withV3JobActivity<T>(run: () => Promise<T>): Promise<T> {
+  notifyV3JobActivity(true);
+  try {
+    return await run();
+  } finally {
+    notifyV3JobActivity(false);
+  }
+}
+
 export async function analyseV3Part(
   modelId: string,
   partId: string,
   customerId?: string | null,
+  options?: { force_refresh?: boolean; signal?: AbortSignal },
 ): Promise<V3AnalysisResponse> {
-  const res = await axios.post<V3AnalysisResponse>('/api/v3/analyse', {
-    model_id: modelId,
-    part_id: partId,
-    customer_id: customerId || null,
+  return withV3JobActivity(async () => {
+    const body: Record<string, unknown> = {
+      model_id: modelId,
+      part_id: partId,
+      customer_id: customerId || null,
+    };
+    if (options?.force_refresh) {
+      body.force_refresh = true;
+    }
+    const res = await axios.post<V3AnalysisResponse>('/api/v3/analyse', body, {
+      signal: options?.signal,
+    });
+    return res.data;
   });
-  return res.data;
 }
 
-export async function getV3FaceMesh(modelId: string, partId: string): Promise<V3FaceIndexedMesh> {
-  const res = await axios.get<V3FaceIndexedMesh>(
-    `/api/v3/mesh/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}`,
-  );
-  return res.data;
+export async function getV3FaceMesh(
+  modelId: string,
+  partId: string,
+  signal?: AbortSignal,
+): Promise<V3FaceIndexedMesh> {
+  return withV3JobActivity(async () => {
+    const res = await axios.get<V3FaceIndexedMesh>(
+      `/api/v3/mesh/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}`,
+      { signal },
+    );
+    return res.data;
+  });
 }
 
 export async function measureV3Faces(
   modelId: string,
   partId: string,
   faceIds: string[],
+  signal?: AbortSignal,
 ): Promise<V3DimensionIntent[]> {
-  const res = await axios.post<{ intents: V3DimensionIntent[] }>('/api/v3/measure-faces', {
-    model_id: modelId,
-    part_id: partId,
-    face_ids: faceIds,
-  });
+  const res = await axios.post<{ intents: V3DimensionIntent[] }>(
+    '/api/v3/measure-faces',
+    {
+      model_id: modelId,
+      part_id: partId,
+      face_ids: faceIds,
+    },
+    { signal },
+  );
   return Array.isArray(res.data?.intents) ? res.data.intents : [];
 }
 
-export async function recommendV3Tolerances(payload: {
-  model_id: string;
-  part_id: string;
-  extra_intents?: V3DimensionIntent[];
-  customer_id?: string | null;
-  material_process?: string;
-  fit_functions?: Record<string, string>;
-  include_company_cases?: boolean;
-  company_source?: string;
-  reference_drawing_file?: string;
-}): Promise<V3RecommendResponse> {
-  const res = await axios.post<V3RecommendResponse>('/api/v3/recommend-tolerances', payload);
-  return res.data;
+export async function recommendV3Tolerances(
+  payload: {
+    model_id: string;
+    part_id: string;
+    extra_intents?: V3DimensionIntent[];
+    customer_id?: string | null;
+    material_process?: string;
+    fit_functions?: Record<string, string>;
+    include_company_cases?: boolean;
+    company_source?: string;
+    reference_drawing_file?: string;
+  },
+  signal?: AbortSignal,
+): Promise<V3RecommendResponse> {
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V3RecommendResponse>('/api/v3/recommend-tolerances', payload, {
+      signal,
+    });
+    return res.data;
+  });
 }
 
-export async function applyV3CompanyDrawing(payload: {
-  model_id: string;
-  part_id: string;
-  drawing_ref: string;
-  customer_id?: string | null;
-}): Promise<V3ApplyCompanyDrawingResponse> {
-  const res = await axios.post<V3ApplyCompanyDrawingResponse>('/api/v3/apply-company-drawing', payload);
-  return res.data;
+export async function applyV3CompanyDrawing(
+  payload: {
+    model_id: string;
+    part_id: string;
+    drawing_ref: string;
+    customer_id?: string | null;
+  },
+  signal?: AbortSignal,
+): Promise<V3ApplyCompanyDrawingResponse> {
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V3ApplyCompanyDrawingResponse>(
+      '/api/v3/apply-company-drawing',
+      payload,
+      { signal },
+    );
+    return res.data;
+  });
 }
 
 export async function saveV3DemonstrationRule(payload: {
@@ -547,35 +611,40 @@ export async function saveV3DemonstrationRule(payload: {
   await axios.post('/api/v3/demonstration-rules', payload);
 }
 
-export async function renderV3Drawing(payload: {
-  model_id: string;
-  part_id: string;
-  part_name?: string;
-  selections: Array<{
-    intent_id: string;
-    view?: string;
-    views?: string[];
-    side?: string;
-    fit_function?: string;
-    tolerance_config?: V3ToleranceConfig;
-    cpk_symbol?: string | null;
-    is_critical_cpk?: boolean;
-    intent?: V3DimensionIntent;
-  }>;
-  customer_id?: string | null;
-  material_process?: string;
-  drawing_notes?: string[];
-  include_section?: boolean;
-  enabled_views?: string[];
-  render_theme?: 'dark' | 'light';
-  reference_drawing_file?: string | null;
-  general_tolerance_table?: V3GeneralToleranceRow[] | null;
-  approved_process_callouts?: Array<{ text: string; view_type?: string }> | null;
-  simplified_views?: boolean;
-  archive_to_personal?: boolean;
-}): Promise<V3RenderResult> {
-  const res = await axios.post<V3RenderResult>('/api/v3/render', payload);
-  return res.data;
+export async function renderV3Drawing(
+  payload: {
+    model_id: string;
+    part_id: string;
+    part_name?: string;
+    selections: Array<{
+      intent_id: string;
+      view?: string;
+      views?: string[];
+      side?: string;
+      fit_function?: string;
+      tolerance_config?: V3ToleranceConfig;
+      cpk_symbol?: string | null;
+      is_critical_cpk?: boolean;
+      intent?: V3DimensionIntent;
+    }>;
+    customer_id?: string | null;
+    material_process?: string;
+    drawing_notes?: string[];
+    include_section?: boolean;
+    enabled_views?: string[];
+    render_theme?: 'dark' | 'light';
+    reference_drawing_file?: string | null;
+    general_tolerance_table?: V3GeneralToleranceRow[] | null;
+    approved_process_callouts?: Array<{ text: string; view_type?: string }> | null;
+    simplified_views?: boolean;
+    archive_to_personal?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<V3RenderResult> {
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V3RenderResult>('/api/v3/render', payload, { signal });
+    return res.data;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -868,26 +937,40 @@ export async function fetchV4LabInfo(): Promise<V4LabInfoResponse> {
 
 export async function generateV4EngineeringNotes(
   payload: V4GenerateNotesRequest,
+  signal?: AbortSignal,
 ): Promise<V4GenerateNotesResponse> {
-  const res = await axios.post<V4GenerateNotesResponse>('/api/v4/generate-notes', payload);
-  return res.data;
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V4GenerateNotesResponse>('/api/v4/generate-notes', payload, {
+      signal,
+    });
+    return res.data;
+  });
 }
 
 export async function fetchV4DerivedMaterials(
   payload: V4DerivedMaterialsRequest,
+  signal?: AbortSignal,
 ): Promise<V4DerivedMaterialsResponse> {
-  const res = await axios.post<V4DerivedMaterialsResponse>('/api/v4/derived-materials', payload);
-  return res.data;
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V4DerivedMaterialsResponse>('/api/v4/derived-materials', payload, {
+      signal,
+    });
+    return res.data;
+  });
 }
 
 export async function generateV4Parametric2DSheet(
   payload: V4Parametric2DSheetRequest,
+  signal?: AbortSignal,
 ): Promise<V4Parametric2DSheetResponse> {
-  const res = await axios.post<V4Parametric2DSheetResponse>(
-    '/api/v4/derived-materials/generate-2d',
-    payload,
-  );
-  return res.data;
+  return withV3JobActivity(async () => {
+    const res = await axios.post<V4Parametric2DSheetResponse>(
+      '/api/v4/derived-materials/generate-2d',
+      payload,
+      { signal },
+    );
+    return res.data;
+  });
 }
 
 export async function downloadV4CompanionPack(

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   FileText, File, Folder, FolderOpen, Loader2, CheckCircle, 
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
@@ -17,6 +17,7 @@ import { readRecommendationScope, saveRecommendationScope } from './recommendati
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import SystemStatus from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
+import { clearV4PanelCache } from './V4NotesAndDerivedPanel';
 import { fetchV4LabInfo, type EngineId, type V4LabInfoResponse } from './v3AagApi';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
@@ -25,6 +26,44 @@ import * as THREE from 'three';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const FULL_ASSEMBLY_PART_ID = '__full_assembly__';
+const isFullAssemblyPartId = (id?: string | null): boolean =>
+  id === '__full_assembly__' || id === '_full_assembly';
+
+const findFirstLeafPartId = (
+  tree: any,
+  partsMap?: Record<string, any> | null,
+): string | null => {
+  const dfs = (node: any): string | null => {
+    if (!node || typeof node !== 'object') return null;
+    const children = Array.isArray(node.children) ? node.children : [];
+    if (children.length === 0) {
+      if (
+        typeof node.file_prefix === 'string' &&
+        node.file_prefix &&
+        !isFullAssemblyPartId(node.file_prefix)
+      ) {
+        return node.file_prefix;
+      }
+      return null;
+    }
+    for (const child of children) {
+      const found = dfs(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  const leafFromTree = dfs(tree);
+  if (leafFromTree) return leafFromTree;
+  const nonRootKey = Object.keys(partsMap || {}).find(
+    (k) => Boolean(k) && !isFullAssemblyPartId(k),
+  );
+  if (nonRootKey) return nonRootKey;
+  if (typeof tree?.file_prefix === 'string' && tree.file_prefix) {
+    return tree.file_prefix;
+  }
+  const anyKey = Object.keys(partsMap || {})[0];
+  return anyKey || null;
+};
 axios.defaults.withCredentials = true;
 
 const formatHistoricalTolerance = (config: Record<string, any> = {}) => {
@@ -627,10 +666,12 @@ function DiffViewer({ diffUrls, visibleLayers, viewMode, wiperValue }: { diffUrl
 }
 
 // --- Tree Component ---
-function TreeNode({ node, onSelect, selectedPart }: any) {
+function TreeNode({ node, onSelect, selectedPart, disabled = false }: any) {
   const [expanded, setExpanded] = useState(true);
   const isLeaf = !node.children || node.children.length === 0;
-  const isSelected = selectedPart === node.file_prefix;
+  const isSelected =
+    selectedPart === node.file_prefix ||
+    (isFullAssemblyPartId(selectedPart) && isFullAssemblyPartId(node.file_prefix));
 
   // diff colors
   let diffColor = '#aaa';
@@ -648,6 +689,7 @@ function TreeNode({ node, onSelect, selectedPart }: any) {
       <div
         onClick={(e) => {
           e.stopPropagation();
+          if (disabled) return;
           if (!isLeaf) setExpanded(!expanded);
           if (node.file_prefix) onSelect(node.file_prefix);
         }}
@@ -655,7 +697,8 @@ function TreeNode({ node, onSelect, selectedPart }: any) {
           display: 'flex',
           alignItems: 'center',
           padding: '4px 8px',
-          cursor: 'pointer',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled && !isSelected ? 0.65 : 1,
           borderRadius: 4,
           fontSize: 13,
           background: isSelected ? '#3B82F6' : bgColor,
@@ -664,7 +707,7 @@ function TreeNode({ node, onSelect, selectedPart }: any) {
           marginBottom: 2,
           minWidth: 0
         }}
-        onMouseEnter={(e) => { if (!isSelected) (e.currentTarget as HTMLDivElement).style.background = node.diffStatus && node.diffStatus !== 'unchanged' ? bgColor : '#1a1a1a'; }}
+        onMouseEnter={(e) => { if (!isSelected && !disabled) (e.currentTarget as HTMLDivElement).style.background = node.diffStatus && node.diffStatus !== 'unchanged' ? bgColor : '#1a1a1a'; }}
         onMouseLeave={(e) => { if (!isSelected) (e.currentTarget as HTMLDivElement).style.background = bgColor; }}
       >
         <div style={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
@@ -676,7 +719,7 @@ function TreeNode({ node, onSelect, selectedPart }: any) {
       {expanded && !isLeaf && (
         <div>
           {node.children.map((child: any, idx: number) => (
-            <TreeNode key={idx} node={child} onSelect={onSelect} selectedPart={selectedPart} />
+            <TreeNode key={idx} node={child} onSelect={onSelect} selectedPart={selectedPart} disabled={disabled} />
           ))}
         </div>
       )}
@@ -769,7 +812,13 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
   const [feature3DModelRadius, setFeature3DModelRadius] = useState<number>(20);
 
   // --- Smart Annotation Studio State ---
-  const [viewTab, setViewTab] = useState<'main' | 'features3d' | 'smart_annotation'>('main');
+  const [viewTab, setViewTab] = useState<'main' | 'features3d' | 'smart_annotation'>('smart_annotation');
+  const [isV3PartBusy, setIsV3PartBusy] = useState<boolean>(false);
+  const [v3BusyLabel, setV3BusyLabel] = useState<string>('');
+  const handleV3BusyStateChange = useCallback((busy: boolean, label?: string) => {
+    setIsV3PartBusy(busy);
+    setV3BusyLabel(busy ? (label || '解析與繪圖中，暫時鎖定切換...') : '');
+  }, []);
   const [annotationTemplates, setAnnotationTemplates] = useState<any[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('shaft_standard_preset');
   const [candidateEngine, setCandidateEngine] = useState<EngineId>('v3_aag');
@@ -897,7 +946,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   useEffect(() => {
     const modelId = results?.model_id || results?.output_dir;
-    if (!modelId || !selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID || candidateEngine === 'v3_aag') { setDrawingHistory([]); return; }
+    if (!modelId || !selectedPart || isFullAssemblyPartId(selectedPart) || candidateEngine === 'v3_aag') { setDrawingHistory([]); return; }
     let active = true;
     const savedDraft = readAnnotationDraft(window.sessionStorage, annotationDraftKey(user.id, modelId, selectedPart, candidateEngine));
     const editRevision = draftEditRevisionRef.current;
@@ -1176,7 +1225,11 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     const partsMapForFeatures: Record<string, any> = results?.parts_map || {};
     const selectedData = selectedPart ? partsMapForFeatures[selectedPart] : null;
 
-    if (!selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID) {
+    if (
+      !selectedPart ||
+      isFullAssemblyPartId(selectedPart) ||
+      (viewTab === 'smart_annotation' && candidateEngine === 'v3_aag')
+    ) {
       setIsLoadingFeatures(false);
       setIsLoadingCandidateRules(false);
       setIsReanalyzingPart(false);
@@ -1350,7 +1403,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
       setIsLoadingCandidateRules(false);
     }
     return () => { active = false; };
-  }, [results, selectedPart, jobId, candidateEngine, analysisRefreshToken, user.id]);
+  }, [results, selectedPart, jobId, candidateEngine, viewTab, analysisRefreshToken, user.id]);
 
   useEffect(() => {
     if (!isLoadingFeatures && !isLoadingCandidateRules) {
@@ -1358,8 +1411,15 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     }
   }, [isLoadingFeatures, isLoadingCandidateRules]);
 
+  useEffect(() => {
+    if (status !== 'completed' || (viewTab !== 'smart_annotation' && !isFullAssemblyPartId(selectedPart)) || candidateEngine !== 'v3_aag') {
+      setIsV3PartBusy(false);
+      setV3BusyLabel('');
+    }
+  }, [status, viewTab, candidateEngine, selectedPart]);
+
   const reanalyzeSelectedPart = () => {
-    if (!selectedPart || selectedPart === FULL_ASSEMBLY_PART_ID || user.role !== 'ADMIN') return;
+    if (!selectedPart || isFullAssemblyPartId(selectedPart) || user.role !== 'ADMIN') return;
     forceReanalysisRef.current = true;
     setIsReanalyzingPart(true);
     setAnalysisLoadError(null);
@@ -1372,6 +1432,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     if (!window.confirm('將把此模型重新送入完整 CAD 解析佇列。既有工程師標註與操作紀錄會保留，是否繼續？')) return;
 
     analysisCacheRef.current.invalidate(JSON.stringify([user.id, modelId]) + ':');
+    clearV4PanelCache(modelId);
     setIsSubmittingModelReanalysis(true);
     try {
       const res = await axios.post(`${API_BASE}/api/models/${modelId}/reanalyze`);
@@ -2053,9 +2114,14 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
     try {
       const res = await axios.get(`${API_BASE}/api/results/${id}`);
       setResults(res.data);
-      if (res.data.tree && res.data.tree.file_prefix) {
-        setSelectedPart(res.data.tree.file_prefix);
+      const firstLeafPart = findFirstLeafPartId(res.data.tree, res.data.parts_map);
+      if (firstLeafPart) {
+        setSelectedPart(firstLeafPart);
       }
+      setViewTab('smart_annotation');
+      setCandidateEngine('v3_aag');
+      setShowFeatureLayer(false);
+      setCustomDrawingResult(null);
       setStatus('completed');
     } catch (err: any) {
       console.error(err);
@@ -2066,15 +2132,15 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   const applyModelLocation = (data: any, location?: WorkspaceLocation) => {
     setResults(data);
-    const defaultPart = data.tree?.file_prefix || Object.keys(data.parts_map || {})[0] || null;
+    const defaultPart = findFirstLeafPartId(data.tree, data.parts_map);
     const partId =
-      location?.partId && (location.partId === FULL_ASSEMBLY_PART_ID || data.parts_map?.[location.partId])
+      location?.partId && (isFullAssemblyPartId(location.partId) || data.parts_map?.[location.partId])
         ? location.partId
         : defaultPart;
-    const isRestoredFullAssembly = partId === FULL_ASSEMBLY_PART_ID;
+    const isRestoredFullAssembly = isFullAssemblyPartId(partId);
     restoredDrawingRef.current = location?.drawing ? { partId, drawing: location.drawing } : null;
     setSelectedPart(partId);
-    setViewTab(isRestoredFullAssembly ? 'smart_annotation' : (location?.viewTab || 'main'));
+    setViewTab(isRestoredFullAssembly ? 'smart_annotation' : (location?.viewTab || 'smart_annotation'));
     const restoredEngine: EngineId =
       !isRestoredFullAssembly && user.role === 'ADMIN' && (location?.engine === 'experimental_v026' || location?.engine === 'legacy_smart')
         ? location.engine
@@ -2661,17 +2727,25 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
 
   // --- Completed State ---
   const partsMap: Record<string, any> = results?.parts_map || {};
-  const isMultiPartAssembly =
-    Object.keys(partsMap).length > 1 ||
-    (Array.isArray(results?.tree?.children) && results.tree.children.length > 0);
-  const isFullAssemblySelected = selectedPart === FULL_ASSEMBLY_PART_ID;
+  const distinctPartKeys = Object.keys(partsMap).filter((k) => !isFullAssemblyPartId(k));
+  const isMultiPartAssembly = distinctPartKeys.length > 1;
+  const isFullAssemblySelected = isFullAssemblyPartId(selectedPart);
   const fullAssemblyDisplayName = results?.tree?.name || results?.model_id || 'Assembly';
   const handleSelectFullAssembly = () => {
+    if (isV3PartBusy) return;
     setSelectedPart(FULL_ASSEMBLY_PART_ID);
     setCandidateEngine('v3_aag');
     setViewTab('smart_annotation');
     setShowFeatureLayer(false);
     setCustomDrawingResult(null);
+  };
+  const handleSelectTreePart = (partPrefix: string) => {
+    if (isV3PartBusy || !partPrefix) return;
+    if (isFullAssemblyPartId(partPrefix)) {
+      handleSelectFullAssembly();
+      return;
+    }
+    setSelectedPart(partPrefix);
   };
   const currentPartData = selectedPart && !isFullAssemblySelected ? partsMap[selectedPart] : null;
 
@@ -2714,8 +2788,8 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
           <CheckCircle size={16} color="#22c55e" />
-          <span>處理完成 ({Object.keys(partsMap).length} 零件)</span>
-          <button onClick={() => { setStatus('idle'); setFile(null); setSelectedPart(null); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
+          <span>處理完成 ({distinctPartKeys.length || Object.keys(partsMap).length} 零件)</span>
+          <button onClick={() => { setStatus('idle'); setFile(null); setSelectedPart(null); setIsV3PartBusy(false); setV3BusyLabel(''); }} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
             <Home size={14} /> 返回首頁
           </button>
         </div>
@@ -2730,41 +2804,83 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
             模型目錄
           </div>
           <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8 }}>
-            {isMultiPartAssembly && (
-              <button
-                type="button"
-                onClick={handleSelectFullAssembly}
-                title={`[完整組合件] ${fullAssemblyDisplayName}`}
+            {isV3PartBusy && (
+              <div
+                role="status"
+                title={v3BusyLabel || '解析與繪圖中，暫時鎖定切換...'}
                 style={{
-                  width: '100%',
                   display: 'flex',
                   alignItems: 'center',
-                  gap: 8,
-                  padding: '6px 8px',
-                  marginBottom: 6,
+                  gap: 7,
+                  padding: '6px 9px',
+                  marginBottom: 8,
                   borderRadius: 4,
-                  fontSize: 13,
+                  background: '#172554',
+                  border: '1px solid #2563eb',
+                  color: '#bfdbfe',
+                  fontSize: 11,
                   fontWeight: 600,
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  background: isFullAssemblySelected ? '#2563eb' : '#171717',
-                  color: isFullAssemblySelected ? '#ffffff' : '#e5e5e5',
-                  border: `1px solid ${isFullAssemblySelected ? '#2563eb' : '#262626'}`,
-                  boxSizing: 'border-box',
+                  lineHeight: 1.35,
                 }}
               >
-                <Layers
-                  size={15}
-                  style={{ flexShrink: 0, color: isFullAssemblySelected ? '#ffffff' : '#3b82f6' }}
-                />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                  [完整組合件] {fullAssemblyDisplayName}
+                <Loader2 size={13} color="#60a5fa" className="animate-spin" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {v3BusyLabel || '解析與繪圖中，暫時鎖定切換...'}
                 </span>
-              </button>
+              </div>
             )}
-            {results?.tree && (
-              <TreeNode node={results.tree} onSelect={setSelectedPart} selectedPart={selectedPart} />
-            )}
+            <div style={{ cursor: isV3PartBusy ? 'not-allowed' : 'default' }}>
+              {isMultiPartAssembly && (
+                <button
+                  type="button"
+                  disabled={isV3PartBusy}
+                  onClick={handleSelectFullAssembly}
+                  title={`[完整組合件] ${fullAssemblyDisplayName}`}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '6px 8px',
+                    marginBottom: 6,
+                    borderRadius: 4,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    textAlign: 'left',
+                    cursor: isV3PartBusy ? 'not-allowed' : 'pointer',
+                    opacity: isV3PartBusy ? 0.65 : 1,
+                    pointerEvents: isV3PartBusy ? 'none' : 'auto',
+                    background: isFullAssemblySelected ? '#2563eb' : '#171717',
+                    color: isFullAssemblySelected ? '#ffffff' : '#e5e5e5',
+                    border: `1px solid ${isFullAssemblySelected ? '#2563eb' : '#262626'}`,
+                    boxSizing: 'border-box',
+                  }}
+                >
+                  <Layers
+                    size={15}
+                    style={{ flexShrink: 0, color: isFullAssemblySelected ? '#ffffff' : '#3b82f6' }}
+                  />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                    [完整組合件] {fullAssemblyDisplayName}
+                  </span>
+                </button>
+              )}
+              {results?.tree && (
+                <div
+                  style={{
+                    opacity: isV3PartBusy ? 0.65 : 1,
+                    pointerEvents: isV3PartBusy ? 'none' : 'auto',
+                  }}
+                >
+                  <TreeNode
+                    node={results.tree}
+                    onSelect={handleSelectTreePart}
+                    selectedPart={selectedPart}
+                    disabled={isV3PartBusy}
+                  />
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -2833,6 +2949,7 @@ function WorkspaceApp({ user }: { user: AuthUser }) {
               isSubmittingModelReanalysis={isSubmittingModelReanalysis}
               hasMultiPartAssembly={isMultiPartAssembly}
               onSelectFullAssembly={handleSelectFullAssembly}
+              onBusyStateChange={handleV3BusyStateChange}
             />
           </div>
         ) : (

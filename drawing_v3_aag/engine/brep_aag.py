@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -276,6 +277,8 @@ class BRepAAG:
         self.edges: list[AdjacencyEdge] = []
         self.neighbors: dict[str, list[tuple[str, AdjacencyEdge]]] = {}
         self._index_to_face_id: dict[int, str] = {}
+        self._mesh_lock = threading.RLock()
+        self._meshed_deflection: float | None = None
         self._build()
 
     def _map_face_solids(self, face_map: TopTools_IndexedMapOfShape) -> dict[int, int]:
@@ -676,15 +679,25 @@ class BRepAAG:
             "edge_concavity": edge_counts,
         }
 
+    def default_mesh_deflection(self) -> float:
+        """Compute deterministic default linear deflection from model diagonal."""
+        return round(max(0.02, float(self.diagonal) * 0.0025), 4)
+
     def export_face_indexed_mesh(self, linear_deflection: float | None = None) -> dict[str, Any]:
         """Export triangulated 3D mesh with exact triangle-to-face_id mapping for 3D Face Picking."""
-        defl = linear_deflection if linear_deflection is not None else max(0.02, self.diagonal * 0.0025)
-        BRepMesh_IncrementalMesh(self.shape, defl, False, 0.35, True)
+        defl = float(linear_deflection) if linear_deflection is not None else self.default_mesh_deflection()
+        with self._mesh_lock:
+            if self._meshed_deflection is None or defl < self._meshed_deflection - 1e-6:
+                BRepMesh_IncrementalMesh(self.shape, defl, False, 0.35, True)
+                self._meshed_deflection = defl
 
         positions: list[float] = []
         normals: list[float] = []
         face_ranges: list[dict[str, Any]] = []
         tri_cursor = 0
+        pos_extend = positions.extend
+        norm_extend = normals.extend
+        round_fn = round
 
         for fid in self.face_order:
             node = self.faces[fid]
@@ -716,24 +729,28 @@ class BRepAAG:
                     e1[2] * e2[0] - e1[0] * e2[2],
                     e1[0] * e2[1] - e1[1] * e2[0],
                 ))
-                for v in (v1, v2, v3):
-                    positions.extend((round(v[0], 4), round(v[1], 4), round(v[2], 4)))
-                    normals.extend((round(fn[0], 4), round(fn[1], 4), round(fn[2], 4)))
+                fn0, fn1, fn2 = round_fn(fn[0], 4), round_fn(fn[1], 4), round_fn(fn[2], 4)
+                pos_extend((
+                    round_fn(v1[0], 4), round_fn(v1[1], 4), round_fn(v1[2], 4),
+                    round_fn(v2[0], 4), round_fn(v2[1], 4), round_fn(v2[2], 4),
+                    round_fn(v3[0], 4), round_fn(v3[1], 4), round_fn(v3[2], 4),
+                ))
+                norm_extend((fn0, fn1, fn2, fn0, fn1, fn2, fn0, fn1, fn2))
                 tri_cursor += 1
             face_ranges.append({
                 "face_id": fid,
                 "surface_type": node.surface_type,
                 "is_concave": node.is_concave,
-                "radius": round(node.radius, 4) if node.radius is not None else None,
-                "center": [round(v, 4) for v in node.center],
+                "radius": round_fn(node.radius, 4) if node.radius is not None else None,
+                "center": [round_fn(v, 4) for v in node.center],
                 "start_tri": start_tri,
                 "tri_count": tri_cursor - start_tri,
             })
 
         return {
-            "center": [round(v, 4) for v in self.center],
-            "size": [round(v, 4) for v in self.size],
-            "diagonal": round(self.diagonal, 4),
+            "center": [round_fn(v, 4) for v in self.center],
+            "size": [round_fn(v, 4) for v in self.size],
+            "diagonal": round_fn(self.diagonal, 4),
             "triangle_count": tri_cursor,
             "positions": positions,
             "normals": normals,
