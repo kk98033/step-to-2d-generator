@@ -159,6 +159,10 @@ export interface V3SimilarDrawing {
 
 export interface V3AssemblyHint {
   recommended: boolean;
+  should_suggest_full_assembly?: boolean;
+  similarity?: number;
+  is_assembly_drawing?: boolean;
+  title_raw?: string | null;
   reason: string;
   ref_drawing?: string;
   ref_height_mm?: number;
@@ -340,6 +344,7 @@ export interface V3ApplyCompanyDrawingResponse {
   matched_items: V3CompanyMatchedItem[];
   matched?: V3CompanyMatchedItem[];
   unmatched_cases?: V3CompanyUnmatchedCase[];
+  assembly_hint?: V3AssemblyHint | null;
 }
 
 export type V3CompanyDrawingApplyResponse = V3ApplyCompanyDrawingResponse;
@@ -354,11 +359,17 @@ export interface V3RenderResult {
   files: {
     dxf?: string;
     svg?: string;
+    svg_dark?: string;
+    svg_light?: string;
     pdf?: string;
     png?: string;
     png_dark?: string;
     png_light?: string;
   };
+  svg_url?: string;
+  svg_dark_url?: string;
+  svg_light_url?: string;
+  png_url?: string;
   png_dark_url?: string;
   png_light_url?: string;
   render_theme?: 'dark' | 'light';
@@ -424,12 +435,23 @@ export function normalizeV3ToleranceMode(mode?: string | null): 'NONE' | 'REFERE
   return 'NONE';
 }
 
+export function formatCadTokens(raw?: string | null): string {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/%%c/gi, 'Ø')
+    .replace(/%%d/gi, '°')
+    .replace(/%%p/gi, '±')
+    .replace(/\\U\+2205/gi, 'Ø')
+    .replace(/\\U\+00B0/gi, '°')
+    .replace(/\\U\+00B1/gi, '±');
+}
+
 export function formatV3Tolerance(cfg?: V3ToleranceConfig | null): string {
   if (!cfg || !cfg.mode || cfg.mode === 'NONE') return '一般公差';
   const norm = normalizeV3ToleranceMode(cfg.mode);
   if (norm === 'REFERENCE') return '參考尺寸 ( )';
   if (norm === 'ISO_FIT') {
-    const fc = cfg.fit_class || '';
+    const fc = formatCadTokens(cfg.fit_class || '');
     if (typeof cfg.upper_dev === 'number' && typeof cfg.lower_dev === 'number') {
       const up = `${cfg.upper_dev >= 0 ? '+' : ''}${cfg.upper_dev.toFixed(3)}`;
       const lo = `${cfg.lower_dev >= 0 ? '+' : ''}${cfg.lower_dev.toFixed(3)}`;
@@ -447,7 +469,7 @@ export function formatV3Tolerance(cfg?: V3ToleranceConfig | null): string {
     const fmt = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(Math.abs(v) > 0 && Math.abs(v) < 0.01 ? 3 : 2)}`;
     return `${fmt(u)} / ${fmt(l)}`;
   }
-  return cfg.mode;
+  return formatCadTokens(cfg.mode);
 }
 
 export function getV3ReferenceDrawingUrl(

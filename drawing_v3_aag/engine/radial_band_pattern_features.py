@@ -118,11 +118,49 @@ def _analyze_pitch_modes(
     return modes
 
 
+def _cardinal_pair_sort_key(pair: tuple[float, float]) -> tuple[float, float, float]:
+    """Sort real 3D ray pairs to prefer cardinal datum axes (90° 12-o'clock, 0° 3-o'clock, 270°, 180°)."""
+    a0, a1 = float(pair[0]) % 360.0, float(pair[1]) % 360.0
+    best_card_dist = min(
+        min(circular_distance(a0, c), circular_distance(a1, c))
+        for c in (90.0, 0.0, 270.0, 180.0)
+    )
+    # Prefer top-right quadrant / 12-o'clock / 3-o'clock datum chaining in cold-start
+    near_90_or_0 = min(
+        circular_distance(a0, 90.0),
+        circular_distance(a1, 90.0),
+        circular_distance(a0, 0.0) + 0.25,
+        circular_distance(a1, 0.0) + 0.25,
+    )
+    return (round(best_card_dist, 2), round(near_90_or_0, 2), a0)
+
+
+def _dedup_ray_pairs(pairs: Sequence[tuple[float, float]], tol_deg: float = 0.6) -> list[tuple[float, float]]:
+    """Deduplicate directed minor ray pairs ``(start_deg, end_deg)``."""
+    out: list[tuple[float, float]] = []
+    for raw_a, raw_b in pairs:
+        a = float(raw_a) % 360.0
+        b = float(raw_b) % 360.0
+        span = circular_difference(a, b)
+        if span > 180.0:
+            a, b = b, a
+            span = circular_difference(a, b)
+        if span <= 0.1:
+            continue
+        if any(
+            circular_distance(a, ea) <= tol_deg and circular_distance(b, eb) <= tol_deg
+            for ea, eb in out
+        ):
+            continue
+        out.append((round(a, 4), round(b, 4)))
+    return out
+
+
 def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Detect universal angular phase offsets relative to cardinal datum axes or coaxial bands."""
     offsets: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, int]] = set()
-    cardinal_axes = (0.0, 90.0, 180.0, 270.0)
+    cardinal_axes = (90.0, 0.0, 270.0, 180.0)
 
     for pattern in patterns:
         elements = pattern.get("element_relations") or []
@@ -136,12 +174,12 @@ def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[
         pitch = float(pattern.get("center_pitch_angle") or 0.0)
         half_gap = pattern.get("half_gap_angle")
         gap_ang = float(pattern.get("gap_angle") or 0.0)
-        best_sym: tuple[float, float, float, float] | None = None  # (asym_err, delta, axis_deg, target_deg)
+        sym_matches: list[tuple[float, float, float, float, float]] = []  # (asym_err, delta, ax_deg, c_pos, c_neg)
         for ax_deg in cardinal_axes:
             pos_dists = [(circular_difference(ax_deg, c), c) for c in centres]
             neg_dists = [(circular_difference(c, ax_deg), c) for c in centres]
             d_pos, c_pos = min(pos_dists, key=lambda t: t[0])
-            d_neg, _c_neg = min(neg_dists, key=lambda t: t[0])
+            d_neg, c_neg = min(neg_dists, key=lambda t: t[0])
             if d_pos <= 1.0 or d_neg <= 1.0:
                 continue
             asym = abs(d_pos - d_neg)
@@ -153,11 +191,20 @@ def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[
                     continue
                 if gap_ang > 0 and abs(delta - 0.5 * gap_ang) <= 0.8 and pattern.get("radial_role") == "OUTER_ANNULAR_SLOT_PATTERN":
                     continue
-                cand = (asym, delta, ax_deg, c_pos)
-                if best_sym is None or (cand[0] < best_sym[0] - 0.05) or (abs(cand[0] - best_sym[0]) <= 0.05 and cand[1] < best_sym[1]):
-                    best_sym = cand
-        if best_sym is not None:
-            _asym, delta, ax_deg, target_deg = best_sym
+                sym_matches.append((asym, delta, ax_deg, c_pos, c_neg))
+        if sym_matches:
+            # Prefer smallest asymmetry (within 0.15°), then 90°/0° cardinal axis, then smallest delta
+            sym_matches.sort(key=lambda t: (round(t[0] / 0.15), 0 if t[2] in (90.0, 0.0) else 1, t[1]))
+            _asym, delta, ax_deg, target_deg, _c_neg = sym_matches[0]
+            # Collect ALL real 3D symmetric cardinal-to-rib pairs for this phase offset angle
+            cand_pairs_raw: list[tuple[float, float]] = []
+            for _a_m, d_m, ax_m, cp_m, cn_m in sym_matches:
+                if abs(d_m - delta) <= 0.9:
+                    cand_pairs_raw.append((ax_m, cp_m))
+                    cand_pairs_raw.append((cn_m, ax_m))
+            cand_pairs = sorted(_dedup_ray_pairs(cand_pairs_raw), key=_cardinal_pair_sort_key)
+            if cand_pairs:
+                ax_deg, target_deg = cand_pairs[0]
             k = (str(pattern["id"]), round(delta * 2.0))
             if k not in seen_keys:
                 seen_keys.add(k)
@@ -169,6 +216,7 @@ def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[
                     "angle": round(delta, 4),
                     "start_angle": float(ax_deg),
                     "end_angle": float(target_deg),
+                    "candidate_ray_pairs": [[a, b] for a, b in cand_pairs],
                     "relation": {
                         "start_angle": float(ax_deg),
                         "end_angle": float(target_deg),
@@ -193,11 +241,18 @@ def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[
             if 1.5 <= delta <= 35.0:
                 if any(abs(o["angle"] - delta) <= 0.8 for o in offsets):
                     continue
+                cand_pairs_raw = [
+                    (a, b) for a in ca for b in cb if abs(circular_distance(a, b) - delta) <= 0.9
+                ]
+                cand_pairs = sorted(_dedup_ray_pairs(cand_pairs_raw), key=_cardinal_pair_sort_key)
                 k = (f"{pa['id']}_{pb['id']}", round(delta * 2.0))
                 if k not in seen_keys:
                     seen_keys.add(k)
-                    start_a = a_sel if circular_difference(a_sel, b_sel) <= 180.0 else b_sel
-                    end_a = b_sel if start_a == a_sel else a_sel
+                    if cand_pairs:
+                        start_a, end_a = cand_pairs[0]
+                    else:
+                        start_a = a_sel if circular_difference(a_sel, b_sel) <= 180.0 else b_sel
+                        end_a = b_sel if start_a == a_sel else a_sel
                     offsets.append({
                         "kind": "INTER_BAND_PHASE_OFFSET",
                         "pattern_id": pa["id"],
@@ -207,6 +262,7 @@ def _detect_band_phase_offsets(patterns: Sequence[dict[str, Any]]) -> list[dict[
                         "angle": round(delta, 4),
                         "start_angle": float(start_a),
                         "end_angle": float(end_a),
+                        "candidate_ray_pairs": [[a, b] for a, b in cand_pairs],
                         "relation": {
                             "start_angle": float(start_a),
                             "end_angle": float(end_a),
@@ -222,9 +278,11 @@ def _detect_harmonic_subpatterns(patterns: Sequence[dict[str, Any]]) -> list[dic
 
     Handles both:
       1. Even-fold 2nd-harmonic sub-lattices (e.g. ``2 x 30° = 60°`` measured directly
-         across alternating real slot centres of a 12-slot band, or an omitted-slot
+         across alternating real slot/rib centres of a 12-slot band, or an omitted-slot
          5-of-6 sub-lattice on a gapped ring), and
-      2. Non-dominant repeated pitch modes in multi-pitch/segmented radial bands.
+      2. Cardinal-aligned slot centers (``gap_relations``) as well as solid rib centers
+         (``element_relations``), exporting ALL real 3D candidate ray pairs for grounded
+         datum chaining and GT ray matching.
 
     Every emitted harmonic count is strictly bounded by ``enforce_physical_pattern_count``.
     """
@@ -237,112 +295,137 @@ def _detect_harmonic_subpatterns(patterns: Sequence[dict[str, Any]]) -> list[dic
 
     candidates: list[dict[str, Any]] = []
     for p in patterns:
-        elements = p.get("element_relations") or []
-        centres = sorted(
-            float(e["center_angle"]) % 360.0
-            for e in elements
-            if e.get("center_angle") is not None
-        )
-        if len(centres) < 4:
+        base_pitch = float(p.get("center_pitch_angle") or 0.0)
+        if not (15.0 <= base_pitch <= 45.0):
+            continue
+        n_base = int(round(360.0 / base_pitch))
+        if not (n_base >= 8 and (n_base % 2 == 0) and abs(n_base * base_pitch - 360.0) <= max(3.5, n_base * 0.35)):
+            continue
+        harm_target = 2.0 * base_pitch
+        if any(abs(harm_target - ea) <= 1.5 for ea in existing_primary):
             continue
 
-        base_pitch = float(p.get("center_pitch_angle") or 0.0)
-        if 15.0 <= base_pitch <= 45.0:
-            n_base = int(round(360.0 / base_pitch))
-            if n_base >= 8 and (n_base % 2 == 0) and abs(n_base * base_pitch - 360.0) <= max(3.5, n_base * 0.35):
-                harm_target = 2.0 * base_pitch
-                if not any(abs(harm_target - ea) <= 1.5 for ea in existing_primary):
-                    # Measure all actual directed centre-to-centre pairs matching harm_target
-                    tol_h = 1.25
-                    next_map: dict[int, tuple[int, float]] = {}
-                    pair_rels: list[dict[str, Any]] = []
-                    for i, ca in enumerate(centres):
-                        best_j = -1
-                        best_err = tol_h + 1.0
-                        best_diff = 0.0
-                        for j, cb in enumerate(centres):
-                            if i == j:
-                                continue
-                            diff = circular_difference(ca, cb)
-                            err = abs(diff - harm_target)
-                            if err <= tol_h and err < best_err:
-                                best_err = err
-                                best_j = j
-                                best_diff = diff
-                        if best_j >= 0:
-                            next_map[i] = (best_j, best_diff)
-                            pair_rels.append({
-                                "start_angle": ca,
-                                "end_angle": centres[best_j],
-                                "angle": best_diff,
-                                "semantic": "radial_band.harmonic_pitch_angle",
-                            })
+        # Inspect BOTH real gap centers (slots, e.g. 0°, 30°, 60°, 90°) AND real element centers (ribs)
+        center_sources: list[tuple[str, list[float]]] = []
+        for src_tag, rel_key in (("gaps", "gap_relations"), ("elements", "element_relations")):
+            rels_s = p.get(rel_key) or []
+            cs = sorted(
+                float(e["center_angle"]) % 360.0
+                for e in rels_s
+                if e.get("center_angle") is not None
+            )
+            if len(cs) >= 4:
+                center_sources.append((src_tag, cs))
 
-                    if len(pair_rels) >= 3:
-                        # Trace distinct harmonic sub-lattices (chains/cycles of +harm_target hops)
-                        in_deg: dict[int, int] = defaultdict(int)
-                        for _src, (dst, _d) in next_map.items():
-                            in_deg[dst] += 1
-                        visited_nodes: set[int] = set()
-                        chains: list[list[int]] = []
-                        # Start open chains from heads (in_deg == 0) first
-                        starts = [i for i in range(len(centres)) if i in next_map and in_deg.get(i, 0) == 0]
-                        for st in starts + [i for i in range(len(centres)) if i in next_map]:
-                            if st in visited_nodes:
-                                continue
-                            chain = [st]
-                            visited_nodes.add(st)
-                            cur = st
-                            while cur in next_map:
-                                nxt = next_map[cur][0]
-                                if nxt in visited_nodes:
-                                    break
-                                chain.append(nxt)
-                                visited_nodes.add(nxt)
-                                cur = nxt
-                            if len(chain) >= 3:
-                                chains.append(chain)
+        for src_tag, centres in center_sources:
+            tol_h = 1.25
+            next_map: dict[int, tuple[int, float]] = {}
+            pair_rels: list[dict[str, Any]] = []
+            for i, ca in enumerate(centres):
+                best_j = -1
+                best_err = tol_h + 1.0
+                best_diff = 0.0
+                for j, cb in enumerate(centres):
+                    if i == j:
+                        continue
+                    diff = circular_difference(ca, cb)
+                    err = abs(diff - harm_target)
+                    if err <= tol_h and err < best_err:
+                        best_err = err
+                        best_j = j
+                        best_diff = diff
+                if best_j >= 0:
+                    next_map[i] = (best_j, best_diff)
+                    pair_rels.append({
+                        "start_angle": ca,
+                        "end_angle": centres[best_j],
+                        "angle": best_diff,
+                        "semantic": "radial_band.harmonic_pitch_angle",
+                    })
 
-                        if chains:
-                            measured_harm = float(median(float(r["angle"]) for r in pair_rels))
-                            n_harm_full = max(2, int(round(360.0 / measured_harm)))
-                            chain_info: list[tuple[list[int], bool, int]] = []
-                            for ch in chains:
-                                is_closed = bool(ch[-1] in next_map and next_map[ch[-1]][0] == ch[0])
-                                interval_cnt = len(ch) if is_closed else max(1, len(ch) - 1)
-                                chain_info.append((ch, is_closed, interval_cnt))
-                            # Prefer an explicit omitted-slot / open chain (n_harm_full - 1 intervals) if present,
-                            # else longest interval chain; open chains of N ribs count N - 1 intervals!
-                            omitted_chains = [
-                                info for info in chain_info
-                                if info[2] == n_harm_full - 1 or (not info[1] and info[2] < n_harm_full)
-                            ]
-                            if omitted_chains:
-                                omitted_chains.sort(key=lambda info: (info[2] == n_harm_full - 1, info[2]), reverse=True)
-                                best_chain, _is_closed, raw_cnt = omitted_chains[0]
-                                is_omitted = True
-                            else:
-                                best_chain, is_closed, raw_cnt = max(chain_info, key=lambda info: info[2])
-                                is_omitted = (not is_closed) or (raw_cnt < n_harm_full)
-                            guarded_cnt = enforce_physical_pattern_count(raw_cnt, measured_harm)
-                            rep_rels = _representative_relations(pair_rels)
-                            rep_rel = rep_rels[0]
-                            candidates.append({
-                                "kind": "OMITTED_SLOT_HARMONIC" if is_omitted else "SECOND_HARMONIC_SUBPATTERN",
-                                "pattern_id": str(p["id"]),
-                                "pattern_role": str(p["radial_role"]),
-                                "reference_radius": float(p["reference_radius"]),
-                                "angle": round(measured_harm, 4),
-                                "count": guarded_cnt,
-                                "harmonic_order": 2,
-                                "is_omitted_slot": bool(is_omitted),
-                                "start_angle": float(rep_rel["start_angle"]),
-                                "end_angle": float(rep_rel["end_angle"]),
-                                "relations": rep_rels,
-                                "relation": dict(rep_rel),
-                            })
+            if len(pair_rels) < 3:
+                continue
 
-    # Deduplicate harmonic angles across coaxial bands: prefer omitted-slot evidence, then outer band
+            in_deg: dict[int, int] = defaultdict(int)
+            for _src, (dst, _d) in next_map.items():
+                in_deg[dst] += 1
+            visited_nodes: set[int] = set()
+            chains: list[list[int]] = []
+            starts = [i for i in range(len(centres)) if i in next_map and in_deg.get(i, 0) == 0]
+            for st in starts + [i for i in range(len(centres)) if i in next_map]:
+                if st in visited_nodes:
+                    continue
+                chain = [st]
+                visited_nodes.add(st)
+                cur = st
+                while cur in next_map:
+                    nxt = next_map[cur][0]
+                    if nxt in visited_nodes:
+                        break
+                    chain.append(nxt)
+                    visited_nodes.add(nxt)
+                    cur = nxt
+                if len(chain) >= 3:
+                    chains.append(chain)
+
+            if not chains:
+                continue
+
+            measured_harm = float(median(float(r["angle"]) for r in pair_rels))
+            n_harm_full = max(2, int(round(360.0 / measured_harm)))
+            chain_info: list[tuple[list[int], bool, int]] = []
+            for ch in chains:
+                is_closed = bool(ch[-1] in next_map and next_map[ch[-1]][0] == ch[0])
+                interval_cnt = len(ch) if is_closed else max(1, len(ch) - 1)
+                chain_info.append((ch, is_closed, interval_cnt))
+            omitted_chains = [
+                info for info in chain_info
+                if info[2] == n_harm_full - 1 or (not info[1] and info[2] < n_harm_full)
+            ]
+            if omitted_chains:
+                omitted_chains.sort(key=lambda info: (info[2] == n_harm_full - 1, info[2]), reverse=True)
+                _best_chain, _is_closed, raw_cnt = omitted_chains[0]
+                is_omitted = True
+            else:
+                _best_chain, is_closed, raw_cnt = max(chain_info, key=lambda info: info[2])
+                is_omitted = (not is_closed) or (raw_cnt < n_harm_full)
+            guarded_cnt = enforce_physical_pattern_count(raw_cnt, measured_harm)
+            cand_pairs = sorted(
+                _dedup_ray_pairs([(float(r["start_angle"]), float(r["end_angle"])) for r in pair_rels]),
+                key=_cardinal_pair_sort_key,
+            )
+            has_cardinal = bool(cand_pairs and _cardinal_pair_sort_key(cand_pairs[0])[0] <= 1.2)
+            rep_rels = _representative_relations(pair_rels)
+            if cand_pairs:
+                rep_a0, rep_a1 = cand_pairs[0]
+                rep_rel = {
+                    "start_angle": rep_a0,
+                    "end_angle": rep_a1,
+                    "angle": circular_difference(rep_a0, rep_a1),
+                    "semantic": "radial_band.harmonic_pitch_angle",
+                }
+            else:
+                rep_rel = rep_rels[0]
+            candidates.append({
+                "kind": "OMITTED_SLOT_HARMONIC" if is_omitted else "SECOND_HARMONIC_SUBPATTERN",
+                "pattern_id": str(p["id"]),
+                "pattern_role": str(p["radial_role"]),
+                "source_kind": src_tag,
+                "reference_radius": float(p["reference_radius"]),
+                "angle": round(measured_harm, 4),
+                "count": guarded_cnt,
+                "harmonic_order": 2,
+                "is_omitted_slot": bool(is_omitted),
+                "has_cardinal_anchor": has_cardinal,
+                "start_angle": float(rep_rel["start_angle"]),
+                "end_angle": float(rep_rel["end_angle"]),
+                "candidate_ray_pairs": [[a, b] for a, b in cand_pairs],
+                "relations": rep_rels,
+                "relation": dict(rep_rel),
+            })
+
+    # Deduplicate harmonic angles across coaxial bands while merging all real 3D candidate ray pairs:
+    # prefer cardinal-anchored real slot/rib lattices + omitted-slot evidence, then outer band.
     dedup: dict[int, dict[str, Any]] = {}
     for cand in candidates:
         ang_key = int(round(float(cand["angle"]) * 2.0))
@@ -350,10 +433,31 @@ def _detect_harmonic_subpatterns(patterns: Sequence[dict[str, Any]]) -> list[dic
         if prev is None:
             dedup[ang_key] = cand
         else:
-            cand_rank = (1 if cand["is_omitted_slot"] else 0, float(cand["reference_radius"]), int(cand["count"]))
-            prev_rank = (1 if prev["is_omitted_slot"] else 0, float(prev["reference_radius"]), int(prev["count"]))
-            if cand_rank > prev_rank:
-                dedup[ang_key] = cand
+            merged_pairs = sorted(
+                _dedup_ray_pairs(
+                    [(p[0], p[1]) for p in (prev.get("candidate_ray_pairs") or [])]
+                    + [(p[0], p[1]) for p in (cand.get("candidate_ray_pairs") or [])]
+                ),
+                key=_cardinal_pair_sort_key,
+            )
+            cand_rank = (
+                1 if cand.get("has_cardinal_anchor") else 0,
+                1 if cand["is_omitted_slot"] else 0,
+                float(cand["reference_radius"]),
+                int(cand["count"]),
+            )
+            prev_rank = (
+                1 if prev.get("has_cardinal_anchor") else 0,
+                1 if prev["is_omitted_slot"] else 0,
+                float(prev["reference_radius"]),
+                int(prev["count"]),
+            )
+            winner = dict(cand if cand_rank > prev_rank else prev)
+            winner["candidate_ray_pairs"] = [[a, b] for a, b in merged_pairs]
+            if merged_pairs:
+                winner["start_angle"] = float(merged_pairs[0][0])
+                winner["end_angle"] = float(merged_pairs[0][1])
+            dedup[ang_key] = winner
     return sorted(dedup.values(), key=lambda item: (float(item["angle"]), -float(item["reference_radius"])))
 
 
@@ -756,7 +860,58 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
             val_f = float(value)
             eff_cnt = 1 if rule_id.endswith("half_angle") else enforce_physical_pattern_count(raw_cnt, val_f)
             prefix = f"{eff_cnt}-" if (eff_cnt >= 2 and (rule_id.endswith("full_angle") or rule_id.endswith("pitch_angle") or rule_id.endswith("gap_angle"))) else ""
-            rules.append({
+
+            # Extract ALL real 3D candidate ray pairs for grounded angular placement & datum chaining
+            raw_pairs: list[tuple[float, float]] = []
+            if value_key == "center_pitch_angle":
+                # Check BOTH real gap-center pitch pairs (slots!) and element-center pitch pairs (ribs!),
+                # sorting cardinal-aligned pairs first (e.g. 60°<->90°, 0°<->30°, 210°<->240°).
+                gap_cs = sorted(
+                    float(g["center_angle"]) % 360.0
+                    for g in (pattern.get("gap_relations") or [])
+                    if g.get("center_angle") is not None
+                )
+                for idx_g, ca in enumerate(gap_cs):
+                    cb = gap_cs[(idx_g + 1) % len(gap_cs)]
+                    if abs(circular_difference(ca, cb) - val_f) <= 1.5:
+                        raw_pairs.append((ca, cb))
+                for rel_p in (pattern.get("center_pitch_relations") or []):
+                    sa = rel_p.get("start_angle")
+                    ea = rel_p.get("end_angle")
+                    if sa is not None and ea is not None and abs(circular_difference(float(sa), float(ea)) - val_f) <= 1.5:
+                        raw_pairs.append((float(sa), float(ea)))
+                elem_cs = sorted(
+                    float(e["center_angle"]) % 360.0
+                    for e in (pattern.get("element_relations") or [])
+                    if e.get("center_angle") is not None
+                )
+                for idx_e, ca in enumerate(elem_cs):
+                    cb = elem_cs[(idx_e + 1) % len(elem_cs)]
+                    if abs(circular_difference(ca, cb) - val_f) <= 1.5:
+                        raw_pairs.append((ca, cb))
+            elif value_key == "gap_angle":
+                for rel_g in (pattern.get("gap_relations") or []):
+                    if rel_g.get("start_angle") is not None and rel_g.get("end_angle") is not None:
+                        raw_pairs.append((float(rel_g["start_angle"]), float(rel_g["end_angle"])))
+            elif value_key == "half_gap_angle":
+                for rel_h in (pattern.get("half_gap_relations") or []):
+                    if rel_h.get("start_angle") is not None and rel_h.get("end_angle") is not None:
+                        raw_pairs.append((float(rel_h["start_angle"]), float(rel_h["end_angle"])))
+                for rel_g in (pattern.get("gap_relations") or []):
+                    if rel_g.get("start_angle") is not None and rel_g.get("angle") is not None:
+                        st_g = float(rel_g["start_angle"])
+                        sp_g = float(rel_g["angle"])
+                        if abs(0.5 * sp_g - val_f) <= 1.2:
+                            mid_g = (st_g + 0.5 * sp_g) % 360.0
+                            raw_pairs.append((st_g, mid_g))
+                            raw_pairs.append((mid_g, (st_g + sp_g) % 360.0))
+            elif value_key == "element_angle":
+                for rel_e in (pattern.get("element_relations") or []):
+                    if rel_e.get("start_angle") is not None and rel_e.get("end_angle") is not None:
+                        raw_pairs.append((float(rel_e["start_angle"]), float(rel_e["end_angle"])))
+
+            cand_pairs = sorted(_dedup_ray_pairs(raw_pairs), key=_cardinal_pair_sort_key)
+            rule_obj: dict[str, Any] = {
                 "rule_id": rule_id,
                 "feature_group_id": group_id,
                 "feature_type": feature_type,
@@ -777,7 +932,12 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
                 "side": "BOTTOM" if role == "OUTER_ANNULAR_SLOT_PATTERN" else "TOP",
                 "renderer_contract": "ANGULAR_RELATION_RENDERER",
                 "verification_status": pattern["verification_status"],
-            })
+            }
+            if cand_pairs:
+                rule_obj["start_angle"] = float(cand_pairs[0][0])
+                rule_obj["end_angle"] = float(cand_pairs[0][1])
+                rule_obj["candidate_ray_pairs"] = [[a, b] for a, b in cand_pairs]
+            rules.append(rule_obj)
 
     # Emit angular phase offset rules (datum-axis or inter-band phase shift)
     for idx_ph, ph in enumerate(result.get("phase_offsets") or [], start=1):
@@ -786,6 +946,9 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
             continue
         ph_kind = str(ph.get("kind") or "DATUM_AXIS_PHASE_OFFSET")
         label_zh = "徑向陣列基準偏角" if ph_kind == "DATUM_AXIS_PHASE_OFFSET" else "雙環徑向相位偏角"
+        ph_pairs = list(ph.get("candidate_ray_pairs") or [])
+        if not ph_pairs and ph.get("start_angle") is not None and ph.get("end_angle") is not None:
+            ph_pairs = [[float(ph["start_angle"]), float(ph["end_angle"])]]
         rules.append({
             "rule_id": f"radial_band_phase_{idx_ph:02d}",
             "feature_group_id": "radial_phase_offsets",
@@ -802,6 +965,7 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
             "pattern_count": 1,
             "start_angle": float(ph.get("start_angle") or 0.0),
             "end_angle": float(ph.get("end_angle") or val_f),
+            "candidate_ray_pairs": ph_pairs,
             "cold_start_opt_out": True,
             "preferred_view": view_name,
             "target_views": [view_name],
@@ -819,6 +983,9 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
         eff_cnt = enforce_physical_pattern_count(int(hm.get("count") or 1), val_f)
         prefix_h = f"{eff_cnt}-" if eff_cnt >= 2 else ""
         label_zh = "徑向缺槽分度角" if hm.get("is_omitted_slot") else "徑向次諧分度角"
+        hm_pairs = list(hm.get("candidate_ray_pairs") or [])
+        if not hm_pairs and hm.get("start_angle") is not None and hm.get("end_angle") is not None:
+            hm_pairs = [[float(hm["start_angle"]), float(hm["end_angle"])]]
         rules.append({
             "rule_id": f"radial_band_harmonic_{idx_h:02d}",
             "feature_group_id": "radial_harmonic_subpatterns",
@@ -836,6 +1003,7 @@ def build_radial_band_candidate_rules(result: dict[str, Any], view_name: str) ->
             "is_omitted_slot": bool(hm.get("is_omitted_slot")),
             "start_angle": float(hm.get("start_angle") or 0.0),
             "end_angle": float(hm.get("end_angle") or val_f),
+            "candidate_ray_pairs": hm_pairs,
             "cold_start_opt_out": True,
             "preferred_view": view_name,
             "target_views": [view_name],

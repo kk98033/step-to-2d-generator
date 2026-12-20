@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Box,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -42,6 +43,7 @@ import {
   applyV3CompanyDrawing,
   createV3Customer,
   deleteV3PersonalCase,
+  formatCadTokens,
   formatV3Tolerance,
   normalizeV3ToleranceMode,
   getV3Customers,
@@ -90,6 +92,7 @@ interface Props {
   isSubmittingModelReanalysis?: boolean;
   hasMultiPartAssembly?: boolean;
   onSelectFullAssembly?: () => void;
+  onSwitchToFullAssembly?: (options?: { force?: boolean }) => void;
   onBusyStateChange?: (busy: boolean, label?: string) => void;
 }
 
@@ -204,6 +207,13 @@ function getMatchedItemsFromPreview(preview: V3ApplyCompanyDrawingResponse): V3C
 const AUTO_APPLY_COMPANY_MIN_SIMILARITY = 0.7;
 const AUTO_APPLY_LAYOUT_MIN_SIMILARITY = 0.5;
 const AUTO_APPROVE_CALLOUTS_MIN_SIMILARITY = 0.8;
+const SMART_ASSEMBLY_AUTOROUTE_MIN_SIMILARITY = 0.8;
+
+const AUTO_GEN_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string }> = [
+  { step: 1, label: '幾何特徵與 3D 分析中...' },
+  { step: 2, label: '比對公司歷史圖庫並套用最佳參考...' },
+  { step: 3, label: '自動生成多視圖 2D 工程圖...' },
+];
 
 interface PartCacheSnapshot {
   analysis: V3AnalysisResponse | null;
@@ -472,10 +482,11 @@ function UnmatchedCaseRow({ item }: { item: V3CompanyUnmatchedCase }) {
   const isUnmodeled = item.reason_code === 'UNMODELED_IN_3D';
   const hasNearest =
     typeof item.nearest_3d_nominal === 'number' && Number.isFinite(item.nearest_3d_nominal);
-  const nominalLabel = `${item.source_prefix || ''}${
+  const cleanPrefix = formatCadTokens(item.source_prefix || '');
+  const nominalLabel = `${cleanPrefix}${
     item.source_nominal != null ? Number(item.source_nominal).toFixed(2) : '--'
   }`;
-  const detailText = item.hint_text || item.reason || null;
+  const detailText = formatCadTokens(item.hint_text || item.reason || '') || null;
 
   return (
     <div
@@ -506,7 +517,7 @@ function UnmatchedCaseRow({ item }: { item: V3CompanyUnmatchedCase }) {
             color: item.has_explicit_tol ? '#86efac' : '#a3a3a3',
           }}
         >
-          {item.tolerance_str || '一般公差'}
+          {formatCadTokens(item.tolerance_str) || '一般公差'}
         </span>
         {(item.dimension_category || item.source_role) && (
           <span style={{ color: '#a3a3a3' }}>
@@ -573,7 +584,7 @@ function UnmatchedCaseRow({ item }: { item: V3CompanyUnmatchedCase }) {
               fontWeight: 600,
             }}
           >
-            3D 最近值 {item.source_prefix || ''}
+            3D 最近值 {cleanPrefix}
             {Number(item.nearest_3d_nominal).toFixed(2)}
           </span>
         )}
@@ -603,6 +614,7 @@ function withRenderCacheBust(url: string | undefined, renderId: string): string 
 
 function V4PanZoomPane({
   src,
+  fallbackSrc,
   alt,
   resetKey,
   canvasBg,
@@ -610,18 +622,23 @@ function V4PanZoomPane({
   emptyText,
 }: {
   src: string;
+  fallbackSrc?: string;
   alt: string;
   resetKey: string;
   canvasBg: string;
   imgBg: string;
   emptyText?: string;
 }) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [zoomMode, setZoomMode] = useState<'fit' | 'actual'>('fit');
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState<boolean>(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [useFallback, setUseFallback] = useState<boolean>(false);
   const [loadErr, setLoadErr] = useState<boolean>(false);
+  const [containerSize, setContainerSize] = useState<{ w: number; h: number } | null>(null);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
 
   useEffect(() => {
     setZoomMode('fit');
@@ -630,11 +647,98 @@ function V4PanZoomPane({
   }, [resetKey]);
 
   useEffect(() => {
+    setUseFallback(false);
     setLoadErr(false);
-  }, [src]);
+    setNaturalSize(null);
+  }, [src, fallbackSrc]);
 
-  const isFitAtRest = zoomMode === 'fit' && zoom === 1 && pan.x === 0 && pan.y === 0;
-  const isActual100 = zoomMode === 'actual' && zoom === 1;
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w > 0 && h > 0) {
+        setContainerSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setZoom((z) => Math.min(8.0, Math.max(0.25, +(z * factor).toFixed(3))));
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  const effectiveSrc =
+    useFallback && fallbackSrc && fallbackSrc !== src ? fallbackSrc : src;
+  const isFitAtRest = zoomMode === 'fit' && Math.abs(zoom - 1) < 0.005 && pan.x === 0 && pan.y === 0;
+  const isActual100 = zoomMode === 'actual' && Math.abs(zoom - 1) < 0.005;
+
+  // Compute exact CSS pixel dimensions so Chromium re-rasterizes vector SVGs at true
+  // zoomed resolution (razor-sharp up to 800%) instead of scaling a low-res bitmap texture.
+  const imgStyle = useMemo<CSSProperties>(() => {
+    if (naturalSize && naturalSize.w > 0 && naturalSize.h > 0 && containerSize && containerSize.w > 0 && containerSize.h > 0) {
+      let baseW = naturalSize.w;
+      let baseH = naturalSize.h;
+      if (zoomMode === 'fit') {
+        const availW = Math.max(64, containerSize.w - 24);
+        const availH = Math.max(64, containerSize.h - 24);
+        const fitScale = Math.min(availW / naturalSize.w, availH / naturalSize.h);
+        baseW = naturalSize.w * fitScale;
+        baseH = naturalSize.h * fitScale;
+      }
+      return {
+        width: Math.max(1, Math.round(baseW * zoom)),
+        height: Math.max(1, Math.round(baseH * zoom)),
+        maxWidth: 'none',
+        maxHeight: 'none',
+        flexShrink: 0,
+        objectFit: 'contain',
+        transform: `translate(${pan.x}px, ${pan.y}px)`,
+        boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
+        background: imgBg,
+      };
+    }
+    if (zoomMode === 'fit') {
+      return {
+        maxWidth: '100%',
+        maxHeight: '100%',
+        width: 'auto',
+        height: 'auto',
+        objectFit: 'contain',
+        transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+        transformOrigin: 'center center',
+        boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
+        background: imgBg,
+      };
+    }
+    return {
+      maxWidth: 'none',
+      maxHeight: 'none',
+      width: 'auto',
+      height: 'auto',
+      flexShrink: 0,
+      transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+      transformOrigin: 'center center',
+      boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
+      background: imgBg,
+    };
+  }, [naturalSize, containerSize, zoomMode, zoom, pan.x, pan.y, imgBg]);
 
   return (
     <div
@@ -713,7 +817,12 @@ function V4PanZoomPane({
         </button>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.max(0.25, +(z - 0.25).toFixed(2)))}
+          onClick={() =>
+            setZoom((z) => {
+              const step = z > 2.0 ? 0.5 : 0.25;
+              return Math.max(0.25, +(z - step).toFixed(2));
+            })
+          }
           style={{
             background: '#262626',
             border: '1px solid #404040',
@@ -728,12 +837,17 @@ function V4PanZoomPane({
         >
           <ZoomOut size={12} />
         </button>
-        <span style={{ fontSize: 10, color: '#e5e5e5', minWidth: 38, textAlign: 'center', fontFamily: 'monospace' }}>
-          {zoomMode === 'fit' && zoom === 1 ? 'FIT' : `${Math.round(zoom * 100)}%`}
+        <span style={{ fontSize: 10, color: '#e5e5e5', minWidth: 40, textAlign: 'center', fontFamily: 'monospace' }}>
+          {zoomMode === 'fit' && Math.abs(zoom - 1) < 0.005 ? 'FIT' : `${Math.round(zoom * 100)}%`}
         </span>
         <button
           type="button"
-          onClick={() => setZoom((z) => Math.min(6.0, +(z + 0.25).toFixed(2)))}
+          onClick={() =>
+            setZoom((z) => {
+              const step = z >= 2.0 ? 0.5 : 0.25;
+              return Math.min(8.0, +(z + step).toFixed(2));
+            })
+          }
           style={{
             background: '#262626',
             border: '1px solid #404040',
@@ -744,18 +858,14 @@ function V4PanZoomPane({
             display: 'flex',
             alignItems: 'center',
           }}
-          title="放大"
+          title="放大（向量無失真最高 800%）"
         >
           <ZoomIn size={12} />
         </button>
       </div>
 
       <div
-        onWheel={(e) => {
-          e.preventDefault();
-          const delta = e.deltaY < 0 ? 0.18 : -0.18;
-          setZoom((z) => Math.min(6.0, Math.max(0.25, +(z + delta).toFixed(2))));
-        }}
+        ref={viewportRef}
         onMouseDown={(e) => {
           setDragging(true);
           setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
@@ -774,47 +884,37 @@ function V4PanZoomPane({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: zoomMode === 'fit' ? 12 : 0,
+          padding: zoomMode === 'fit' && !naturalSize ? 12 : 0,
           boxSizing: 'border-box',
           cursor: dragging ? 'grabbing' : 'grab',
           userSelect: 'none',
         }}
       >
-        {loadErr || !src ? (
+        {loadErr || !effectiveSrc ? (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, color: '#a3a3a3', fontSize: 12, padding: 16 }}>
             <AlertCircle size={18} color="#f59e0b" />
             <span>{emptyText || '無法載入此圖面預覽'}</span>
           </div>
         ) : (
           <img
-            src={src}
+            src={effectiveSrc}
             alt={alt}
             draggable={false}
-            onError={() => setLoadErr(true)}
-            style={
-              zoomMode === 'fit'
-                ? {
-                    maxWidth: '100%',
-                    maxHeight: '100%',
-                    width: 'auto',
-                    height: 'auto',
-                    objectFit: 'contain',
-                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                    transformOrigin: 'center center',
-                    boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
-                    background: imgBg,
-                  }
-                : {
-                    maxWidth: 'none',
-                    maxHeight: 'none',
-                    width: 'auto',
-                    height: 'auto',
-                    transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-                    transformOrigin: 'center center',
-                    boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
-                    background: imgBg,
-                  }
-            }
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+              }
+            }}
+            onError={() => {
+              if (!useFallback && fallbackSrc && fallbackSrc !== src) {
+                setUseFallback(true);
+                setNaturalSize(null);
+              } else {
+                setLoadErr(true);
+              }
+            }}
+            style={imgStyle}
           />
         )}
       </div>
@@ -826,12 +926,14 @@ function V4DrawingViewport2D({
   result,
   compareOptions = [],
   renderTheme,
+  isRendering = false,
   onChangeRenderTheme,
   onBackTo3D,
 }: {
   result: V3RenderResult;
   compareOptions?: V3CompareReferenceOption[];
   renderTheme: 'dark' | 'light';
+  isRendering?: boolean;
   onChangeRenderTheme: (theme: 'dark' | 'light') => void;
   onBackTo3D: () => void;
 }) {
@@ -856,31 +958,73 @@ function V4DrawingViewport2D({
       ? result.rendered_views
       : result.views || [];
 
-  const darkRawUrl =
+  const darkSvgUrl =
+    result.svg_dark_url ||
+    result.files.svg_dark ||
+    (result.render_theme !== 'light' ? result.svg_url || result.files.svg : undefined) ||
+    '';
+  const darkPngUrl =
     result.png_dark_url ||
     result.files.png_dark ||
-    (result.render_theme !== 'light' ? result.files.png : undefined) ||
+    (result.render_theme !== 'light' ? result.png_url || result.files.png : undefined) ||
     result.files.png ||
-    result.files.svg ||
     '';
-  const lightRawUrl =
+  const lightSvgUrl =
+    result.svg_light_url ||
+    result.files.svg_light ||
+    (result.render_theme === 'light' ? result.svg_url || result.files.svg : undefined) ||
+    '';
+  const lightPngUrl =
     result.png_light_url ||
     result.files.png_light ||
-    (result.render_theme === 'light' ? result.files.png : undefined) ||
+    (result.render_theme === 'light' ? result.png_url || result.files.png : undefined) ||
     result.files.png ||
-    result.files.svg ||
     '';
 
-  const activeSrc = withRenderCacheBust(
-    renderTheme === 'dark' ? darkRawUrl : lightRawUrl,
-    result.render_id,
-  );
+  const primaryRawUrl =
+    renderTheme === 'dark'
+      ? darkSvgUrl || darkPngUrl || result.svg_url || result.files.svg || ''
+      : lightSvgUrl || lightPngUrl || result.svg_url || result.files.svg || '';
+  const fallbackRawUrl = renderTheme === 'dark' ? darkPngUrl : lightPngUrl;
+
+  const activeSrc = withRenderCacheBust(primaryRawUrl, result.render_id);
+  const activeFallbackSrc =
+    fallbackRawUrl && fallbackRawUrl !== primaryRawUrl
+      ? withRenderCacheBust(fallbackRawUrl, result.render_id)
+      : undefined;
   const isDarkTheme = renderTheme === 'dark';
   const canvasBg = isDarkTheme ? '#0b0f14' : '#e5e7eb';
   const imgBg = isDarkTheme ? '#0b0f14' : '#ffffff';
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, background: '#0f0f0f' }}>
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', minHeight: 0, background: '#0f0f0f' }}>
+      {isRendering && (
+        <div
+          role="status"
+          style={{
+            position: 'absolute',
+            top: 52,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 25,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '7px 14px',
+            background: '#171717',
+            border: '1px solid #2563eb',
+            borderRadius: 4,
+            color: '#f5f5f5',
+            fontSize: 12,
+            fontWeight: 600,
+            boxShadow: '0 6px 18px rgba(0, 0, 0, 0.5)',
+            pointerEvents: 'none',
+          }}
+        >
+          <Loader2 size={14} color="#60a5fa" className="animate-spin" />
+          <span>正在重新生成多視圖 2D 工程圖...</span>
+        </div>
+      )}
       {/* Top 2D Preview Toolbar */}
       <div
         style={{
@@ -1139,6 +1283,7 @@ function V4DrawingViewport2D({
             </div>
             <V4PanZoomPane
               src={activeSrc}
+              fallbackSrc={activeFallbackSrc}
               alt="Engineering Drawing"
               resetKey={result.render_id}
               canvasBg={canvasBg}
@@ -1149,6 +1294,7 @@ function V4DrawingViewport2D({
       ) : (
         <V4PanZoomPane
           src={activeSrc}
+          fallbackSrc={activeFallbackSrc}
           alt="Engineering Drawing"
           resetKey={result.render_id}
           canvasBg={canvasBg}
@@ -1268,6 +1414,7 @@ export function V3AagWorkbenchPanel({
   isSubmittingModelReanalysis = false,
   hasMultiPartAssembly = false,
   onSelectFullAssembly,
+  onSwitchToFullAssembly,
   onBusyStateChange,
 }: Props) {
   const [stats, setStats] = useState<V3StatsResponse | null>(null);
@@ -1325,9 +1472,13 @@ export function V3AagWorkbenchPanel({
   const [isRendering, setIsRendering] = useState(false);
   const [renderResult, setRenderResult] = useState<V3RenderResult | null>(null);
   const [loadStageLabel, setLoadStageLabel] = useState<string | null>(null);
+  const [displaySurface, setDisplaySurface] = useState<'2d' | '3d'>('2d');
+  const [autoGenStep, setAutoGenStep] = useState<0 | 1 | 2 | 3>(0);
+  const [autoRouteNotice, setAutoRouteNotice] = useState<string | null>(null);
 
   // Per-part session cache, abort controller, sequence guard & live refs
   const partCacheRef = useRef<Map<string, PartCacheSnapshot>>(new Map());
+  const didAutoRouteAssemblyRef = useRef<Set<string>>(new Set());
   const cachedModelIdRef = useRef<string>('');
   const activeCacheKeyRef = useRef<string | null>(null);
   const prevCustomerIdRef = useRef<string>('');
@@ -1336,12 +1487,26 @@ export function V3AagWorkbenchPanel({
   const reqSeqRef = useRef<number>(0);
   const onBusyStateChangeRef = useRef(onBusyStateChange);
   onBusyStateChangeRef.current = onBusyStateChange;
+  const onSelectFullAssemblyRef = useRef(onSelectFullAssembly);
+  onSelectFullAssemblyRef.current = onSelectFullAssembly;
+  const onSwitchToFullAssemblyRef = useRef(onSwitchToFullAssembly);
+  onSwitchToFullAssemblyRef.current = onSwitchToFullAssembly;
+  const hasMultiPartAssemblyRef = useRef(hasMultiPartAssembly);
+  hasMultiPartAssemblyRef.current = hasMultiPartAssembly;
   const renderThemeRef = useRef(renderTheme);
   renderThemeRef.current = renderTheme;
   const simplifiedViewsRef = useRef(simplifiedViews);
   simplifiedViewsRef.current = simplifiedViews;
   const partNameRef = useRef(partName);
   partNameRef.current = partName;
+
+  const triggerFullAssemblySwitch = useCallback((force = false) => {
+    if (onSwitchToFullAssemblyRef.current) {
+      onSwitchToFullAssemblyRef.current({ force });
+    } else {
+      onSelectFullAssemblyRef.current?.();
+    }
+  }, []);
 
   const latestStateRef = useRef<PartCacheSnapshot>({
     analysis: null,
@@ -1430,6 +1595,13 @@ export function V3AagWorkbenchPanel({
   const [categoryFilter3D, setCategoryFilter3D] = useState<string>('all');
   const [pickedFaceIds, setPickedFaceIds] = useState<string[]>([]);
   const [livePickedPreview, setLivePickedPreview] = useState<V3DimensionIntent[]>([]);
+
+  const handleChangeInteractionMode = useCallback((mode: 'feature' | 'face_pick') => {
+    setInteractionMode(mode);
+    if (mode === 'face_pick') {
+      setDisplaySurface('3d');
+    }
+  }, []);
 
   // Right list filters
   const [listFilter, setListFilter] = useState<string>('all');
@@ -1523,6 +1695,13 @@ export function V3AagWorkbenchPanel({
         persistCurrentPartToCache();
       }
 
+      // Always enter 2D surface seamlessly on any part switch (never flash 3D viewer)
+      setDisplaySurface('2d');
+      setInteractionMode('feature');
+      if (partId !== '__full_assembly__' && partId !== '_full_assembly') {
+        setAutoRouteNotice(null);
+      }
+
       // Synchronous 0ms restore on per-part session cache hit
       if (!forceRefresh) {
         const cached = partCacheRef.current.get(cacheKey);
@@ -1535,7 +1714,9 @@ export function V3AagWorkbenchPanel({
           setCompanyApplyModal(null);
           setPickedFaceIds([]);
           setLivePickedPreview([]);
+          setAutoGenStep(0);
           setLoadStageLabel(null);
+          setAutoRouteNotice(null);
           setIsLoadingAnalysis(false);
           setIsLoadingMesh(false);
           setAnalysis(cached.analysis);
@@ -1605,7 +1786,8 @@ export function V3AagWorkbenchPanel({
       setMaterialProcess('UNSPECIFIED');
       setIsLoadingAnalysis(true);
       setIsLoadingMesh(true);
-      setLoadStageLabel('正在解析 3D 特徵...');
+      setAutoGenStep(1);
+      setLoadStageLabel(AUTO_GEN_STEPS[0].label);
 
       let res: V3AnalysisResponse;
       try {
@@ -1619,10 +1801,52 @@ export function V3AagWorkbenchPanel({
         setErrorMsg(extractApiError(err, 'V3 AAG 幾何分析失敗，請稍後再試。'));
         setIsLoadingAnalysis(false);
         setIsLoadingMesh(false);
+        setAutoGenStep(0);
         setLoadStageLabel(null);
+        setAutoRouteNotice(null);
         return;
       }
       if (isStale()) return;
+
+      // Smart Assembly Auto-Routing (Approved Decision A1):
+      // Runs at most ONCE per opened modelId. When a multi-part STEP opens on its initial
+      // leaf part and matches a company assembly drawing (similarity >= 0.80), route directly
+      // to [__full_assembly__] BEFORE wasting time rendering the incomplete single leaf part.
+      if (!forceRefresh && !didAutoRouteAssemblyRef.current.has(modelId)) {
+        didAutoRouteAssemblyRef.current.add(modelId);
+        const isLeafPart = partId !== '__full_assembly__' && partId !== '_full_assembly';
+        const canSwitchFullAssembly = Boolean(
+          onSwitchToFullAssemblyRef.current || onSelectFullAssemblyRef.current,
+        );
+        if (hasMultiPartAssemblyRef.current && isLeafPart && canSwitchFullAssembly) {
+          const topCompanyForHint = (res.similar_drawings || [])
+            .filter((sd) => sd.source_type === 'COMPANY_HISTORICAL')
+            .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
+          const hint = res.assembly_hint;
+          const shouldSuggestAssembly = Boolean(
+            hint && (hint.should_suggest_full_assembly ?? hint.recommended),
+          );
+          const hintSimilarity =
+            typeof hint?.similarity === 'number'
+              ? hint.similarity
+              : Number(topCompanyForHint?.similarity ?? 0);
+          if (shouldSuggestAssembly && hintSimilarity >= SMART_ASSEMBLY_AUTOROUTE_MIN_SIMILARITY) {
+            const simPct = Math.round(hintSimilarity * 100);
+            const refLabel = hint?.ref_drawing || topCompanyForHint?.drawing_file || '';
+            setAutoGenStep(2);
+            setLoadStageLabel('比對公司歷史圖庫並套用最佳參考...');
+            setAutoRouteNotice(
+              refLabel
+                ? `已命中高相似度組合件原圖 ${refLabel}（${simPct}%），自動切換至 [完整組合件] 生成 2D 工程圖。`
+                : `已命中高相似度組合件原圖（${simPct}%），自動切換至 [完整組合件] 生成 2D 工程圖。`,
+            );
+            setIsLoadingAnalysis(false);
+            setIsLoadingMesh(false);
+            triggerFullAssemblySwitch(true);
+            return;
+          }
+        }
+      }
 
       // Start loading face-indexed 3D mesh concurrently once STEP shape is cached on backend
       let resolvedMesh: V3FaceIndexedMesh | null = null;
@@ -1704,10 +1928,12 @@ export function V3AagWorkbenchPanel({
         )
         .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
 
+      setAutoGenStep(2);
+      setLoadStageLabel(AUTO_GEN_STEPS[1].label);
+
       if (topCompany && topCompany.drawing_file) {
         const topCompanySim = Number(topCompany.similarity ?? 0);
         const isFullTier = topCompanySim >= AUTO_APPLY_COMPANY_MIN_SIMILARITY;
-        setLoadStageLabel(isFullTier ? '套用最相似歷史圖面規則...' : '繼承參考視圖佈局...');
         try {
           const preview = await applyV3CompanyDrawing(
             {
@@ -1795,7 +2021,8 @@ export function V3AagWorkbenchPanel({
       let autoToastMsg: string | null = null;
       const selectedIntentsList = intents.filter((i) => finalSelectedIds.has(i.intent_id));
       if (selectedIntentsList.length > 0) {
-        setLoadStageLabel('正在自動生成 V4 工程圖...');
+        setAutoGenStep(3);
+        setLoadStageLabel(AUTO_GEN_STEPS[2].label);
         try {
           const selections = buildRenderSelections(selectedIntentsList, finalOverrides);
           const approvedCalloutsPayload = buildApprovedCalloutsPayload(
@@ -1881,9 +2108,11 @@ export function V3AagWorkbenchPanel({
         statusToast: autoToastMsg,
         v4Summary: { ...latestStateRef.current.v4Summary },
       });
+      setAutoGenStep(0);
       setLoadStageLabel(null);
+      setAutoRouteNotice(null);
     },
-    [modelId, partId, selectedCustomerId, persistCurrentPartToCache, clearToast, showToast],
+    [modelId, partId, selectedCustomerId, persistCurrentPartToCache, clearToast, showToast, triggerFullAssemblySwitch],
   );
 
   useEffect(() => {
@@ -2273,6 +2502,9 @@ export function V3AagWorkbenchPanel({
       setErrorMsg('請至少勾選 1 個特徵再執行出圖。');
       return;
     }
+    setDisplaySurface('2d');
+    setInteractionMode('feature');
+    setAutoGenStep(3);
     setIsRendering(true);
     setErrorMsg(null);
     try {
@@ -2324,6 +2556,7 @@ export function V3AagWorkbenchPanel({
       setErrorMsg(extractApiError(err, 'V3 出圖失敗（可能系統忙碌或維護中，請稍後重試）'));
     } finally {
       setIsRendering(false);
+      setAutoGenStep(0);
     }
   }, [
     allIntents,
@@ -2485,65 +2718,317 @@ export function V3AagWorkbenchPanel({
   const totalIncludedNotesBadge = v4Summary.includedNotes + approvedCalloutsCount;
   const totalPendingNotesBadge = v4Summary.pendingNotes + unapprovedCalloutsCount;
 
+  const cacheKeyForCurrentPart = modelId && partId ? `${modelId}::${partId}` : '';
+  const currentPartAnalysis =
+    analysis && analysis.model_id === modelId && analysis.part_id === partId
+      ? analysis
+      : null;
+  const currentPartRenderResult =
+    renderResult && renderResult.model_id === modelId && renderResult.part_id === partId
+      ? renderResult
+      : cacheKeyForCurrentPart
+        ? partCacheRef.current.get(cacheKeyForCurrentPart)?.renderResult ?? null
+        : null;
+  const isPartTransitioning = Boolean(
+    modelId && partId && activeCacheKeyRef.current !== cacheKeyForCurrentPart && !currentPartRenderResult,
+  );
+  const isGenerating2D =
+    isPartTransitioning ||
+    loadStageLabel !== null ||
+    isLoadingAnalysis ||
+    isApplyingDrawing ||
+    isRendering;
+  const effectiveAutoGenStep: 1 | 2 | 3 =
+    autoGenStep !== 0
+      ? autoGenStep
+      : isRendering
+        ? 3
+        : isApplyingDrawing
+          ? 2
+          : 1;
+
   return (
     <div style={{ display: 'flex', flex: 1, minHeight: 0, overflow: 'hidden', background: '#0f0f0f' }}>
-      {/* Center 3D / 2D Viewport */}
+      {/* Center 2D / 3D Viewport (Defaults strictly to 2D surface on part open/switch) */}
       <div style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', borderRight: '1px solid #262626' }}>
-        {!renderResult && loadStageLabel && (
+        {displaySurface === '3d' ? (
+          <>
+            {currentPartRenderResult && (
+              <button
+                type="button"
+                onClick={() => {
+                  setInteractionMode('feature');
+                  setDisplaySurface('2d');
+                }}
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  right: 12,
+                  zIndex: 25,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 11px',
+                  background: '#2563eb',
+                  border: '1px solid #2563eb',
+                  borderRadius: 4,
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
+                }}
+                title="返回已生成的 2D 工程圖預覽"
+              >
+                <FileText size={13} />
+                <span>返回 2D 圖面</span>
+              </button>
+            )}
+            <V3Viewport3D
+              mesh={mesh}
+              intents={allIntents}
+              selectedIntentIds={selectedIntentIds}
+              hoveredIntentId={hoveredIntentId}
+              categoryFilter={categoryFilter3D}
+              interactionMode={interactionMode}
+              pickedFaceIds={pickedFaceIds}
+              livePickedPreview={livePickedPreview}
+              isLoadingMesh={isLoadingMesh}
+              onChangeMode={handleChangeInteractionMode}
+              onChangeCategory={setCategoryFilter3D}
+              onHoverIntent={setHoveredIntentId}
+              onToggleIntent={handleToggleIntent}
+              onTogglePickFace={handleTogglePickFace}
+              onAddPreviewIntent={handleAddPreviewIntent}
+              onConfirmMeasureFaces={handleConfirmMeasureFaces}
+              onClearPickedFaces={() => { setPickedFaceIds([]); setLivePickedPreview([]); }}
+            />
+          </>
+        ) : currentPartRenderResult ? (
+          <V4DrawingViewport2D
+            result={currentPartRenderResult}
+            compareOptions={compareOptions}
+            renderTheme={renderTheme}
+            isRendering={isRendering}
+            onChangeRenderTheme={setRenderTheme}
+            onBackTo3D={() => setDisplaySurface('3d')}
+          />
+        ) : isGenerating2D ? (
           <div
             role="status"
             style={{
-              position: 'absolute',
-              top: 12,
-              left: '50%',
-              transform: 'translateX(-50%)',
-              zIndex: 25,
+              flex: 1,
               display: 'flex',
               alignItems: 'center',
-              gap: 8,
-              padding: '7px 14px',
-              background: '#171717',
-              border: '1px solid #2563eb',
-              borderRadius: 4,
-              color: '#e5e5e5',
-              fontSize: 12,
-              fontWeight: 600,
-              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.5)',
-              pointerEvents: 'none',
+              justifyContent: 'center',
+              padding: 24,
+              background: '#0f0f0f',
             }}
           >
-            <Loader2 size={14} color="#60a5fa" className="animate-spin" />
-            <span>{loadStageLabel}</span>
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 440,
+                background: '#171717',
+                border: '1px solid #262626',
+                borderRadius: 6,
+                padding: '22px 24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 16,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 4,
+                    background: '#172554',
+                    border: '1px solid #2563eb',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Loader2 size={18} color="#60a5fa" className="animate-spin" />
+                </div>
+                <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                    自動生成 2D 工程圖
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      color: '#a3a3a3',
+                      fontFamily: 'monospace',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {partName || partId}
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {AUTO_GEN_STEPS.map(({ step, label }) => {
+                  const isDone = step < effectiveAutoGenStep;
+                  const isActive = step === effectiveAutoGenStep;
+                  return (
+                    <div
+                      key={step}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: '9px 12px',
+                        borderRadius: 4,
+                        background: isActive ? '#172554' : isDone ? '#14291f' : '#262626',
+                        border: `1px solid ${isActive ? '#2563eb' : isDone ? '#16a34a' : '#333333'}`,
+                        color: isActive ? '#ffffff' : isDone ? '#86efac' : '#a3a3a3',
+                        fontSize: 12,
+                        fontWeight: isActive ? 600 : 500,
+                      }}
+                    >
+                      {isDone ? (
+                        <CheckCircle2 size={15} color="#22c55e" style={{ flexShrink: 0 }} />
+                      ) : isActive ? (
+                        <Loader2 size={15} color="#60a5fa" className="animate-spin" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <span
+                          style={{
+                            width: 15,
+                            height: 15,
+                            borderRadius: 3,
+                            background: '#171717',
+                            border: '1px solid #404040',
+                            color: '#737373',
+                            fontSize: 10,
+                            fontFamily: 'monospace',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {step}
+                        </span>
+                      )}
+                      <span>{label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {autoRouteNotice && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderRadius: 4,
+                    background: '#262626',
+                    border: '1px solid #2563eb',
+                    color: '#bfdbfe',
+                    fontSize: 11,
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <Layers size={14} color="#60a5fa" style={{ flexShrink: 0, marginTop: 1 }} />
+                  <span>{autoRouteNotice}</span>
+                </div>
+              )}
+            </div>
           </div>
-        )}
-        {renderResult ? (
-          <V4DrawingViewport2D
-            result={renderResult}
-            compareOptions={compareOptions}
-            renderTheme={renderTheme}
-            onChangeRenderTheme={setRenderTheme}
-            onBackTo3D={() => setRenderResult(null)}
-          />
         ) : (
-          <V3Viewport3D
-            mesh={mesh}
-            intents={allIntents}
-            selectedIntentIds={selectedIntentIds}
-            hoveredIntentId={hoveredIntentId}
-            categoryFilter={categoryFilter3D}
-            interactionMode={interactionMode}
-            pickedFaceIds={pickedFaceIds}
-            livePickedPreview={livePickedPreview}
-            isLoadingMesh={isLoadingMesh}
-            onChangeMode={setInteractionMode}
-            onChangeCategory={setCategoryFilter3D}
-            onHoverIntent={setHoveredIntentId}
-            onToggleIntent={handleToggleIntent}
-            onTogglePickFace={handleTogglePickFace}
-            onAddPreviewIntent={handleAddPreviewIntent}
-            onConfirmMeasureFaces={handleConfirmMeasureFaces}
-            onClearPickedFaces={() => { setPickedFaceIds([]); setLivePickedPreview([]); }}
-          />
+          <div
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+              background: '#0f0f0f',
+            }}
+          >
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 440,
+                background: '#171717',
+                border: '1px solid #333333',
+                borderRadius: 6,
+                padding: '22px 24px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+                <AlertCircle size={20} color="#f59e0b" style={{ flexShrink: 0, marginTop: 1 }} />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+                  <span style={{ fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                    2D 工程圖尚未完成生成
+                  </span>
+                  <span style={{ fontSize: 12, color: '#d4d4d4', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                    {errorMsg || '此零件尚未取得可顯示的 2D 工程圖，可重新執行自動生成或切換至 3D 檢視檢查特徵。'}
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (currentPartAnalysis && allIntents.length > 0 && selectedIntentIds.size > 0) {
+                      void handleRender();
+                    } else {
+                      void loadPartV3({ forceRefresh: true });
+                    }
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '7px 14px',
+                    background: '#2563eb',
+                    border: 'none',
+                    borderRadius: 4,
+                    color: '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={13} />
+                  <span>重新生成 2D 圖面</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisplaySurface('3d')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '7px 14px',
+                    background: '#262626',
+                    border: '1px solid #404040',
+                    borderRadius: 4,
+                    color: '#e5e5e5',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Box size={13} />
+                  <span>切換 3D 檢視</span>
+                </button>
+              </div>
+            </div>
+          </div>
         )}
       </div>
 
@@ -2917,10 +3402,10 @@ export function V3AagWorkbenchPanel({
                         )}
                     </div>
                   </div>
-                  {onSelectFullAssembly && (
+                  {(onSwitchToFullAssembly || onSelectFullAssembly) && (
                     <button
                       type="button"
-                      onClick={onSelectFullAssembly}
+                      onClick={() => triggerFullAssemblySwitch(false)}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
@@ -3457,9 +3942,9 @@ export function V3AagWorkbenchPanel({
                       />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>{it.name}</span>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>{formatCadTokens(it.name)}</span>
                           <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#93c5fd', fontWeight: 600 }}>
-                            {it.default_prefix || ''}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
+                            {formatCadTokens(it.default_prefix)}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
                           </span>
                           {cpkBadgeText && (
                             <span
@@ -3757,7 +4242,7 @@ export function V3AagWorkbenchPanel({
                                 </button>
                               </div>
                             )}
-                            <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{rec.reasoning}</div>
+                            <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{formatCadTokens(rec.reasoning)}</div>
 
                             {rec.alternatives && rec.alternatives.length > 0 && (
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -3776,7 +4261,7 @@ export function V3AagWorkbenchPanel({
                                       cursor: 'pointer',
                                     }}
                                   >
-                                    改用 {alt.tolerance_str}
+                                    改用 {formatCadTokens(alt.tolerance_str)}
                                   </button>
                                 ))}
                               </div>
@@ -3788,7 +4273,7 @@ export function V3AagWorkbenchPanel({
                                 {rec.reference_cases.slice(0, 3).map((rc, idx) => (
                                   <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#d4d4d4' }}>
                                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {rc.drawing_ref || rc.part_name} · {rc.nominal_value}mm → <strong style={{ color: '#93c5fd' }}>{rc.tolerance_str}</strong>
+                                      {rc.drawing_ref || rc.part_name} · {rc.nominal_value}mm → <strong style={{ color: '#93c5fd' }}>{formatCadTokens(rc.tolerance_str)}</strong>
                                     </span>
                                     {rc.drawing_ref && (
                                       <button
@@ -3820,19 +4305,19 @@ export function V3AagWorkbenchPanel({
           </div>
           </div>
 
-          {/* TAB 2 & TAB 3: V4 4-Tier Engineering Notes & 4-Status Derived Materials Panel (Mounted continuously for live tab badges) */}
-          {analysis && (
+          {/* TAB 2 & TAB 3: V4 4-Tier Engineering Notes & 4-Status Derived Materials Panel (Mounted only once analysis matches active part to guarantee 0 stale-key cache misses) */}
+          {currentPartAnalysis && (
             <div style={{ display: rightTab === 'dimensions' ? 'none' : 'flex', flexDirection: 'column', flex: 1 }}>
               <V4NotesAndDerivedPanel
                 key={`${modelId}:${partId}`}
                 modelId={modelId}
                 partId={partId}
                 partName={partName}
-                partFamily={analysis.classification?.part_family}
+                partFamily={currentPartAnalysis.classification?.part_family}
                 materialProcess={materialProcess}
                 referenceDrawingFile={appliedRefDrawing?.drawing_file || null}
-                similarDrawings={analysis.similar_drawings || []}
-                partBboxMm={analysis.aag_summary?.size || null}
+                similarDrawings={currentPartAnalysis.similar_drawings || []}
+                partBboxMm={currentPartAnalysis.aag_summary?.size || null}
                 selectedTolerances={selectedTolerancesForV4}
                 appliedDrawingNotes={appliedDrawingNotes}
                 onApplyDrawingNotes={setAppliedDrawingNotes}
@@ -4305,10 +4790,10 @@ export function V3AagWorkbenchPanel({
                               />
                               <div style={{ minWidth: 0 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                  <span style={{ fontWeight: 600, color: '#f5f5f5' }}>{m.intent_name}</span>
+                                  <span style={{ fontWeight: 600, color: '#f5f5f5' }}>{formatCadTokens(m.intent_name)}</span>
                                   <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>
                                     本件 {Number((m as any).model_nominal ?? (m as any).intent_nominal ?? 0).toFixed(2)}
-                                    {m.source_nominal != null ? ` ← 原圖 ${m.source_prefix || ''}${Number(m.source_nominal).toFixed(2)}` : ''}
+                                    {m.source_nominal != null ? ` ← 原圖 ${formatCadTokens(m.source_prefix)}${Number(m.source_nominal).toFixed(2)}` : ''}
                                   </span>
                                   {srcViewTag && (
                                     <span style={{ fontSize: 9, padding: '1px 4px', borderRadius: 2, background: '#1f2937', border: '1px solid #334155', color: '#cbd5e1', fontWeight: 600 }}>
@@ -4321,11 +4806,11 @@ export function V3AagWorkbenchPanel({
                                     </span>
                                   )}
                                 </div>
-                                {m.match_label && <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 1 }}>{m.match_label}</div>}
+                                {m.match_label && <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 1 }}>{formatCadTokens(m.match_label)}</div>}
                               </div>
                             </div>
                             <span style={{ fontFamily: 'monospace', fontSize: 10, padding: '2px 6px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: m.has_explicit_tol ? '#86efac' : '#a3a3a3', whiteSpace: 'nowrap' }}>
-                              {m.tolerance_str || formatV3Tolerance(m.tolerance_config)}
+                              {formatCadTokens(m.tolerance_str) || formatV3Tolerance(m.tolerance_config)}
                             </span>
                           </label>
                         );

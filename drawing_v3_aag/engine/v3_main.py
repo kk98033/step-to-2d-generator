@@ -36,7 +36,7 @@ from .tolerance_engine import (
     _tol_signature,
     format_tolerance_value,
 )
-from .v3_renderer import render_v3_drawing
+from .v3_renderer import refine_view_alignment_plan, render_v3_drawing
 from .view_alignment import align_3d_to_reference_views
 
 
@@ -2426,6 +2426,18 @@ class V3EngineService:
             ref_view_topology,
             classification=analysis.get("classification"),
         )
+        _ref_dxf_path = full_meta.get("dxf_path") or d_meta.get("dxf_path")
+        try:
+            view_alignment_plan = refine_view_alignment_plan(
+                shape,
+                aag,
+                view_alignment_plan,
+                ref_view_topology=ref_view_topology,
+                ref_dxf_path=_ref_dxf_path,
+                classification=analysis.get("classification"),
+            )
+        except Exception:
+            pass
         _sec_inf = str(ref_view_topology.get("section_inference") or "").strip()
         if not _sec_inf:
             for _rv in (ref_view_topology.get("views") or []):
@@ -2537,6 +2549,18 @@ class V3EngineService:
                             ref_vt,
                             classification=enriched_analysis.get("classification"),
                         )
+                    if eff_alignment_plan is not None and not eff_alignment_plan.get("phase_i1_refined"):
+                        try:
+                            eff_alignment_plan = refine_view_alignment_plan(
+                                shape,
+                                aag,
+                                eff_alignment_plan,
+                                ref_view_topology=ref_vt if isinstance(ref_vt, dict) else None,
+                                ref_dxf_path=ref_meta.get("dxf_path"),
+                                classification=enriched_analysis.get("classification"),
+                            )
+                        except Exception:
+                            pass
                     if eff_alignment_plan is not None and isinstance(ref_vt, dict) and not eff_alignment_plan.get("section_inference"):
                         _sec_inf_r = str(ref_vt.get("section_inference") or "").strip()
                         if not _sec_inf_r:

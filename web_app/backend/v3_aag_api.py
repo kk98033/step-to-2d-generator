@@ -521,6 +521,10 @@ def _compute_assembly_hint(
     if height_exceeds_115 and diam_matches:
         return {
             "recommended": True,
+            "should_suggest_full_assembly": True,
+            "similarity": round(top_sim, 4),
+            "is_assembly_drawing": bool(is_assembly_label),
+            "title_raw": title_raw or None,
             "reason": (
                 f"最相似原圖 {ref_drawing} 外徑相符（約 {ref_od_mm:.1f} mm），"
                 f"但原圖軸向總高 {ref_height_mm:.2f} mm 大於目前單一零件高度 {part_height_mm:.2f} mm"
@@ -532,10 +536,14 @@ def _compute_assembly_hint(
         }
 
     if is_assembly_label and part_height_mm > 0.0 and (
-        (ref_height_mm > 1.05 * part_height_mm) or (diam_matches and top_sim < 0.85)
+        (ref_height_mm > 1.05 * part_height_mm) or diam_matches
     ):
         return {
             "recommended": True,
+            "should_suggest_full_assembly": True,
+            "similarity": round(top_sim, 4),
+            "is_assembly_drawing": True,
+            "title_raw": title_raw or None,
             "reason": (
                 f"最相似原圖 {ref_drawing}"
                 + (f"（{title_raw}）" if title_raw else "")
@@ -780,6 +788,8 @@ def render_drawing_v3(
     for key, fname in (
         ("dxf", "v3_multiview.dxf"),
         ("svg", "v3_multiview.svg"),
+        ("svg_dark", "v3_multiview_dark.svg"),
+        ("svg_light", "v3_multiview_light.svg"),
         ("pdf", "v3_multiview.pdf"),
         ("png", "v3_multiview.png"),
         ("png_dark", "v3_multiview_dark.png"),
@@ -791,6 +801,9 @@ def render_drawing_v3(
 
     eff_theme = str(res.get("render_theme") or render_theme)
     rendered_views = list(res.get("rendered_views") or res.get("views") or [])
+    svg_dark_url = files_urls.get("svg_dark") or files_urls.get("svg") or ""
+    svg_light_url = files_urls.get("svg_light") or files_urls.get("svg") or ""
+    svg_url = files_urls.get("svg") or (svg_dark_url if eff_theme == "dark" else svg_light_url)
     png_dark_url = files_urls.get("png_dark") or files_urls.get("png") or ""
     png_light_url = files_urls.get("png_light") or files_urls.get("png") or ""
     png_url = files_urls.get("png") or (png_dark_url if eff_theme == "dark" else png_light_url)
@@ -803,6 +816,9 @@ def render_drawing_v3(
         "part_id": part_id,
         "part_name": str(body.get("part_name") or part_id),
         "files": files_urls,
+        "svg_url": svg_url,
+        "svg_dark_url": svg_dark_url,
+        "svg_light_url": svg_light_url,
         "png_url": png_url,
         "png_dark_url": png_dark_url,
         "png_light_url": png_light_url,

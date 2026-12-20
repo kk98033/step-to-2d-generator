@@ -80,6 +80,36 @@ def _project_point_6(
     return project_point_canonical(point, canonical_frame or DEFAULT_CANONICAL_FRAME, view_name)
 
 
+def apply_continuous_frame_roll(
+    frame: Mapping[str, Any],
+    roll_deg: float,
+) -> dict[str, Any]:
+    """Rotate a canonical frame's in-plane ``(ex, ey)`` axes around ``ez`` by arbitrary ``roll_deg``.
+
+    Uses the exact same right-handed sign convention as ``view_alignment.apply_frame_rotation``:
+    ``ex' = cos(t)*ex + sin(t)*ey``, ``ey' = -sin(t)*ex + cos(t)*ey``, ``ez' = ez``.
+    On ``front`` this rotates projected points by ``-roll_deg``; on ``back`` (mirrored X)
+    it rotates projected points by ``+roll_deg``.
+    """
+    ang = float(roll_deg or 0.0) % 360.0
+    if abs(ang) < 1e-6 or abs(ang - 360.0) < 1e-6:
+        return dict(frame)
+    ex, ey, ez, origin = _frame_axes(frame)
+    rad = math.radians(ang)
+    c, s = math.cos(rad), math.sin(rad)
+    ex_n = (c * ex[0] + s * ey[0], c * ex[1] + s * ey[1], c * ex[2] + s * ey[2])
+    ey_n = (-s * ex[0] + c * ey[0], -s * ex[1] + c * ey[1], -s * ex[2] + c * ey[2])
+    ex_u = _unit(ex_n)
+    ey_u = _unit(ey_n)
+    ez_u = _unit(ez)
+    out = dict(frame)
+    out["ex"] = [round(ex_u[0], 8), round(ex_u[1], 8), round(ex_u[2], 8)]
+    out["ey"] = [round(ey_u[0], 8), round(ey_u[1], 8), round(ey_u[2], 8)]
+    out["ez"] = [round(ez_u[0], 8), round(ez_u[1], 8), round(ez_u[2], 8)]
+    out["origin"] = [round(origin[0], 6), round(origin[1], 6), round(origin[2], 6)]
+    return out
+
+
 def _resolve_active_frame(
     shape: Any,
     aag: BRepAAG,
@@ -88,10 +118,10 @@ def _resolve_active_frame(
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Resolve ``(base_frame, active_frame, effective_plan)`` without EVER double-applying rotation.
 
-    ``view_alignment.align_3d_to_reference_views()`` returns ``canonical_axes`` ALREADY rotated by
-    ``flip_front_back`` and ``front_rot_deg``. When ``canonical_axes`` is present we use it directly;
-    only when a caller supplies ``flip_front_back``/``front_rot_deg`` WITHOUT ``canonical_axes`` do
-    we apply ``apply_frame_rotation()`` onto ``base_frame``.
+    ``view_alignment.align_3d_to_reference_views()`` (and ``refine_view_alignment_plan()``) returns
+    ``canonical_axes`` ALREADY rotated by ``flip_front_back``, ``front_rot_deg``, and ``front_roll_deg``.
+    When ``canonical_axes`` is present we use it directly; only when a caller supplies rotation flags
+    WITHOUT ``canonical_axes`` do we apply ``apply_frame_rotation()`` / ``apply_continuous_frame_roll()``.
     """
     ana = analysis if isinstance(analysis, Mapping) else {}
     classification = ana.get("classification") if isinstance(ana.get("classification"), Mapping) else None
@@ -114,14 +144,17 @@ def _resolve_active_frame(
             active_frame["origin"] = list(canon_axes["origin"])
         if eff_plan.get("orientation_kind"):
             active_frame["orientation_kind"] = eff_plan["orientation_kind"]
-    elif eff_plan and (bool(eff_plan.get("flip_front_back")) or int(eff_plan.get("front_rot_deg") or 0) % 360 != 0):
-        active_frame = apply_frame_rotation(
-            base_frame,
-            flip_front_back=bool(eff_plan.get("flip_front_back")),
-            front_rot_deg=int(eff_plan.get("front_rot_deg") or 0),
-        )
     else:
         active_frame = dict(base_frame)
+        if eff_plan and (bool(eff_plan.get("flip_front_back")) or int(eff_plan.get("front_rot_deg") or 0) % 360 != 0):
+            active_frame = apply_frame_rotation(
+                active_frame,
+                flip_front_back=bool(eff_plan.get("flip_front_back")),
+                front_rot_deg=int(eff_plan.get("front_rot_deg") or 0),
+            )
+        roll_f = float(eff_plan.get("front_roll_deg") or 0.0)
+        if abs(roll_f % 360.0) > 1e-4 and abs((roll_f % 360.0) - 360.0) > 1e-4:
+            active_frame = apply_continuous_frame_roll(active_frame, roll_f)
 
     return base_frame, active_frame, eff_plan
 
@@ -299,6 +332,20 @@ def _reproject_intent_for_frame(
                 sweep = (a1_new - a0_new) % 360.0
                 anc_new["angle_start_deg"] = round(a0_new, 3)
                 anc_new["angle_end_deg"] = round(a0_new + sweep, 3)
+            if isinstance(anc_new.get("candidate_ray_pairs"), (list, tuple)):
+                xf_pairs: list[list[float]] = []
+                for rp in anc_new["candidate_ray_pairs"]:
+                    if isinstance(rp, (list, tuple)) and len(rp) >= 2:
+                        pa_n = _xform_ang(float(rp[0]))
+                        pb_n = _xform_ang(float(rp[1]))
+                        if is_mirrored:
+                            pa_n, pb_n = pb_n, pa_n
+                        sw_p = (pb_n - pa_n) % 360.0
+                        if sw_p > 180.0:
+                            pa_n, pb_n = pb_n, pa_n
+                            sw_p = (pb_n - pa_n) % 360.0
+                        xf_pairs.append([round(pa_n, 4), round((pa_n + sw_p) % 360.0, 4)])
+                anc_new["candidate_ray_pairs"] = xf_pairs
             new_ancs[vn_a] = anc_new
 
     if new_ancs:
@@ -638,9 +685,18 @@ _LIGHT_THEME_PALETTE: dict[str, str] = {
 class _ThemedRenderContext(RenderContext):
     """Per-layer true-color RenderContext for authentic CAD dark & crisp light exports without mutating DXF."""
 
-    def __init__(self, doc: ezdxf.document.Drawing, palette: dict[str, str]):
+    def __init__(self, doc: ezdxf.document.Drawing, palette: dict[str, str], *, paper_scale: float = 1.0):
         super().__init__(doc)
         self._palette = palette
+        self._paper_scale = max(float(paper_scale or 1.0), 0.05)
+
+    def resolve_linetype_scale(self, entity: Any) -> float:
+        base = super().resolve_linetype_scale(entity)
+        # Compensate ezdxf PaperSpace VIEWPORT rendering dividing ModelSpace linetype patterns by paper_scale
+        # on top of our 1/paper_scale DXF linetype definitions, keeping dashes 100% uniform in paper mm across all scales!
+        if abs(self._paper_scale - 1.0) > 1e-4 and int(entity.dxf.get("paperspace", 0) or 0) == 0:
+            return base * (self._paper_scale * self._paper_scale)
+        return base
 
     def resolve_all(self, entity: Any, *, state: Any = None):
         props = super().resolve_all(entity)
@@ -661,15 +717,16 @@ def _export_themed_artifacts(
     png_path: Path,
     *,
     theme: str = "dark",
-    dpi: int = 150,
+    dpi: int = 300,
     png_scale: float | None = None,
+    paper_scale: float = 1.0,
 ) -> bool:
     """Render PaperSpace sheet with authentic CAD dark or light palette to SVG -> vector PDF -> crisp PNG."""
     is_dark = str(theme or "dark").strip().lower() != "light"
     bg_hex = "#0b0f14" if is_dark else "#ffffff"
     palette = _DARK_THEME_PALETTE if is_dark else _LIGHT_THEME_PALETTE
 
-    ctx = _ThemedRenderContext(doc, palette)
+    ctx = _ThemedRenderContext(doc, palette, paper_scale=paper_scale)
     cfg = ez_draw_config.Configuration(
         background_policy=ez_draw_config.BackgroundPolicy.CUSTOM,
         custom_bg_color=bg_hex,
@@ -705,7 +762,7 @@ def _export_themed_artifacts(
 
             fig = plt.figure(figsize=(16.54, 11.69), facecolor=bg_hex)
             ax = fig.add_axes([0, 0, 1, 1], facecolor=bg_hex)
-            Frontend(_ThemedRenderContext(doc, palette), MatplotlibBackend(ax), config=cfg).draw_layout(sheet, finalize=True)
+            Frontend(_ThemedRenderContext(doc, palette, paper_scale=paper_scale), MatplotlibBackend(ax), config=cfg).draw_layout(sheet, finalize=True)
             ax.autoscale()
             ax.set_aspect("equal", adjustable="box")
             ax.axis("off")
@@ -742,7 +799,7 @@ def _export_themed_artifacts(
 
             fig = plt.figure(figsize=(16.54, 11.69), facecolor=bg_hex)
             ax = fig.add_axes([0, 0, 1, 1], facecolor=bg_hex)
-            Frontend(_ThemedRenderContext(doc, palette), MatplotlibBackend(ax), config=cfg).draw_layout(sheet, finalize=True)
+            Frontend(_ThemedRenderContext(doc, palette, paper_scale=paper_scale), MatplotlibBackend(ax), config=cfg).draw_layout(sheet, finalize=True)
             ax.autoscale()
             ax.set_aspect("equal", adjustable="box")
             ax.axis("off")
@@ -772,13 +829,14 @@ def _setup_v3_document(paper_scale: float) -> ezdxf.document.Drawing:
     # Scale linetype dash patterns inversely with paper_scale so dashes look uniform on A3 paper
     lt_scale = 1.0 / max(paper_scale, 0.05)
     for name, desc, pattern in (
-        ("V3_DASHED", "Hidden dashed line", [3.6 * lt_scale, 2.2 * lt_scale, -1.4 * lt_scale]),
+        ("V3_DASHED", "Hidden dashed line", [4.6 * lt_scale, 2.6 * lt_scale, -2.0 * lt_scale]),
         ("V3_CENTER", "Center dash-dot line", [11.0 * lt_scale, 6.5 * lt_scale, -1.5 * lt_scale, 1.5 * lt_scale, -1.5 * lt_scale]),
+        ("V3_CENTER_PITCH", "Pitch circle center dash-dot line", [7.6 * lt_scale, 4.4 * lt_scale, -1.1 * lt_scale, 1.0 * lt_scale, -1.1 * lt_scale]),
     ):
         if name not in doc.linetypes:
             doc.linetypes.add(name, pattern=pattern, description=desc)
 
-    pitch_ltype = "CENTER2" if "CENTER2" in doc.linetypes else "V3_CENTER"
+    pitch_ltype = "V3_CENTER_PITCH" if "V3_CENTER_PITCH" in doc.linetypes else "V3_CENTER"
     # Industrial CAD layers (ACI colors for AutoCAD + themed true-color overrides for PNG/PDF exports)
     layer_specs = [
         ("VISIBLE", 7, "CONTINUOUS", 35),
@@ -3050,6 +3108,817 @@ def _build_universal_section_view(
         return None
 
 
+def _circ_dist_deg(a: float, b: float) -> float:
+    d = abs(float(a) - float(b)) % 360.0
+    return min(d, 360.0 - d)
+
+
+def _polygon_area_and_centroid(pts: Sequence[Sequence[float]]) -> tuple[float, float, float]:
+    """Compute unsigned area and centroid ``(area, cx, cy)`` of a 2D polygon via shoelace formula."""
+    n = len(pts)
+    if n == 0:
+        return (0.0, 0.0, 0.0)
+    if n < 3:
+        cx = sum(float(p[0]) for p in pts) / n
+        cy = sum(float(p[1]) for p in pts) / n
+        return (0.0, cx, cy)
+    a2 = 0.0
+    cx_acc = 0.0
+    cy_acc = 0.0
+    for i in range(n):
+        x0, y0 = float(pts[i][0]), float(pts[i][1])
+        x1, y1 = float(pts[(i + 1) % n][0]), float(pts[(i + 1) % n][1])
+        cross = x0 * y1 - x1 * y0
+        a2 += cross
+        cx_acc += (x0 + x1) * cross
+        cy_acc += (y0 + y1) * cross
+    if abs(a2) > 1e-8:
+        area = 0.5 * abs(a2)
+        cx = cx_acc / (3.0 * a2)
+        cy = cy_acc / (3.0 * a2)
+        return (area, cx, cy)
+    cx = sum(float(p[0]) for p in pts) / n
+    cy = sum(float(p[1]) for p in pts) / n
+    return (0.0, cx, cy)
+
+
+def _compute_section_wall_mass_yc(sec_data: Mapping[str, Any] | None) -> float | None:
+    """Compute area-weighted normalized vertical centroid ``yc in [0, 1]`` of a 3D section cut's solid walls.
+
+    Uses true shoelace polygon area of ``hatch_loops`` (immune to curved fillet vertex density)
+    so closed hub domes / cup bases concentrate mass unmistakably toward their physical side
+    while open cavities stay empty. Falls back to length-weighted ``section_core_visible`` edges.
+    """
+    if not isinstance(sec_data, Mapping) or not sec_data.get("bbox"):
+        return None
+    sx0, sy0, sx1, sy1 = [float(v) for v in sec_data["bbox"]]
+    sh = max(sy1 - sy0, 1e-6)
+    loops = sec_data.get("hatch_loops") or []
+    w_sum = 0.0
+    wy_sum = 0.0
+    for lp in loops:
+        if not lp or len(lp) < 3:
+            continue
+        area, _cx, cy = _polygon_area_and_centroid(lp)
+        if area > 1e-4:
+            w_sum += area
+            wy_sum += area * cy
+    if w_sum > 1e-4:
+        return max(0.0, min(1.0, ((wy_sum / w_sum) - sy0) / sh))
+
+    # Fallback: perimeter/length-weighted centroid of section_core_visible
+    core_edges = sec_data.get("section_core_visible") or sec_data.get("visible") or []
+    l_sum = 0.0
+    ly_sum = 0.0
+    for e in core_edges:
+        et = e.get("type")
+        if et == "line" and e.get("p1") and e.get("p2"):
+            p1, p2 = e["p1"], e["p2"]
+            seg_l = math.hypot(float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1]))
+            l_sum += seg_l
+            ly_sum += seg_l * 0.5 * (float(p1[1]) + float(p2[1]))
+        elif et == "polyline" and e.get("points"):
+            pts = e["points"]
+            for p1, p2 in zip(pts, pts[1:]):
+                seg_l = math.hypot(float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1]))
+                l_sum += seg_l
+                ly_sum += seg_l * 0.5 * (float(p1[1]) + float(p2[1]))
+    if l_sum > 1e-4:
+        return max(0.0, min(1.0, ((ly_sum / l_sum) - sy0) / sh))
+    return None
+
+
+def _smooth_polar_hist(hist: Sequence[float]) -> list[float]:
+    n = len(hist)
+    if n == 0:
+        return []
+    return [
+        0.25 * float(hist[(i - 1) % n]) + 0.50 * float(hist[i]) + 0.25 * float(hist[(i + 1) % n])
+        for i in range(n)
+    ]
+
+
+def _compute_3d_polar_histogram(
+    edges: Sequence[Mapping[str, Any]],
+    bbox_2d: Sequence[float],
+) -> list[float]:
+    """Compute a 360-bin (1° resolution) radial-feature polar histogram for rotational roll correlation."""
+    bx0, by0, bx1, by1 = [float(v) for v in bbox_2d]
+    cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+    r_out = 0.5 * max(bx1 - bx0, by1 - by0, 1e-6)
+    r_min = 0.14 * r_out
+    r_max = 0.99 * r_out
+    hist = [0.0] * 360
+
+    def _add_pt(px: float, py: float, w: float = 1.0) -> None:
+        r = math.hypot(px - cx, py - cy)
+        if r_min <= r <= r_max:
+            ang = int(round(math.degrees(math.atan2(py - cy, px - cx)))) % 360
+            hist[ang] += w
+
+    for e in edges:
+        et = e.get("type")
+        if et == "line" and e.get("p1") and e.get("p2"):
+            p1, p2 = e["p1"], e["p2"]
+            dx, dy = float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1])
+            seg_l = math.hypot(dx, dy)
+            if seg_l < 1e-4:
+                continue
+            mx, my = 0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))
+            rm = math.hypot(mx - cx, my - cy)
+            rad_align = abs((dx * (mx - cx) + dy * (my - cy)) / max(seg_l * rm, 1e-9)) if rm > 1e-4 else 0.0
+            w = 2.0 if rad_align >= 0.85 else 1.0
+            _add_pt(float(p1[0]), float(p1[1]), w)
+            _add_pt(mx, my, w)
+            _add_pt(float(p2[0]), float(p2[1]), w)
+        elif et == "arc" and e.get("center") and e.get("radius"):
+            ec = e["center"]
+            er = float(e["radius"])
+            a0 = float(e.get("start_angle") or 0.0)
+            a1 = float(e.get("end_angle") or 360.0)
+            sw = (a1 - a0) % 360.0
+            if sw > 350.0:
+                continue  # Axisymmetric full circles carry zero rotational roll information
+            steps = max(3, min(16, int(sw / 12.0) + 1))
+            for k in range(steps + 1):
+                ak = math.radians(a0 + sw * k / steps)
+                _add_pt(float(ec[0]) + er * math.cos(ak), float(ec[1]) + er * math.sin(ak), 0.7)
+        elif et == "polyline" and e.get("points"):
+            pts = e["points"]
+            stride = max(1, len(pts) // 24)
+            for pt in pts[::stride]:
+                _add_pt(float(pt[0]), float(pt[1]), 0.8)
+    return _smooth_polar_hist(hist)
+
+
+def _extract_hlr_circle_visibility(
+    vis_edges: Sequence[Mapping[str, Any]],
+    hid_edges: Sequence[Mapping[str, Any]],
+) -> tuple[list[float], list[float]]:
+    """Extract distinct radii ``(visible_radii, hidden_only_radii)`` from OpenCASCADE HLR edges.
+
+    Groups full circles and large arcs (total angular coverage >= 120° at a radius) so
+    interior cavities occluded behind a closed wall appear cleanly in ``hidden_only_radii``.
+    """
+    def _collect_radii(edge_list: Sequence[Mapping[str, Any]]) -> list[float]:
+        # Cluster radii within 0.15 mm and accumulate angular coverage
+        buckets: list[list[float]] = []  # [r_sum, count, ang_sum]
+        for e in edge_list:
+            et = e.get("type")
+            if et == "circle" and e.get("radius"):
+                r = float(e["radius"])
+                ang = 360.0
+            elif et == "arc" and e.get("radius"):
+                r = float(e["radius"])
+                a0 = float(e.get("start_angle") or 0.0)
+                a1 = float(e.get("end_angle") or 0.0)
+                ang = (a1 - a0) % 360.0
+                if ang < 1.0:
+                    ang = 360.0
+            else:
+                continue
+            if r <= 0.35:
+                continue
+            placed = False
+            for b in buckets:
+                if abs(r - (b[0] / b[1])) <= max(0.18, 0.015 * r):
+                    b[0] += r
+                    b[1] += 1.0
+                    b[2] += ang
+                    placed = True
+                    break
+            if not placed:
+                buckets.append([r, 1.0, ang])
+        return sorted(round(b[0] / b[1], 3) for b in buckets if b[2] >= 120.0)
+
+    vis_r = _collect_radii(vis_edges)
+    hid_r = _collect_radii(hid_edges)
+    hid_only = [
+        rh for rh in hid_r
+        if not any(abs(rh - rv) <= max(0.25, 0.02 * rh) for rv in vis_r)
+    ]
+    return vis_r, hid_only
+
+
+def _parse_dxf_dim_pattern_count(raw_text: str) -> int:
+    txt = str(raw_text or "").strip()
+    m = re.match(r"^[\(\（]?\s*(\d{1,2})\s*[-xX×*]", txt)
+    if m:
+        val = int(m.group(1))
+        if 2 <= val <= 60:
+            return val
+    return 1
+
+
+def extract_reference_dxf_alignment_hints(
+    dxf_path: str | Path | None,
+    ref_view_topology: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Universally extract 2D geometric alignment hints from a reference DXF drawing.
+
+    Extracts:
+      - ``front_circle_visibility``: ``visible_radii`` vs ``hidden_radii`` inside GT ``front`` view
+      - ``section_hatch_yc``: area-weighted normalized ``[0, 1]`` Y centroid of HATCH material in GT ``section``
+      - ``polar_histograms``: 360-bin (1°) radial-feature polar histograms for GT ``front`` / ``back``
+      - ``angular_rays_by_view``: exact GT angular dimension ray pairs ``(a0, a1, span, pattern_count, text_clock_deg)``
+      - ``center_circles_by_view``: radii of ``CENTER``-linetype pitch circles per GT view
+    """
+    if not dxf_path:
+        return {}
+    p_dxf = Path(dxf_path)
+    if not p_dxf.is_file():
+        return {}
+
+    try:
+        doc = ezdxf.readfile(str(p_dxf))
+    except Exception:
+        return {}
+
+    # Collect view bboxes by canonical view name
+    view_bboxes: dict[str, tuple[float, float, float, float]] = {}
+    if isinstance(ref_view_topology, Mapping):
+        for entry in (ref_view_topology.get("views") or []):
+            if not isinstance(entry, Mapping):
+                continue
+            vt = "section" if entry.get("is_section") else str(entry.get("view_type") or "").strip().lower()
+            bb = entry.get("bbox")
+            if vt in CANONICAL_VIEWS and isinstance(bb, (list, tuple)) and len(bb) == 4:
+                if vt not in view_bboxes:
+                    view_bboxes[vt] = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+        vb_map = ref_view_topology.get("view_bboxes")
+        if isinstance(vb_map, Mapping):
+            for vt_k, bb in vb_map.items():
+                vt = str(vt_k).strip().lower()
+                if vt in CANONICAL_VIEWS and vt not in view_bboxes and isinstance(bb, (list, tuple)) and len(bb) == 4:
+                    view_bboxes[vt] = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+
+    if not view_bboxes:
+        return {}
+
+    msp = doc.modelspace()
+    layer_lt_map: dict[str, str] = {}
+    for lyr in doc.layers:
+        try:
+            layer_lt_map[str(lyr.dxf.name).upper()] = str(lyr.dxf.get("linetype", "CONTINUOUS") or "CONTINUOUS").upper()
+        except Exception:
+            continue
+
+    def _eff_layer_lt(ent: Any) -> tuple[str, str]:
+        lyr = str(getattr(ent.dxf, "layer", "0") or "0").upper()
+        lt = str(ent.dxf.get("linetype", "BYLAYER") or "BYLAYER").upper()
+        if lt in ("BYLAYER", "BYBLOCK", ""):
+            lt = layer_lt_map.get(lyr, "CONTINUOUS")
+        return lyr, lt
+
+    def _is_non_geom_layer(lyr_u: str) -> bool:
+        return any(
+            tok in lyr_u
+            for tok in ("DIM", "TEXT", "NOTE", "TITLE", "BORDER", "FRAME", "圖框", "標註", "文字")
+        )
+
+    def _is_center_entity(lyr_u: str, lt_u: str) -> bool:
+        return ("CENTER" in lt_u) or (lyr_u in ("CEN", "CENTER", "CENTER_PITCH", "CENTERLINE"))
+
+    def _is_hidden_entity(lyr_u: str, lt_u: str) -> bool:
+        return any(tok in lt_u for tok in ("HIDDEN", "DASH")) or ("HID" in lyr_u)
+
+    def _pt_in_bb(px: float, py: float, bb: tuple[float, float, float, float], pad: float = 1.5) -> bool:
+        return (bb[0] - pad <= px <= bb[2] + pad) and (bb[1] - pad <= py <= bb[3] + pad)
+
+    # Flatten top-level entities + INSERT virtual entities once
+    all_ents: list[Any] = []
+    for e in msp:
+        t = e.dxftype()
+        if t == "INSERT":
+            try:
+                for ve in e.virtual_entities():
+                    all_ents.append(ve)
+            except Exception:
+                continue
+        else:
+            all_ents.append(e)
+
+    # 1. Compute accurate circle centers for circular views (front/back)
+    view_centers: dict[str, tuple[float, float]] = {}
+    for vt, bb in view_bboxes.items():
+        view_centers[vt] = (0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3]))
+
+    # 2. Front circle visibility (visible vs hidden) & center pitch circles per view
+    front_vis_r: list[float] = []
+    front_hid_r: list[float] = []
+    center_circles_by_view: dict[str, list[float]] = {}
+    polar_raw: dict[str, list[float]] = {}
+    for vt in ("front", "back"):
+        if vt in view_bboxes:
+            polar_raw[vt] = [0.0] * 360
+
+    # Refine view center on front/back using largest concentric circles inside bbox
+    for vt in ("front", "back"):
+        bb = view_bboxes.get(vt)
+        if not bb:
+            continue
+        r_max_bb = 0.52 * max(bb[2] - bb[0], bb[3] - bb[1], 1.0)
+        best_c: tuple[float, float, float] | None = None
+        for e in all_ents:
+            if e.dxftype() == "CIRCLE":
+                lyr_u, lt_u = _eff_layer_lt(e)
+                if _is_non_geom_layer(lyr_u):
+                    continue
+                cx_e, cy_e, r_e = float(e.dxf.center.x), float(e.dxf.center.y), float(e.dxf.radius)
+                if _pt_in_bb(cx_e, cy_e, bb, pad=1.0) and 0.15 * r_max_bb <= r_e <= r_max_bb:
+                    if best_c is None or r_e > best_c[0]:
+                        best_c = (r_e, cx_e, cy_e)
+        if best_c is not None:
+            view_centers[vt] = (best_c[1], best_c[2])
+
+    for e in all_ents:
+        t = e.dxftype()
+        if t == "DIMENSION":
+            continue
+        lyr_u, lt_u = _eff_layer_lt(e)
+        if _is_non_geom_layer(lyr_u):
+            continue
+        is_cen = _is_center_entity(lyr_u, lt_u)
+        is_hid = _is_hidden_entity(lyr_u, lt_u)
+
+        if t in ("CIRCLE", "ARC"):
+            try:
+                cx_e, cy_e, r_e = float(e.dxf.center.x), float(e.dxf.center.y), float(e.dxf.radius)
+            except Exception:
+                continue
+            if r_e <= 0.35:
+                continue
+            sw_e = 360.0
+            if t == "ARC":
+                sw_e = (float(e.dxf.end_angle) - float(e.dxf.start_angle)) % 360.0
+                if sw_e < 1.0:
+                    sw_e = 360.0
+            for vt in ("front", "back"):
+                bb = view_bboxes.get(vt)
+                if not bb or not _pt_in_bb(cx_e, cy_e, bb, pad=1.5):
+                    continue
+                r_max_bb = 0.55 * max(bb[2] - bb[0], bb[3] - bb[1], 1.0)
+                if r_e > r_max_bb:
+                    continue
+                if is_cen and t == "CIRCLE":
+                    cc_list = center_circles_by_view.setdefault(vt, [])
+                    if not any(abs(r_e - prev_r) <= 0.15 for prev_r in cc_list):
+                        cc_list.append(round(r_e, 3))
+                elif vt == "front" and not is_cen and sw_e >= 120.0:
+                    if is_hid:
+                        if not any(abs(r_e - prev_r) <= 0.15 for prev_r in front_hid_r):
+                            front_hid_r.append(round(r_e, 3))
+                    else:
+                        if not any(abs(r_e - prev_r) <= 0.15 for prev_r in front_vis_r):
+                            front_vis_r.append(round(r_e, 3))
+            if t == "ARC" and not is_cen and sw_e <= 350.0:
+                for vt in ("front", "back"):
+                    bb = view_bboxes.get(vt)
+                    if not bb or not _pt_in_bb(cx_e, cy_e, bb, pad=1.5):
+                        continue
+                    vcx, vcy = view_centers[vt]
+                    r_out = 0.5 * max(bb[2] - bb[0], bb[3] - bb[1], 1e-6)
+                    a0 = float(e.dxf.start_angle)
+                    steps = max(3, min(16, int(sw_e / 12.0) + 1))
+                    for k in range(steps + 1):
+                        ak = math.radians(a0 + sw_e * k / steps)
+                        px = cx_e + r_e * math.cos(ak)
+                        py = cy_e + r_e * math.sin(ak)
+                        rr = math.hypot(px - vcx, py - vcy)
+                        if 0.14 * r_out <= rr <= 0.99 * r_out:
+                            ang = int(round(math.degrees(math.atan2(py - vcy, px - vcx)))) % 360
+                            polar_raw[vt][ang] += 0.7
+        elif t == "LINE" and not is_cen:
+            try:
+                p1, p2 = e.dxf.start, e.dxf.end
+                mx, my = 0.5 * (float(p1.x) + float(p2.x)), 0.5 * (float(p1.y) + float(p2.y))
+            except Exception:
+                continue
+            for vt in ("front", "back"):
+                bb = view_bboxes.get(vt)
+                if not bb or not _pt_in_bb(mx, my, bb, pad=1.5):
+                    continue
+                vcx, vcy = view_centers[vt]
+                r_out = 0.5 * max(bb[2] - bb[0], bb[3] - bb[1], 1e-6)
+                dx, dy = float(p2.x) - float(p1.x), float(p2.y) - float(p1.y)
+                seg_l = math.hypot(dx, dy)
+                if seg_l < 1e-4:
+                    continue
+                rm = math.hypot(mx - vcx, my - vcy)
+                rad_align = abs((dx * (mx - vcx) + dy * (my - vcy)) / max(seg_l * rm, 1e-9)) if rm > 1e-4 else 0.0
+                w = 2.0 if rad_align >= 0.85 else 1.0
+                for px, py in ((float(p1.x), float(p1.y)), (mx, my), (float(p2.x), float(p2.y))):
+                    rr = math.hypot(px - vcx, py - vcy)
+                    if 0.14 * r_out <= rr <= 0.99 * r_out:
+                        ang = int(round(math.degrees(math.atan2(py - vcy, px - vcx)))) % 360
+                        polar_raw[vt][ang] += w
+        elif t == "SPLINE" and not is_cen:
+            try:
+                spts = [(float(p.x), float(p.y)) for p in list(e.flattening(1.2))]
+            except Exception:
+                spts = []
+            if not spts:
+                continue
+            mid_s = spts[len(spts) // 2]
+            for vt in ("front", "back"):
+                bb = view_bboxes.get(vt)
+                if not bb or not _pt_in_bb(mid_s[0], mid_s[1], bb, pad=1.5):
+                    continue
+                vcx, vcy = view_centers[vt]
+                r_out = 0.5 * max(bb[2] - bb[0], bb[3] - bb[1], 1e-6)
+                stride = max(1, len(spts) // 20)
+                for px, py in spts[::stride]:
+                    rr = math.hypot(px - vcx, py - vcy)
+                    if 0.14 * r_out <= rr <= 0.99 * r_out:
+                        ang = int(round(math.degrees(math.atan2(py - vcy, px - vcx)))) % 360
+                        polar_raw[vt][ang] += 0.8
+
+    # 3. Section HATCH area-weighted vertical centroid
+    section_hatch_yc: float | None = None
+    sec_bb = view_bboxes.get("section")
+    if sec_bb is not None:
+        sbx0, sby0, sbx1, sby1 = sec_bb
+        sbh = max(sby1 - sby0, 1e-6)
+        w_sum_h = 0.0
+        wy_sum_h = 0.0
+        v_ys_h: list[float] = []
+        for e in all_ents:
+            if e.dxftype() != "HATCH":
+                continue
+            try:
+                for pth in e.paths:
+                    pts_p: list[tuple[float, float]] = []
+                    if hasattr(pth, "vertices") and pth.vertices:
+                        pts_p = [(float(v[0]), float(v[1])) for v in pth.vertices]
+                    elif hasattr(pth, "edges") and pth.edges:
+                        for ed in pth.edges:
+                            st = getattr(ed, "start", None)
+                            if st is not None:
+                                pts_p.append((float(st[0]), float(st[1])))
+                            en = getattr(ed, "end", None)
+                            if en is not None:
+                                pts_p.append((float(en[0]), float(en[1])))
+                    if not pts_p:
+                        continue
+                    in_pts = [p for p in pts_p if _pt_in_bb(p[0], p[1], sec_bb, pad=2.0)]
+                    if len(in_pts) < max(2, len(pts_p) // 2):
+                        continue
+                    area_p, _cx_p, cy_p = _polygon_area_and_centroid(pts_p)
+                    if area_p > 1e-4:
+                        w_sum_h += area_p
+                        wy_sum_h += area_p * cy_p
+                    for _px, py in in_pts:
+                        v_ys_h.append(py)
+            except Exception:
+                continue
+        if w_sum_h > 1e-4:
+            section_hatch_yc = round(max(0.0, min(1.0, ((wy_sum_h / w_sum_h) - sby0) / sbh)), 4)
+        elif v_ys_h:
+            section_hatch_yc = round(max(0.0, min(1.0, ((sum(v_ys_h) / len(v_ys_h)) - sby0) / sbh)), 4)
+
+    # 4. Extract GT angular dimension ray pairs per circular view
+    angular_rays_by_view: dict[str, list[dict[str, Any]]] = {}
+    for e in all_ents:
+        if e.dxftype() != "DIMENSION":
+            continue
+        dtype = int(getattr(e, "dimtype", 0)) & 7
+        if dtype not in (2, 5):
+            continue
+        try:
+            dp = getattr(e.dxf, "defpoint", None)
+            dp2 = getattr(e.dxf, "defpoint2", None)
+            dp3 = getattr(e.dxf, "defpoint3", None)
+            dp4 = getattr(e.dxf, "defpoint4", None)
+            dp5 = getattr(e.dxf, "defpoint5", None)
+            tm = getattr(e.dxf, "text_midpoint", None)
+            raw_txt = str(e.dxf.get("text", "") or "")
+        except Exception:
+            continue
+        probe_pts = [p for p in (dp2, dp3, dp4, dp, dp5, tm) if p is not None]
+        if not probe_pts:
+            continue
+        # Match to nearest circular GT view (front/back) whose center is closest to the angular lines/vertex
+        best_vt: str | None = None
+        best_d = 1e18
+        for vt in ("front", "back"):
+            bb = view_bboxes.get(vt)
+            if not bb:
+                continue
+            vcx, vcy = view_centers[vt]
+            r_lim = 0.95 * max(bb[2] - bb[0], bb[3] - bb[1], 1.0)
+            d_min_v = min(math.hypot(float(p.x) - vcx, float(p.y) - vcy) for p in probe_pts)
+            if d_min_v <= r_lim and d_min_v < best_d:
+                best_d = d_min_v
+                best_vt = vt
+        if best_vt is None:
+            continue
+        vcx, vcy = view_centers[best_vt]
+        ray1: float | None = None
+        ray2: float | None = None
+        if dtype == 2 and dp is not None and dp2 is not None and dp3 is not None and dp4 is not None:
+            arc_ref = dp5 if dp5 is not None else tm
+            arc_ang = (
+                math.degrees(math.atan2(float(arc_ref.y) - vcy, float(arc_ref.x) - vcx)) % 360.0
+                if arc_ref is not None
+                else 0.0
+            )
+
+            def _line_ray_toward_arc(pa: Any, pb: Any) -> float | None:
+                dx = float(pb.x) - float(pa.x)
+                dy = float(pb.y) - float(pa.y)
+                if math.hypot(dx, dy) < 1e-4:
+                    dx = float(pb.x) - vcx
+                    dy = float(pb.y) - vcy
+                if math.hypot(dx, dy) < 1e-4:
+                    return None
+                a_dir = math.degrees(math.atan2(dy, dx)) % 360.0
+                a_opp = (a_dir + 180.0) % 360.0
+                return a_dir if _circ_dist_deg(a_dir, arc_ang) <= _circ_dist_deg(a_opp, arc_ang) else a_opp
+
+            ray1 = _line_ray_toward_arc(dp2, dp3)
+            ray2 = _line_ray_toward_arc(dp4, dp)
+        elif dtype == 5 and dp2 is not None and dp3 is not None and dp4 is not None:
+            ray1 = math.degrees(math.atan2(float(dp2.y) - float(dp4.y), float(dp2.x) - float(dp4.x))) % 360.0
+            ray2 = math.degrees(math.atan2(float(dp3.y) - float(dp4.y), float(dp3.x) - float(dp4.x))) % 360.0
+
+        if ray1 is None or ray2 is None:
+            continue
+        sw = (ray2 - ray1) % 360.0
+        if sw > 180.0:
+            ray1, ray2 = ray2, ray1
+            sw = (ray2 - ray1) % 360.0
+        if sw <= 0.25 or sw >= 179.5:
+            continue
+        txt_clk = (
+            round(math.degrees(math.atan2(float(tm.y) - vcy, float(tm.x) - vcx)) % 360.0, 2)
+            if tm is not None
+            else round((ray1 + 0.5 * sw) % 360.0, 2)
+        )
+        angular_rays_by_view.setdefault(best_vt, []).append({
+            "a0": round(ray1, 3),
+            "a1": round((ray1 + sw) % 360.0, 3),
+            "span": round(sw, 3),
+            "pattern_count": _parse_dxf_dim_pattern_count(raw_txt),
+            "text_clock_deg": txt_clk,
+        })
+
+    polar_histograms = {
+        vt: _smooth_polar_hist(h)
+        for vt, h in polar_raw.items()
+        if sum(h) > 10.0
+    }
+    hints: dict[str, Any] = {}
+    if front_vis_r or front_hid_r:
+        hints["front_circle_visibility"] = {
+            "visible_radii": sorted(front_vis_r),
+            "hidden_radii": sorted(front_hid_r),
+        }
+    if section_hatch_yc is not None:
+        hints["section_hatch_yc"] = section_hatch_yc
+    if polar_histograms:
+        hints["polar_histograms"] = polar_histograms
+    if angular_rays_by_view:
+        hints["angular_rays_by_view"] = angular_rays_by_view
+    if center_circles_by_view:
+        hints["center_circles_by_view"] = {k: sorted(v) for k, v in center_circles_by_view.items()}
+    return hints
+
+
+def refine_view_alignment_plan(
+    shape: Any,
+    aag: BRepAAG,
+    base_plan: Mapping[str, Any] | None,
+    *,
+    ref_view_topology: Mapping[str, Any] | None = None,
+    ref_dxf_path: str | Path | None = None,
+    classification: Mapping[str, Any] | None = None,
+    dxf_hints_override: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Universally refine a 3D-to-2D view alignment plan with interior visibility, 1° polar roll, and section polarity.
+
+    Performs 3 universal geometric disambiguations:
+      1. **+Z / -Z Interior Visibility Polarity**: compares OpenCASCADE HLR visible vs hidden-only
+         circle radii against GT ``FRONT VIEW`` visible/hidden circles (resolves symmetric cups/casings).
+      2. **Fine 1° Circular Cross-Correlation Roll Alignment**: for rotational parts, correlates
+         1° radial-feature polar histograms on ``BACK``/``FRONT`` to snap arbitrary roll offsets
+         within ``<= 1°`` of GT datum axes.
+      3. **Section Vertical Polarity**: compares the actual 3D section cut's area-weighted solid wall
+         centroid against GT section HATCH centroid so closed hub domes / cup bases match GT top/bottom.
+    """
+    plan = dict(base_plan) if isinstance(base_plan, Mapping) else {}
+    evidence = dict(plan.get("evidence") or {}) if isinstance(plan.get("evidence"), Mapping) else {}
+    cls_d = dict(classification) if isinstance(classification, Mapping) else {}
+
+    base_frame = compute_canonical_frame(shape, aag, cls_d or None)
+    _, active_frame, _ = _resolve_active_frame(shape, aag, {"canonical_frame": base_frame, "classification": cls_d}, plan)
+    orient_kind = str(plan.get("orientation_kind") or active_frame.get("orientation_kind") or "GENERAL")
+    is_rot_disk = (orient_kind == "ROTATIONAL_DISK") or (
+        bool(cls_d.get("is_rotationally_symmetric")) and orient_kind != "ROTATIONAL_SHAFT"
+    )
+
+    dxf_hints: dict[str, Any] = (
+        dict(dxf_hints_override)
+        if isinstance(dxf_hints_override, Mapping)
+        else extract_reference_dxf_alignment_hints(ref_dxf_path, ref_view_topology)
+    )
+
+    # Extract GT reference views metadata
+    ref_by_type: dict[str, Mapping[str, Any]] = {}
+    if isinstance(ref_view_topology, Mapping):
+        for entry in (ref_view_topology.get("views") or []):
+            if isinstance(entry, Mapping):
+                vt = "section" if entry.get("is_section") else str(entry.get("view_type") or "").strip().lower()
+                if vt in CANONICAL_VIEWS and vt not in ref_by_type:
+                    ref_by_type[vt] = entry
+
+    # --- Disambiguator 1: +Z / -Z Interior Visibility Polarity ---
+    front_cvis = (
+        dxf_hints.get("front_circle_visibility")
+        or (ref_view_topology.get("front_circle_visibility") if isinstance(ref_view_topology, Mapping) else None)
+        or {}
+    )
+    gt_vis_r = [float(r) for r in (front_cvis.get("visible_radii") or [])]
+    gt_hid_r = [float(r) for r in (front_cvis.get("hidden_radii") or [])]
+    score_margin_base = float(evidence.get("score_margin") or 0.0)
+    has_strong_2view_asymmetry = bool("back" in ref_by_type and score_margin_base >= 2.8)
+
+    if (gt_hid_r or gt_vis_r) and not has_strong_2view_asymmetry and orient_kind != "ROTATIONAL_SHAFT":
+        try:
+            vp_pol = V3ViewProjector(canonical_frame=active_frame)
+            fb_views = vp_pol.project_all_views(shape, ["front", "back"])
+            f_vis_r, f_hid_only_r = _extract_hlr_circle_visibility(
+                fb_views["front"]["visible"], fb_views["front"]["hidden"]
+            )
+            b_vis_r, b_hid_only_r = _extract_hlr_circle_visibility(
+                fb_views["back"]["visible"], fb_views["back"]["hidden"]
+            )
+
+            def _score_cvis(v_r: list[float], h_only_r: list[float]) -> float:
+                sc = 0.0
+                for rh in gt_hid_r:
+                    tol_r = max(0.28, 0.025 * rh)
+                    if any(abs(rh - r) <= tol_r for r in h_only_r):
+                        sc += 2.5
+                    elif any(abs(rh - r) <= tol_r for r in v_r):
+                        sc -= 2.5
+                for rv in gt_vis_r:
+                    tol_r = max(0.28, 0.025 * rv)
+                    if any(abs(rv - r) <= tol_r for r in v_r):
+                        sc += 1.0
+                    elif any(abs(rv - r) <= tol_r for r in h_only_r):
+                        sc -= 1.0
+                return sc
+
+            sc_cur = _score_cvis(f_vis_r, f_hid_only_r)
+            sc_flip = _score_cvis(b_vis_r, b_hid_only_r)
+            evidence["interior_visibility_polarity"] = {
+                "gt_visible_radii": gt_vis_r,
+                "gt_hidden_radii": gt_hid_r,
+                "front_vis": f_vis_r,
+                "front_hid_only": f_hid_only_r,
+                "back_vis": b_vis_r,
+                "back_hid_only": b_hid_only_r,
+                "score_current": round(sc_cur, 3),
+                "score_flipped": round(sc_flip, 3),
+                "flipped": bool(sc_flip > sc_cur + 0.5),
+            }
+            if sc_flip > sc_cur + 0.5:
+                active_frame = apply_frame_rotation(active_frame, flip_front_back=True, front_rot_deg=0)
+                plan["flip_front_back"] = not bool(plan.get("flip_front_back"))
+                plan["canonical_axes"] = {
+                    "ex": list(active_frame["ex"]),
+                    "ey": list(active_frame["ey"]),
+                    "ez": list(active_frame["ez"]),
+                    "origin": list(active_frame["origin"]),
+                }
+        except Exception:
+            pass
+
+    # --- Disambiguator 2: Fine 1° Circular Cross-Correlation Polar Roll Alignment ---
+    gt_polars = dxf_hints.get("polar_histograms") or {}
+    if is_rot_disk and gt_polars:
+        try:
+            probe_vs = [vn for vn in ("back", "front") if vn in gt_polars and len(gt_polars[vn]) == 360]
+            if probe_vs:
+                vp_roll = V3ViewProjector(canonical_frame=active_frame)
+                projs_r = vp_roll.project_all_views(shape, probe_vs)
+                h3_by_v: dict[str, list[float]] = {}
+                for vn in probe_vs:
+                    vdata = projs_r.get(vn) or {}
+                    if vdata.get("visible") and vdata.get("bbox"):
+                        h3 = _compute_3d_polar_histogram(vdata["visible"], vdata["bbox"])
+                        if sum(h3) > 10.0:
+                            h3_by_v[vn] = h3
+                if h3_by_v:
+                    # Joint normalized circular cross-correlation over all 360 integer roll degrees:
+                    # apply_continuous_frame_roll(+theta) rotates FRONT angles by -theta and BACK angles by +theta!
+                    norms_gt = {
+                        vn: (math.sqrt(sum(x * x for x in gt_polars[vn])) or 1.0)
+                        for vn in h3_by_v
+                    }
+                    norms_3d = {
+                        vn: (math.sqrt(sum(x * x for x in h3_by_v[vn])) or 1.0)
+                        for vn in h3_by_v
+                    }
+                    weights = {vn: (1.2 if vn == "back" else 0.8) for vn in h3_by_v}
+                    w_tot = sum(weights.values()) or 1.0
+
+                    def _corr_at(theta_deg: int) -> float:
+                        tot = 0.0
+                        for vn, h3 in h3_by_v.items():
+                            hgt = gt_polars[vn]
+                            shift = theta_deg if vn == "back" else (-theta_deg)
+                            dot_v = sum(h3[(i - shift) % 360] * hgt[i] for i in range(360))
+                            tot += weights[vn] * (dot_v / (norms_3d[vn] * norms_gt[vn]))
+                        return tot / w_tot
+
+                    sc_zero = _corr_at(0)
+                    best_theta = 0
+                    best_sc = sc_zero
+                    for th in range(1, 360):
+                        sc_t = _corr_at(th)
+                        if sc_t > best_sc:
+                            best_sc = sc_t
+                            best_theta = th
+
+                    signed_theta = best_theta if best_theta <= 180 else (best_theta - 360)
+                    applied_roll = (
+                        best_theta != 0
+                        and best_sc >= 0.45
+                        and best_sc >= sc_zero + 0.035
+                    )
+                    evidence["polar_roll"] = {
+                        "views": list(h3_by_v.keys()),
+                        "score_0deg": round(sc_zero, 4),
+                        "best_theta_deg": signed_theta,
+                        "best_score": round(best_sc, 4),
+                        "applied": applied_roll,
+                    }
+                    if applied_roll:
+                        active_frame = apply_continuous_frame_roll(active_frame, float(signed_theta))
+                        prev_roll = float(plan.get("front_roll_deg") or 0.0)
+                        plan["front_roll_deg"] = round(prev_roll + float(signed_theta), 3)
+                        plan["canonical_axes"] = {
+                            "ex": list(active_frame["ex"]),
+                            "ey": list(active_frame["ey"]),
+                            "ez": list(active_frame["ez"]),
+                            "origin": list(active_frame["origin"]),
+                        }
+        except Exception:
+            pass
+
+    # --- Disambiguator 3: Section A-A Vertical Polarity Alignment ---
+    ref_sec = ref_by_type.get("section")
+    ref_sec_sp = (ref_sec.get("silhouette_profile") if isinstance(ref_sec, Mapping) else None) or {}
+    yc_gt = dxf_hints.get("section_hatch_yc")
+    if yc_gt is None and ref_sec_sp.get("y_centroid_norm") is not None:
+        yc_gt = float(ref_sec_sp["y_centroid_norm"])
+    rec_views = [str(v).lower() for v in (plan.get("recommended_views") or ())]
+    if yc_gt is not None and ("section" in rec_views or ref_sec is not None):
+        try:
+            vp_sec = V3ViewProjector(canonical_frame=active_frame)
+            cyls_sec = merge_logical_cylinders(aag)
+            sec_probe = _build_universal_section_view(
+                vp_sec,
+                shape,
+                aag,
+                cyls_sec,
+                classification=cls_d or None,
+                canonical_frame=active_frame,
+                section_orientation=plan.get("section_orientation"),
+                section_flip_vertical=False,
+            )
+            yc_3d = _compute_section_wall_mass_yc(sec_probe)
+            if yc_3d is not None:
+                yc_gt_f = float(yc_gt)
+                err_norm = abs(yc_3d - yc_gt_f)
+                err_flip = abs((1.0 - yc_3d) - yc_gt_f)
+                sec_flip_decided = bool(plan.get("section_flip_vertical"))
+                if abs(yc_3d - 0.5) >= 0.035 and abs(yc_gt_f - 0.5) >= 0.025:
+                    if err_flip + 0.04 < err_norm:
+                        sec_flip_decided = True
+                    elif err_norm + 0.04 < err_flip:
+                        sec_flip_decided = False
+                plan["section_flip_vertical"] = sec_flip_decided
+                evidence["section_vertical_polarity"] = {
+                    "yc_3d_hatch": round(yc_3d, 4),
+                    "yc_gt_hatch": round(yc_gt_f, 4),
+                    "err_normal": round(err_norm, 4),
+                    "err_flipped": round(err_flip, 4),
+                    "section_flip_vertical": sec_flip_decided,
+                }
+        except Exception:
+            pass
+
+    if dxf_hints.get("angular_rays_by_view"):
+        plan["ref_angular_rays_by_view"] = dxf_hints["angular_rays_by_view"]
+    if dxf_hints.get("center_circles_by_view"):
+        plan["ref_center_circles_by_view"] = dxf_hints["center_circles_by_view"]
+    plan["evidence"] = evidence
+    plan["phase_i1_refined"] = True
+    return plan
+
+
 def _layout_viewports_smart(
     sizes: list[tuple[float, float]],
     *,
@@ -3532,6 +4401,159 @@ def _recolor_dim_block(dim_obj: Any, *, layer: str = "DIM", color: int = 3) -> N
             continue
 
 
+def _discard_dim_partial_block(dim: Any) -> None:
+    """Safely delete any partial anonymous *D block left behind by a failed ``dim.render()``."""
+    try:
+        d_ent = getattr(dim, "dimension", None)
+        doc = getattr(dim, "doc", None)
+        if d_ent is None or doc is None:
+            return
+        blk_name = d_ent.dxf.get("geometry")
+        if blk_name and blk_name in doc.blocks:
+            try:
+                doc.blocks.delete_block(blk_name, safe=False)
+            except Exception:
+                pass
+        try:
+            d_ent.dxf.discard("geometry")
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
+def _safe_render_dim(
+    dim: Any,
+    *,
+    inv_s: float = 1.0,
+    fallback_override: Mapping[str, Any] | None = None,
+) -> Any:
+    """Universal crash-proof wrapper around ``ezdxf`` ``dim.render()``.
+
+    Guards against the known upstream ``ezdxf/render/dim_base.py`` ``Geometry.add_line``
+    ``remove_hidden_lines`` grazing bug (``TypeError: order() missing 2 required positional
+    arguments: 'a' and 'b'``) and any degenerate geometry-break error across linear, diameter,
+    radius, and angular dimensions. Cleans up orphaned partial ``*D`` blocks before retrying
+    with safe overrides / nudged text midpoints and provides a clean audit-valid final fallback
+    so NO dimension can ever raise an unhandled exception.
+    """
+    try:
+        return dim.render()
+    except (TypeError, ValueError, ZeroDivisionError, IndexError, RuntimeError):
+        pass
+
+    scale_unit = max(float(inv_s or 1.0), 0.05)
+    d_ent = getattr(dim, "dimension", None)
+    orig_tm: tuple[float, float] | None = None
+    if d_ent is not None:
+        try:
+            if d_ent.dxf.hasattr("text_midpoint"):
+                tm = d_ent.dxf.text_midpoint
+                orig_tm = (float(tm.x), float(tm.y))
+        except Exception:
+            orig_tm = None
+
+    base_safe_ov: dict[str, Any] = {
+        "dimtad": 1,
+        "dimtmove": 2,
+        "dimtix": 0,
+    }
+    if fallback_override:
+        base_safe_ov.update(dict(fallback_override))
+
+    # Retry 1 & 2: clean partial block, apply safe overrides, and slightly nudge text_midpoint
+    # away from the dimension-line grazing corner so remove_hidden_lines succeeds cleanly.
+    retry_plans: list[tuple[dict[str, Any], tuple[float, float] | None, bool]] = [
+        (dict(base_safe_ov), (0.14 * scale_unit, 0.22 * scale_unit), False),
+        ({**base_safe_ov, "dimtih": 1, "dimtoh": 1, "dimtofl": 0}, (-0.42 * scale_unit, 0.56 * scale_unit), False),
+        ({**base_safe_ov, "dimtad": 1, "dimtmove": 0, "dimtix": 0, "dimtofl": 0}, None, True),
+    ]
+    for ov_try, nudge_xy, reset_loc in retry_plans:
+        _discard_dim_partial_block(dim)
+        try:
+            if hasattr(dim, "dimstyle_attribs") and isinstance(dim.dimstyle_attribs, dict):
+                dim.dimstyle_attribs.update(ov_try)
+            if reset_loc and d_ent is not None:
+                if hasattr(d_ent, "reset_text_location"):
+                    d_ent.reset_text_location()
+                else:
+                    try:
+                        d_ent.dxf.discard("text_midpoint")
+                        if d_ent.dxf.hasattr("dimtype"):
+                            d_ent.dxf.dimtype = int(d_ent.dxf.dimtype) & ~128
+                    except Exception:
+                        pass
+            elif nudge_xy is not None and orig_tm is not None and hasattr(dim, "set_location"):
+                dim.set_location(
+                    (orig_tm[0] + nudge_xy[0], orig_tm[1] + nudge_xy[1]),
+                    leader=False,
+                    relative=False,
+                )
+            return dim.render()
+        except (TypeError, ValueError, ZeroDivisionError, IndexError, RuntimeError):
+            continue
+
+    # Final manual clean fallback: emit a valid anonymous *D block with clean MTEXT + shaft
+    # so the DXF remains 100% audit-clean (0 errors) and virtual_entities() stays valid.
+    _discard_dim_partial_block(dim)
+    try:
+        doc = getattr(dim, "doc", None)
+        if doc is not None and d_ent is not None:
+            blk = doc.blocks.new_anonymous_block(type_char="D")
+            d_ent.dxf.geometry = blk.name
+            ov_dict = getattr(dim, "dimstyle_attribs", None) or {}
+            txt_h = max(float(ov_dict.get("dimtxt") or (2.6 * scale_unit)), 0.1)
+            raw_txt = str(d_ent.dxf.get("text", "") or "")
+            if not raw_txt or "<>" in raw_txt:
+                try:
+                    meas = float(d_ent.get_measurement())
+                    meas_str = f"{meas:.2f}"
+                except Exception:
+                    meas_str = ""
+                disp_txt = raw_txt.replace("<>", meas_str) if raw_txt else meas_str
+            else:
+                disp_txt = raw_txt
+            anchor_xy = orig_tm
+            if anchor_xy is None:
+                try:
+                    dp = d_ent.dxf.get("defpoint", (0.0, 0.0))
+                    anchor_xy = (float(dp[0]), float(dp[1]))
+                except Exception:
+                    anchor_xy = (0.0, 0.0)
+            # Always ensure text_midpoint is populated so ezdxf virtual_entities() never sees None.z!
+            try:
+                d_ent.dxf.text_midpoint = (float(anchor_xy[0]), float(anchor_xy[1]), 0.0)
+            except Exception:
+                pass
+            if disp_txt:
+                mt = blk.add_mtext(
+                    disp_txt,
+                    dxfattribs={"layer": "DIM", "color": 3, "char_height": txt_h},
+                )
+                mt.set_location(anchor_xy, attachment_point=5)
+            # Emit crisp shaft line between defpoint2 and defpoint3 if available and non-degenerate
+            try:
+                if d_ent.dxf.hasattr("defpoint2") and d_ent.dxf.hasattr("defpoint3"):
+                    p_a = d_ent.dxf.defpoint2
+                    p_b = d_ent.dxf.defpoint3
+                    if math.hypot(float(p_b.x) - float(p_a.x), float(p_b.y) - float(p_a.y)) > 1e-4:
+                        blk.add_line(
+                            (float(p_a.x), float(p_a.y)),
+                            (float(p_b.x), float(p_b.y)),
+                            dxfattribs={"layer": "DIM", "color": 3},
+                        )
+            except Exception:
+                pass
+            if ov_dict and hasattr(dim, "commit"):
+                try:
+                    dim.commit()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    return None
+
+
 def _needs_3_decimals(val: float) -> bool:
     """True only when the 3rd decimal digit is non-zero (e.g. 0.005, 0.025, -0.006 -> True; 0.10, 0.05 -> False)."""
     return abs(round(float(val), 3) - round(float(val), 2)) > 1e-4
@@ -3914,7 +4936,7 @@ def _draw_linear_dimension_outside(
                     ty = p1[1] + cur_ny * (dist + above_shift) + uy * t_clamped
 
                 dim.set_location((tx, ty), leader=False, relative=False)
-                dim.render()
+                _safe_render_dim(dim, inv_s=inv_s)
                 virt = list(dim.dimension.virtual_entities())
                 t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
                 ext = bbox.extents(t_ents)
@@ -4042,7 +5064,7 @@ def _draw_linear_dimension_outside(
             above_shift = txt_h * (1.20 if upper_dev is not None else 0.90)
             fb_mid = (0.5 * (p1[0] + p2[0]) + nx * dist, 0.5 * (p1[1] + p2[1]) + ny * dist)
             dim.set_location((fb_mid[0] + nx * above_shift, fb_mid[1] + ny * above_shift), leader=False, relative=False)
-        dim.render()
+        _safe_render_dim(dim, inv_s=inv_s)
         t_ents = [e for e in dim.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
         ext = bbox.extents(t_ents)
         if ext.has_data:
@@ -4548,7 +5570,7 @@ def _draw_circular_diameter(
             tx = elbow_x + land_dir * (land_len * 0.52)
             ty = elbow_y + txt_h * (1.28 if upper_dev is not None else 0.92)
             dim.set_location((tx, ty), leader=False, relative=False)
-            dim.render()
+            _safe_render_dim(dim, inv_s=inv_s)
             virt = list(dim.dimension.virtual_entities())
             t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
             ext = bbox.extents(t_ents)
@@ -4565,7 +5587,7 @@ def _draw_circular_diameter(
                     if math.hypot(tx_comp - center[0], ty - center[1]) >= radius + 2.5 * inv_s:
                         tx = tx_comp
                         dim.set_location((tx, ty), leader=False, relative=False)
-                        dim.render()
+                        _safe_render_dim(dim, inv_s=inv_s)
                         virt = list(dim.dimension.virtual_entities())
                         t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
                         ext = bbox.extents(t_ents)
@@ -4641,7 +5663,7 @@ def _draw_circular_diameter(
                 dimstyle="EZDXF", override=dict(override), dxfattribs={"layer": "DIM"},
             )
             dim.set_location((fb_tx, fb_ty), leader=False, relative=False)
-            dim.render()
+            _safe_render_dim(dim, inv_s=inv_s)
             dim_entity = dim.dimension
             chosen_rim = mpoint
             chosen_elbow = fb_elbow
@@ -4654,7 +5676,7 @@ def _draw_circular_diameter(
                 center=center, mpoint=mpoint, text=cad_text,
                 dimstyle="EZDXF", override=dict(override), dxfattribs={"layer": "DIM"},
             )
-            dim.render()
+            _safe_render_dim(dim, inv_s=inv_s)
             dim_entity = dim.dimension
         # Always register fallback text bbox into occupied_text_boxes so subsequent entities never collide with it!
         t_ents_fb = [e for e in dim_entity.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
@@ -4691,6 +5713,7 @@ def _draw_angular_dimension(
     occupied_dim_segments: list[tuple[tuple[float, float], tuple[float, float]]] | None = None,
     r_anchor: float | None = None,
     max_r_arc: float | None = None,
+    prefer_text_clock_deg: float | None = None,
 ) -> Any:
     inv_s = 1.0 / max(paper_scale, 0.05)
     txt_h = 2.6 * inv_s
@@ -4790,7 +5813,13 @@ def _draw_angular_dimension(
             )
             loc_pt: tuple[float, float] | None = None
             if is_narrow_angle:
-                side_sign = -1.0 if (step_r % 2 == 0) else 1.0
+                # Choose exterior side for narrow angular text: prefer GT text_clock_deg side first if supplied!
+                pref_sign = -1.0
+                if prefer_text_clock_deg is not None:
+                    d_to_a0 = _circ_dist_deg(prefer_text_clock_deg, cur_a0)
+                    d_to_a1 = _circ_dist_deg(prefer_text_clock_deg, cur_a1)
+                    pref_sign = -1.0 if d_to_a0 <= d_to_a1 else 1.0
+                side_sign = pref_sign if (step_r % 2 == 0) else -pref_sign
                 a_ref = cur_a0 if side_sign < 0 else cur_a1
                 ang_off = math.degrees((txt_h * 3.1 + 3.2 * inv_s) / max(r_arc, 10.0))
                 a_txt = math.radians(a_ref + side_sign * ang_off)
@@ -4798,7 +5827,7 @@ def _draw_angular_dimension(
                 ty = center[1] + (r_arc + 1.2 * inv_s) * math.sin(a_txt)
                 loc_pt = (tx, ty)
                 dim.set_location(loc_pt, leader=False, relative=False)
-            dim.render()
+            _safe_render_dim(dim, inv_s=inv_s)
             virt = list(dim.dimension.virtual_entities())
             t_ents = [e for e in virt if e.dxftype() in ("TEXT", "MTEXT")]
             ext = bbox.extents(t_ents)
@@ -4855,7 +5884,7 @@ def _draw_angular_dimension(
         )
         if loc_fb is not None:
             dim.set_location(loc_fb, leader=False, relative=False)
-        dim.render()
+        _safe_render_dim(dim, inv_s=inv_s)
         chosen_dim = dim.dimension
         # Always register fallback text bbox into occupied_text_boxes so subsequent entities never collide with it!
         t_ents_fb = [e for e in chosen_dim.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")]
@@ -6081,7 +7110,7 @@ def render_v3_drawing(
     general_tolerance_table: Sequence[dict[str, Any]] | None = None,
     approved_process_callouts: Sequence[dict[str, Any]] | None = None,
     view_alignment_plan: dict[str, Any] | None = None,
-    png_dpi: int = 150,
+    png_dpi: int = 300,
 ) -> dict[str, Any]:
     """Render a complete V3/V4 1:1 mm multiview DXF + PDF + Dual Dark/Light PNG and run strict audit.
 
@@ -6767,6 +7796,47 @@ def render_v3_drawing(
                 return
             items = list(items_in)
             angular_wedges: list[tuple[tuple[float, float], float, float]] = []
+            drawn_pitch_circles: list[tuple[tuple[float, float], float]] = []
+            used_ref_ang_indices: set[int] = set()
+            ref_ang_hints_v: list[dict[str, Any]] = list(
+                ((eff_alignment_plan.get("ref_angular_rays_by_view") or {}).get(v_key)) or []
+            )
+            ref_cen_circles_v: list[float] = [
+                float(r)
+                for r in (((eff_alignment_plan.get("ref_center_circles_by_view") or {}).get(v_key)) or [])
+            ]
+            vd_cur_for_circles = (section_view_data if v_key == "section" else projected.get(v_key)) or {}
+            hlr_all_edges_v = list(vd_cur_for_circles.get("visible") or []) + list(vd_cur_for_circles.get("hidden") or [])
+
+            def _view_has_hlr_circle_at(
+                c_target: tuple[float, float],
+                r_target: float,
+            ) -> bool:
+                """True iff projected HLR visible/hidden geometry already has a circle or >=180° arc at (c_target, r_target)."""
+                r_tol = max(0.25, 0.025 * r_target)
+                c_tol = max(0.55, 0.045 * r_target)
+                ang_cov = 0.0
+                for ed in hlr_all_edges_v:
+                    et = ed.get("type")
+                    if et not in ("circle", "arc"):
+                        continue
+                    ec = ed.get("center")
+                    er = ed.get("radius")
+                    if not ec or not er:
+                        continue
+                    if abs(float(er) - r_target) > r_tol:
+                        continue
+                    ecx, ecy = float(ec[0]) + ox_v, float(ec[1]) + oy_v
+                    if math.hypot(ecx - c_target[0], ecy - c_target[1]) > c_tol:
+                        continue
+                    if et == "circle":
+                        return True
+                    sw_e = (float(ed.get("end_angle") or 0.0) - float(ed.get("start_angle") or 0.0)) % 360.0
+                    ang_cov += sw_e if sw_e > 1.0 else 360.0
+                    if ang_cov >= 180.0:
+                        return True
+                return False
+
             rail_counts: dict[str, int] = {}
             circ_angle_idx = 0
             anchor_lookup_v = anchor_v_override or ((sec_proj_view or "top") if is_section_like else v_key)
@@ -7030,9 +8100,30 @@ def render_v3_drawing(
                                 cand_centers_2d,
                                 key=lambda pt_c: (pt_c[0] - pcx_d) * dx_d + (pt_c[1] - pcy_d) * dy_d,
                             )
-                    # H2-2: Draw dashed blue CENTER_PITCH reference circle for PCD hole patterns
-                    if is_pcd_d and rad > 0.5:
-                        msp.add_circle(c_xy_d, rad, dxfattribs={"layer": "CENTER_PITCH"})
+                    # H2-2 + Phase I1 Fix 4: Draw crisp CENTER_PITCH circle for PCD / circular-pattern / GT CENTER pitch circles
+                    # whenever no full visible/hidden HLR circle already exists at (c_xy_d, rad).
+                    matches_ref_cen = any(
+                        abs(rad - rr) <= max(0.25, 0.03 * rad) for rr in ref_cen_circles_v
+                    )
+                    is_pattern_pitch_role = any(
+                        tok in mr_d for tok in ("PCD", "PITCH", "HOLE_PATTERN", "SHALLOW_CIRCULAR", "BOLT_CIRCLE", "ECCENTRIC")
+                    )
+                    needs_pitch_circle = rad > 0.5 and (
+                        is_pcd_d
+                        or (
+                            (matches_ref_cen or is_pattern_pitch_role)
+                            and not _view_has_hlr_circle_at(c_xy_d, rad)
+                        )
+                    )
+                    if needs_pitch_circle:
+                        already_drawn_pc = any(
+                            math.hypot(c_xy_d[0] - pc[0], c_xy_d[1] - pc[1]) <= 0.45
+                            and abs(rad - pr) <= 0.25
+                            for pc, pr in drawn_pitch_circles
+                        )
+                        if not already_drawn_pc:
+                            msp.add_circle(c_xy_d, rad, dxfattribs={"layer": "CENTER_PITCH"})
+                            drawn_pitch_circles.append((c_xy_d, rad))
                     _draw_circular_diameter(
                         msp, c_xy_d, rad,
                         part_bbox=pbox_v,
@@ -7075,28 +8166,127 @@ def render_v3_drawing(
                     span_a = (a1 - a0) % 360.0
                     if span_a <= 1e-3 or span_a > 180.0:
                         span_a = float(intent.get("nominal_value") or 30.0)
-                    if ref_clock_deg is not None and str(intent.get("source_layer") or "").upper() == "LAYER_2B_RADIAL":
-                        mid0 = (a0 + 0.5 * span_a) % 360.0
-                        step_deg: float | None = None
-                        if pat_cnt >= 3 and abs(pat_cnt * span_a - 360.0) <= 8.0:
-                            step_deg = 360.0 / pat_cnt
-                        elif span_a >= 15.0 and abs((360.0 / span_a) - round(360.0 / span_a)) <= 0.12:
-                            step_deg = span_a
-                        if step_deg is not None and step_deg > 1.0:
-                            delta_c = ((ref_clock_deg - mid0 + 180.0) % 360.0) - 180.0
-                            k_shift = round(delta_c / step_deg)
-                            a0_cand = (a0 + k_shift * step_deg) % 360.0
-                            mid_cand = (a0_cand + 0.5 * span_a) % 360.0
-                            err_cand = abs(((mid_cand - ref_clock_deg + 180.0) % 360.0) - 180.0)
-                            if err_cand <= max(0.55 * step_deg, 22.0):
-                                a0 = a0_cand
-                                a1 = a0 + span_a
-                            else:
-                                a0 = (ref_clock_deg - 0.5 * span_a) % 360.0
-                                a1 = a0 + span_a
-                        else:
-                            a0 = (ref_clock_deg - 0.5 * span_a) % 360.0
-                            a1 = a0 + span_a
+                    # Phase I1 Fix 3: Grounded Angular Ray-Pair Matching & Datum Chaining
+                    # Collect ALL real 3D candidate ray pairs from the anchor; NEVER fabricate ungrounded
+                    # ray angles from a narrow text label's clock_angle_deg!
+                    cand_pairs_3d: list[tuple[float, float]] = []
+                    for raw_rp in (anchor.get("candidate_ray_pairs") or ()):
+                        if isinstance(raw_rp, (list, tuple)) and len(raw_rp) >= 2:
+                            pa = float(raw_rp[0]) % 360.0
+                            pb = float(raw_rp[1]) % 360.0
+                            sw_rp = (pb - pa) % 360.0
+                            if sw_rp > 180.0:
+                                pa, pb = pb, pa
+                                sw_rp = (pb - pa) % 360.0
+                            if abs(sw_rp - span_a) <= max(1.8, 0.08 * span_a):
+                                cand_pairs_3d.append((pa, (pa + sw_rp) % 360.0))
+                    if not cand_pairs_3d:
+                        cand_pairs_3d.append((a0 % 360.0, (a0 + span_a) % 360.0))
+                        # Only expand uniform integer-divisor lattice copies when explicit 3D pairs were absent
+                        if str(intent.get("source_layer") or "").upper() == "LAYER_2B_RADIAL":
+                            step_deg: float | None = None
+                            if pat_cnt >= 3 and abs(pat_cnt * span_a - 360.0) <= 8.0:
+                                step_deg = 360.0 / pat_cnt
+                            elif span_a >= 15.0 and abs((360.0 / span_a) - round(360.0 / span_a)) <= 0.12:
+                                step_deg = span_a
+                            if step_deg is not None and step_deg > 1.0:
+                                n_steps = max(1, int(round(360.0 / step_deg)))
+                                for k_s in range(1, n_steps):
+                                    pa_k = (a0 + k_s * step_deg) % 360.0
+                                    cand_pairs_3d.append((pa_k, (pa_k + span_a) % 360.0))
+
+                    prefer_ang_txt_clk: float | None = ref_clock_deg
+                    matched_gt_ang: dict[str, Any] | None = None
+                    if ref_ang_hints_v and str(intent.get("source_layer") or "").upper() == "LAYER_2B_RADIAL":
+                        best_gt_idx = -1
+                        best_gt_score = 1e18
+                        for h_idx, h_obj in enumerate(ref_ang_hints_v):
+                            if h_idx in used_ref_ang_indices:
+                                continue
+                            h_span = float(h_obj.get("span") or 0.0)
+                            if abs(h_span - span_a) > max(1.8, 0.08 * span_a):
+                                continue
+                            h_cnt = int(h_obj.get("pattern_count") or 1)
+                            cnt_pen = 0.0 if h_cnt == pat_cnt else (40.0 if (h_cnt > 1) == (pat_cnt > 1) else 120.0)
+                            h_clk = float(h_obj.get("text_clock_deg") or 0.0)
+                            clk_pen = _circ_dist_deg(h_clk, ref_clock_deg) if ref_clock_deg is not None else 0.0
+                            # Also check how closely any real 3D candidate ray pair matches this GT hint's rays
+                            ha0 = float(h_obj.get("a0") or 0.0)
+                            ha1 = float(h_obj.get("a1") or 0.0)
+                            min_ray_d = min(
+                                min(
+                                    _circ_dist_deg(pa, ha0) + _circ_dist_deg(pb, ha1),
+                                    _circ_dist_deg(pa, ha1) + _circ_dist_deg(pb, ha0),
+                                )
+                                for pa, pb in cand_pairs_3d
+                            )
+                            sc_gt = cnt_pen + 0.6 * clk_pen + 1.4 * min_ray_d + abs(h_span - span_a) * 5.0
+                            if sc_gt < best_gt_score:
+                                best_gt_score = sc_gt
+                                best_gt_idx = h_idx
+                        if best_gt_idx >= 0:
+                            matched_gt_ang = ref_ang_hints_v[best_gt_idx]
+                            used_ref_ang_indices.add(best_gt_idx)
+                            if matched_gt_ang.get("text_clock_deg") is not None:
+                                prefer_ang_txt_clk = float(matched_gt_ang["text_clock_deg"])
+
+                    if matched_gt_ang is not None:
+                        ha0 = float(matched_gt_ang["a0"])
+                        ha1 = float(matched_gt_ang["a1"])
+                        best_pair = min(
+                            cand_pairs_3d,
+                            key=lambda pr: min(
+                                _circ_dist_deg(pr[0], ha0) + _circ_dist_deg(pr[1], ha1),
+                                _circ_dist_deg(pr[0], ha1) + _circ_dist_deg(pr[1], ha0),
+                            ),
+                        )
+                        a0 = best_pair[0]
+                        sw_b = (best_pair[1] - best_pair[0]) % 360.0
+                        a1 = a0 + (sw_b if 0.1 < sw_b <= 180.0 else span_a)
+                    elif str(intent.get("source_layer") or "").upper() == "LAYER_2B_RADIAL":
+                        # Grounded selection when no GT ray hint: match ref_clock_deg ONLY over real 3D pairs,
+                        # or in cold-start prefer datum chaining onto already-placed rays + cardinal axes (90°/0°)!
+                        placed_rays = [
+                            ang_r % 360.0
+                            for _, wa0, wa1 in angular_wedges
+                            for ang_r in (wa0, wa1)
+                        ]
+
+                        def _score_real_pair(pr: tuple[float, float]) -> float:
+                            pa, pb = pr
+                            sw_p = (pb - pa) % 360.0
+                            mid_p = (pa + 0.5 * sw_p) % 360.0
+                            if ref_clock_deg is not None:
+                                # Distance to ref_clock_deg (still strictly grounded on real 3D candidate pairs!)
+                                d_clk = _circ_dist_deg(mid_p, ref_clock_deg)
+                                # Small bonus for datum chaining onto existing rays
+                                chained = any(
+                                    _circ_dist_deg(pa, r_ex) <= 1.2 or _circ_dist_deg(pb, r_ex) <= 1.2
+                                    for r_ex in placed_rays
+                                )
+                                return d_clk - (6.0 if chained else 0.0)
+                            # Cold-start: prefer datum chaining, cardinal axes (90°/0°), and non-overlapping wedges
+                            card_d = min(
+                                min(_circ_dist_deg(pa, c_ax), _circ_dist_deg(pb, c_ax))
+                                for c_ax in (90.0, 0.0, 270.0, 180.0)
+                            )
+                            chained = any(
+                                _circ_dist_deg(pa, r_ex) <= 1.2 or _circ_dist_deg(pb, r_ex) <= 1.2
+                                for r_ex in placed_rays
+                            )
+                            ov_w = 0.0
+                            for _, wa0, wa1 in angular_wedges:
+                                w_sw = (wa1 - wa0) % 360.0
+                                w_mid = (wa0 + 0.5 * w_sw) % 360.0
+                                if _circ_dist_deg(mid_p, w_mid) < 0.5 * (sw_p + w_sw) - 1.5:
+                                    ov_w += 35.0
+                            return card_d + ov_w - (12.0 if chained else 0.0)
+
+                        best_pair = min(cand_pairs_3d, key=_score_real_pair)
+                        a0 = best_pair[0]
+                        sw_b = (best_pair[1] - best_pair[0]) % 360.0
+                        a1 = a0 + (sw_b if 0.1 < sw_b <= 180.0 else span_a)
+
                     rad = float(anchor.get("radius") or (0.5 * (pbox_v[2] - pbox_v[0])))
                     r_anc = float(anchor["r_anchor"]) if anchor.get("r_anchor") is not None else None
                     c_xy = (c[0] + ox_v, c[1] + oy_v)
@@ -7122,6 +8312,7 @@ def render_v3_drawing(
                         part_bbox=pbox_v, occupied_dim_segments=occupied_dim_segs,
                         r_anchor=r_anc,
                         max_r_arc=max_r_arc_use,
+                        prefer_text_clock_deg=prefer_ang_txt_clk,
                     )
                     angular_wedges.append((c_xy, a0, a1))
                 elif mode in ("RADIUS", "CHAMFER"):
@@ -7677,8 +8868,8 @@ def render_v3_drawing(
         doc.saveas(str(final_dxf))
 
         # Dual Dark + Light Theme Export (default render_theme="dark"!)
-        _export_themed_artifacts(doc, sheet, dark_svg, dark_pdf, dark_png, theme="dark", dpi=png_dpi)
-        _export_themed_artifacts(doc, sheet, light_svg, light_pdf, light_png, theme="light", dpi=png_dpi)
+        _export_themed_artifacts(doc, sheet, dark_svg, dark_pdf, dark_png, theme="dark", dpi=png_dpi, paper_scale=paper_scale)
+        _export_themed_artifacts(doc, sheet, light_svg, light_pdf, light_png, theme="light", dpi=png_dpi, paper_scale=paper_scale)
 
         src_png = dark_png if eff_theme == "dark" else light_png
         src_svg = dark_svg if eff_theme == "dark" else light_svg
@@ -7711,6 +8902,8 @@ def render_v3_drawing(
     files_dict: dict[str, str] = {
         "dxf": str(final_dxf.resolve()),
         "svg": str(final_svg.resolve()),
+        "svg_dark": str(dark_svg.resolve()),
+        "svg_light": str(light_svg.resolve()),
         "pdf": str(final_pdf.resolve()),
         "png": str(final_png.resolve()),
         "png_dark": str(dark_png.resolve()),

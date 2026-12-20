@@ -2763,8 +2763,8 @@ function WorkspaceApp({
   const isMultiPartAssembly = distinctPartKeys.length > 1;
   const isFullAssemblySelected = isFullAssemblyPartId(selectedPart);
   const fullAssemblyDisplayName = results?.tree?.name || results?.model_id || 'Assembly';
-  const handleSelectFullAssembly = () => {
-    if (isV3PartBusy) return;
+  const handleSelectFullAssembly = (options?: { force?: boolean }) => {
+    if (isV3PartBusy && !options?.force) return;
     setSelectedPart(FULL_ASSEMBLY_PART_ID);
     setCandidateEngine('v3_aag');
     setViewTab('smart_annotation');
@@ -2866,7 +2866,7 @@ function WorkspaceApp({
                 <button
                   type="button"
                   disabled={isV3PartBusy}
-                  onClick={handleSelectFullAssembly}
+                  onClick={() => handleSelectFullAssembly()}
                   title={`[完整組合件] ${fullAssemblyDisplayName}`}
                   style={{
                     width: '100%',
@@ -2980,7 +2980,8 @@ function WorkspaceApp({
               onReanalyzeWholeModel={reanalyzeWholeModel}
               isSubmittingModelReanalysis={isSubmittingModelReanalysis}
               hasMultiPartAssembly={isMultiPartAssembly}
-              onSelectFullAssembly={handleSelectFullAssembly}
+              onSelectFullAssembly={() => handleSelectFullAssembly()}
+              onSwitchToFullAssembly={handleSelectFullAssembly}
               onBusyStateChange={handleV3BusyStateChange}
             />
           </div>

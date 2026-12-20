@@ -25,6 +25,7 @@ import {
 import {
   downloadV4CompanionPack,
   fetchV4DerivedMaterials,
+  formatCadTokens,
   generateV4EngineeringNotes,
   generateV4Parametric2DSheet,
   getV3ReferenceDrawingUrl,
@@ -119,6 +120,7 @@ interface V4DerivedCacheEntry {
 const V4_PANEL_CACHE_MAX_ENTRIES = 64;
 const v4NotesPanelCache = new Map<string, V4NotesCacheEntry>();
 const v4DerivedPanelCache = new Map<string, V4DerivedCacheEntry>();
+const v4DerivedInFlight = new Map<string, Promise<V4DerivedMaterialsResponse>>();
 
 function makeV4PanelCacheKey(
   modelId: string,
@@ -142,6 +144,7 @@ export function clearV4PanelCache(modelId?: string, partId?: string): void {
   if (!modelId) {
     v4NotesPanelCache.clear();
     v4DerivedPanelCache.clear();
+    v4DerivedInFlight.clear();
     return;
   }
   const prefix = partId ? `${modelId}::${partId}::` : `${modelId}::`;
@@ -150,6 +153,9 @@ export function clearV4PanelCache(modelId?: string, partId?: string): void {
   }
   for (const key of Array.from(v4DerivedPanelCache.keys())) {
     if (key.startsWith(prefix)) v4DerivedPanelCache.delete(key);
+  }
+  for (const key of Array.from(v4DerivedInFlight.keys())) {
+    if (key.startsWith(prefix)) v4DerivedInFlight.delete(key);
   }
 }
 
@@ -521,6 +527,7 @@ export function V4NotesAndDerivedPanel({
   const derivedReqSeqRef = useRef(0);
   const notesAbortRef = useRef<AbortController | null>(null);
   const derivedAbortRef = useRef<AbortController | null>(null);
+  const isMountedRef = useRef<boolean>(true);
   const activeNotesKeyRef = useRef<string>(initialNotesHit ? panelCacheKey : '');
   const activeDerivedKeyRef = useRef<string>(initialDerivedHit ? panelCacheKey : '');
 
@@ -632,25 +639,26 @@ export function V4NotesAndDerivedPanel({
           setLoadingDerived(false);
           return;
         }
+      } else {
+        v4DerivedPanelCache.delete(key);
+        v4DerivedInFlight.delete(key);
       }
 
-      derivedAbortRef.current?.abort();
-      const controller = new AbortController();
-      derivedAbortRef.current = controller;
       const reqSeq = ++derivedReqSeqRef.current;
       setLoadingDerived(true);
       setDerivedError(null);
       try {
-        const compactSimilar = (similarDrawingsRef.current || [])
-          .filter((s) => s.drawing_file)
-          .slice(0, 4)
-          .map((s) => ({
-            drawing_file: s.drawing_file,
-            part_name: s.part_name,
-            similarity: s.similarity,
-          }));
-        const res = await fetchV4DerivedMaterials(
-          {
+        let pending = !forceRefresh ? v4DerivedInFlight.get(key) : undefined;
+        if (!pending) {
+          const compactSimilar = (similarDrawingsRef.current || [])
+            .filter((s) => s.drawing_file)
+            .slice(0, 4)
+            .map((s) => ({
+              drawing_file: s.drawing_file,
+              part_name: s.part_name,
+              similarity: s.similarity,
+            }));
+          const fetchPromise = fetchV4DerivedMaterials({
             model_id: modelId,
             part_id: partId,
             part_no: partName?.trim() || undefined,
@@ -658,21 +666,34 @@ export function V4NotesAndDerivedPanel({
             similar_drawings: compactSimilar,
             part_family: partFamily || undefined,
             part_bbox_mm: partBboxMm || null,
-          },
-          controller.signal,
-        );
-        if (reqSeq !== derivedReqSeqRef.current || controller.signal.aborted) return;
+          }).then((res) => {
+            const existing = v4DerivedPanelCache.get(key);
+            setBoundedCache(v4DerivedPanelCache, key, {
+              derivedData: res,
+              generatedSheets: existing ? [...existing.generatedSheets] : [],
+            });
+            return res;
+          });
+          v4DerivedInFlight.set(key, fetchPromise);
+          pending = fetchPromise;
+          void fetchPromise.finally(() => {
+            if (v4DerivedInFlight.get(key) === fetchPromise) {
+              v4DerivedInFlight.delete(key);
+            }
+          });
+        }
+
+        const res = await pending;
+        if (!isMountedRef.current || reqSeq !== derivedReqSeqRef.current) return;
+        const latestCached = v4DerivedPanelCache.get(key);
         activeDerivedKeyRef.current = key;
         setDerivedData(res);
-        setBoundedCache(v4DerivedPanelCache, key, {
-          derivedData: res,
-          generatedSheets: [],
-        });
+        setGeneratedSheets(latestCached ? [...latestCached.generatedSheets] : []);
       } catch (err) {
-        if (reqSeq !== derivedReqSeqRef.current || isRequestAborted(err)) return;
+        if (!isMountedRef.current || reqSeq !== derivedReqSeqRef.current || isRequestAborted(err)) return;
         setDerivedError(extractErr(err, '載入 V4 衍生材料與 BOM 階層失敗'));
       } finally {
-        if (reqSeq === derivedReqSeqRef.current) {
+        if (isMountedRef.current && reqSeq === derivedReqSeqRef.current) {
           setLoadingDerived(false);
         }
       }
@@ -682,9 +703,12 @@ export function V4NotesAndDerivedPanel({
 
   const prevPartKeyRef = useRef<string>(initialNotesHit || initialDerivedHit ? `${modelId}:${partId}` : '');
 
-  // Abort pending V4 requests cleanly on unmount
+  // Track mount lifecycle and abort notes request cleanly on unmount;
+  // allow in-flight derived-materials requests to settle into v4DerivedPanelCache.
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       notesAbortRef.current?.abort();
       derivedAbortRef.current?.abort();
     };
@@ -1528,7 +1552,7 @@ export function V4NotesAndDerivedPanel({
                           />
                           <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 3 }}>
                             <span style={{ fontSize: 11, color: '#f5f5f5', lineHeight: 1.4, wordBreak: 'break-word' }}>
-                              {callout.text}
+                              {formatCadTokens(callout.text)}
                             </span>
                             {(viewTag || callout.layer) && (
                               <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>

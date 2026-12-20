@@ -615,21 +615,71 @@ def _extract_radial_angles_optional(
                 view_center_pairs = [(best_view, _project_point_6(aag.center, best_view, frame_eff))]
 
             ref_r = float(r.get("reference_radius") or 0.0)
+            raw_vb = _raw_view_basis(best_view_raw)
+            u_raw = tuple(float(x) for x in raw_vb["right"])
+            v_raw = tuple(float(x) for x in raw_vb["up"])
+            raw_cand_pairs: list[tuple[float, float]] = []
+            for cp in (r.get("candidate_ray_pairs") or []):
+                if isinstance(cp, (list, tuple)) and len(cp) >= 2:
+                    raw_cand_pairs.append((float(cp[0]), float(cp[1])))
+            if not raw_cand_pairs and r.get("start_angle") is not None and r.get("end_angle") is not None:
+                raw_cand_pairs.append((float(r["start_angle"]), float(r["end_angle"])))
+
+            def _map_raw_pair_to_view(
+                pa_deg: float, pb_deg: float, target_vn: str
+            ) -> tuple[float, float]:
+                cvb = _view_basis_6(target_vn, frame_eff)
+                uc = tuple(float(x) for x in cvb["right"])
+                vc = tuple(float(x) for x in cvb["up"])
+                m00, m01 = _dot(u_raw, uc), _dot(v_raw, uc)
+                m10, m11 = _dot(u_raw, vc), _dot(v_raw, vc)
+                det = m00 * m11 - m01 * m10
+
+                def _xf(deg: float) -> float:
+                    rd = math.radians(deg)
+                    cx, cy = math.cos(rd), math.sin(rd)
+                    return math.degrees(math.atan2(m10 * cx + m11 * cy, m00 * cx + m01 * cy)) % 360.0
+
+                na0 = _xf(pa_deg)
+                na1 = _xf(pb_deg)
+                if det < 0.0:
+                    na0, na1 = na1, na0
+                sw = (na1 - na0) % 360.0
+                if sw > 180.0:
+                    na0, na1 = na1, na0
+                    sw = (na1 - na0) % 360.0
+                return (round(na0, 4), round((na0 + sw) % 360.0, 4))
+
             anchors_ang: dict[str, Any] = {}
             for vn, c2_v in view_center_pairs:
                 sym_fallback = -90.0 if is_outer else 90.0
                 r_anchor_v: float | None = ref_r if ref_r > 1.0 else None
+                mapped_pairs_v: list[list[float]] = []
+                for pa_r, pb_r in raw_cand_pairs:
+                    ma0, ma1 = _map_raw_pair_to_view(pa_r, pb_r, vn)
+                    mapped_pairs_v.append([ma0, ma1])
+
                 if is_phase or is_harmonic:
-                    a0 = float(r.get("start_angle") if r.get("start_angle") is not None else 0.0)
-                    a1 = a0 + val
-                    if vn != best_view:
-                        # Mirror angle across opposite view's local X flip
-                        a0 = (180.0 - a1) % 360.0
+                    if mapped_pairs_v:
+                        a0 = float(mapped_pairs_v[0][0])
+                        sw_m = (float(mapped_pairs_v[0][1]) - a0) % 360.0
+                        a1 = a0 + (sw_m if 0.1 < sw_m <= 180.0 else val)
+                    else:
+                        a0 = float(r.get("start_angle") if r.get("start_angle") is not None else 0.0)
                         a1 = a0 + val
+                        if vn != best_view:
+                            a0 = (180.0 - a1) % 360.0
+                            a1 = a0 + val
                 elif is_width:
                     found = _find_real_slot_pair(wall_band, vn, c2_v, val, prefer_deg=sym_fallback)
                     if found is not None:
                         a0, a1, _mid, r_anchor_v = found
+                        if [round(a0 % 360.0, 4), round(a1 % 360.0, 4)] not in mapped_pairs_v:
+                            mapped_pairs_v.insert(0, [round(a0 % 360.0, 4), round(a1 % 360.0, 4)])
+                    elif mapped_pairs_v:
+                        a0 = float(mapped_pairs_v[0][0])
+                        sw_m = (float(mapped_pairs_v[0][1]) - a0) % 360.0
+                        a1 = a0 + (sw_m if 0.1 < sw_m <= 180.0 else val)
                     else:
                         a0, a1 = sym_fallback - val * 0.5, sym_fallback + val * 0.5
                 elif is_half:
@@ -638,11 +688,22 @@ def _extract_radial_angles_optional(
                     if found is not None:
                         a0, _a1_full, mid_v, r_anchor_v = found
                         a1 = mid_v
+                        if [round(a0 % 360.0, 4), round(a1 % 360.0, 4)] not in mapped_pairs_v:
+                            mapped_pairs_v.insert(0, [round(a0 % 360.0, 4), round(a1 % 360.0, 4)])
+                    elif mapped_pairs_v:
+                        a0 = float(mapped_pairs_v[0][0])
+                        sw_m = (float(mapped_pairs_v[0][1]) - a0) % 360.0
+                        a1 = a0 + (sw_m if 0.1 < sw_m <= 180.0 else val)
                     else:
                         a0, a1 = sym_fallback - val, sym_fallback
                 else:
-                    # Pitch angle (e.g. 12-30.00°, 10-30.00°, 10-36.00°): anchor on real wall ray if available
-                    a0, a1 = sym_fallback, sym_fallback + val
+                    # Pitch / element angle (e.g. 12-30.00°, 10-30.00°): use real 3D slot/rib centers!
+                    if mapped_pairs_v:
+                        a0 = float(mapped_pairs_v[0][0])
+                        sw_m = (float(mapped_pairs_v[0][1]) - a0) % 360.0
+                        a1 = a0 + (sw_m if 0.1 < sw_m <= 180.0 else val)
+                    else:
+                        a0, a1 = sym_fallback, sym_fallback + val
                     if r_anchor_v is None and wall_band:
                         r_anchor_v = sum(x[0] for x in wall_band) / len(wall_band)
                 ang_payload: dict[str, Any] = {
@@ -652,6 +713,8 @@ def _extract_radial_angles_optional(
                     "angle_end_deg": float(a1),
                     "radius": float(arc_r),
                 }
+                if mapped_pairs_v:
+                    ang_payload["candidate_ray_pairs"] = mapped_pairs_v
                 if r_anchor_v is not None and r_anchor_v > 1.0:
                     ang_payload["r_anchor"] = float(r_anchor_v)
                 anchors_ang[vn] = ang_payload
