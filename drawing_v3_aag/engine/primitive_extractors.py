@@ -576,37 +576,71 @@ def extract_hole_patterns(
     cylinders: Sequence[LogicalCylinder],
     skip_cylinder_ids: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Cluster same-radius parallel holes into PCD (bolt circle), rectangular grid, or linear pitch."""
+    """Cluster same-radius parallel holes (including cross-solid holes in sub-assemblies)
+    into PCD (bolt circle), rectangular grid, or linear pitch patterns.
+
+    Coaxial same-radius holes (e.g. a single through-hole passing through both a stamped
+    cover solid and a housing frame solid, or stacked fin layers along one axis) are merged
+    into one physical hole station so pattern counts reflect true physical hole counts.
+    """
     skip_set = set(skip_cylinder_ids)
-    holes = [
+    raw_holes = [
         c for c in cylinders
         if c.is_concave and c.total_angular_span_deg >= 180.0 and c.cylinder_id not in skip_set
     ]
-    clusters: list[list[LogicalCylinder]] = []
-    for h in holes:
+
+    # Step 1: Merge coaxial equal-radius holes (across solids or stacked thin sheets) into unique physical stations
+    stations: list[dict[str, Any]] = []
+    for h in sorted(raw_holes, key=lambda c: (-c.axial_length, c.solid_index, c.cylinder_id)):
+        merged = False
+        for st in stations:
+            ref: LogicalCylinder = st["rep"]
+            if abs(ref.radius - h.radius) > max(0.03, ref.radius * 0.015):
+                continue
+            if not _axes_coaxial(ref.axis_origin, ref.axis_dir, h.axis_origin, h.axis_dir, dist_tol=max(0.10, ref.radius * 0.04)):
+                continue
+            st["members"].append(h)
+            st["solid_indices"].add(h.solid_index)
+            for fid in h.face_ids:
+                if fid not in st["face_ids"]:
+                    st["face_ids"].append(fid)
+            st["cylinder_ids"].append(h.cylinder_id)
+            merged = True
+            break
+        if not merged:
+            stations.append({
+                "rep": h,
+                "members": [h],
+                "solid_indices": {h.solid_index},
+                "face_ids": list(h.face_ids),
+                "cylinder_ids": [h.cylinder_id],
+            })
+
+    # Step 2: Cluster non-coaxial equal-radius parallel physical hole stations across solids
+    clusters: list[list[dict[str, Any]]] = []
+    for st in stations:
+        h = st["rep"]
         placed = False
         for cl in clusters:
-            ref = cl[0]
-            if ref.solid_index != h.solid_index:
-                continue
+            ref = cl[0]["rep"]
             if abs(ref.radius - h.radius) > max(0.03, ref.radius * 0.015):
                 continue
             if not _axes_parallel(ref.axis_dir, h.axis_dir):
                 continue
-            # Ensure not coaxial (coaxial holes are stepped counterbores, not a spatial pattern)
-            if any(_axes_coaxial(other.axis_origin, other.axis_dir, h.axis_origin, h.axis_dir, dist_tol=0.1) for other in cl):
+            if any(_axes_coaxial(other["rep"].axis_origin, other["rep"].axis_dir, h.axis_origin, h.axis_dir, dist_tol=0.12) for other in cl):
                 continue
-            cl.append(h)
+            cl.append(st)
             placed = True
             break
         if not placed:
-            clusters.append([h])
+            clusters.append([st])
 
     patterns: list[dict[str, Any]] = []
     for p_idx, cl in enumerate(clusters, start=1):
         if len(cl) < 2:
             continue
-        ax = cl[0].axis_dir
+        rep_cyls = [st["rep"] for st in cl]
+        ax = rep_cyls[0].axis_dir
         # Build orthonormal 2D basis (u, v) perpendicular to ax
         seed = (1.0, 0.0, 0.0) if abs(ax[0]) < 0.8 else (0.0, 1.0, 0.0)
         u = _unit((
@@ -619,7 +653,7 @@ def extract_hole_patterns(
             ax[2] * u[0] - ax[0] * u[2],
             ax[0] * u[1] - ax[1] * u[0],
         ))
-        pts_3d = [h.center for h in cl]
+        pts_3d = [h.center for h in rep_cyls]
         pts_2d = [(_dot(p, u), _dot(p, v)) for p in pts_3d]
         cx = sum(p[0] for p in pts_2d) / len(pts_2d)
         cy = sum(p[1] for p in pts_2d) / len(pts_2d)
@@ -627,9 +661,9 @@ def extract_hole_patterns(
         mean_r = sum(radii) / len(radii)
 
         # Check circular bolt circle (PCD)
-        is_pcd = len(cl) >= 3 and mean_r > cl[0].radius * 1.1 and max(abs(r - mean_r) for r in radii) <= max(0.08, mean_r * 0.015)
+        is_pcd = len(cl) >= 3 and mean_r > rep_cyls[0].radius * 1.1 and max(abs(r - mean_r) for r in radii) <= max(0.08, mean_r * 0.015)
 
-        # Check rectangular pattern (2 distinct X and 2 distinct Y bands)
+        # Check rectangular pattern (BOTH world-aligned AND rotated 4-hole rectangles!)
         def _unique_sorted(vals: list[float], tol: float = 0.15) -> list[float]:
             out: list[float] = []
             for val in sorted(vals):
@@ -640,11 +674,63 @@ def extract_hole_patterns(
         ux = _unique_sorted([p[0] for p in pts_2d])
         vy = _unique_sorted([p[1] for p in pts_2d])
         is_rect = (len(cl) == 4 and len(ux) == 2 and len(vy) == 2)
+        rot_rect_pitches: tuple[float, float, Vec3, Vec3, Vec3, Vec3] | None = None
+        if len(cl) == 4 and not is_rect:
+            # Test rotated rectangle in (u, v) plane by ordering the 4 points CCW around centroid
+            ccw = sorted(
+                range(4),
+                key=lambda k: math.atan2(pts_2d[k][1] - cy, pts_2d[k][0] - cx),
+            )
+            q = [pts_2d[k] for k in ccw]
+            e01 = (q[1][0] - q[0][0], q[1][1] - q[0][1])
+            e12 = (q[2][0] - q[1][0], q[2][1] - q[1][1])
+            e23 = (q[3][0] - q[2][0], q[3][1] - q[2][1])
+            e30 = (q[0][0] - q[3][0], q[0][1] - q[3][1])
+            l01 = math.hypot(e01[0], e01[1])
+            l12 = math.hypot(e12[0], e12[1])
+            l23 = math.hypot(e23[0], e23[1])
+            l30 = math.hypot(e30[0], e30[1])
+            if min(l01, l12, l23, l30) > 1.0:
+                opp1_ok = abs(l01 - l23) <= max(0.20, 0.02 * max(l01, l23))
+                opp2_ok = abs(l12 - l30) <= max(0.20, 0.02 * max(l12, l30))
+                cos_corner = abs((e01[0] * e12[0] + e01[1] * e12[1]) / (l01 * l12))
+                if opp1_ok and opp2_ok and cos_corner <= 0.045:
+                    is_rect = True
+                    rot_rect_pitches = (
+                        0.5 * (l01 + l23),
+                        0.5 * (l12 + l30),
+                        pts_3d[ccw[0]],
+                        pts_3d[ccw[1]],
+                        pts_3d[ccw[1]],
+                        pts_3d[ccw[2]],
+                    )
 
-        # When 4 holes lie on a circle concentric with an enclosing full-360° outer circular
+        # Angular regularity check for circular bolt circle (true regular polygon, not 4-corner rectangle!)
+        is_regular_circle = False
+        if is_pcd and len(cl) >= 3:
+            angs = sorted(math.degrees(math.atan2(p[1] - cy, p[0] - cx)) % 360.0 for p in pts_2d)
+            gaps = [
+                (angs[(i + 1) % len(angs)] - angs[i]) % 360.0
+                for i in range(len(angs))
+            ]
+            step_ideal = 360.0 / len(cl)
+            if len(cl) >= 5:
+                # Allow uniform spacing OR omitted-hole multiples of step_ideal
+                min_gap = min(gaps) if gaps else 0.0
+                if min_gap >= 8.0:
+                    is_regular_circle = all(
+                        abs(g - round(g / max(min_gap, 1e-3)) * min_gap) <= 8.0
+                        for g in gaps
+                    )
+            elif len(cl) == 3:
+                # Equilateral 3x120° bolt circle (exclude 90° L-shaped plate corners)
+                is_regular_circle = all(abs(g - step_ideal) <= 8.0 for g in gaps)
+
+        # When holes lie on a circle concentric with an enclosing full-360° outer circular
         # flange/boss cylinder, express them as CIRCULAR_PCD_PATTERN (PCD Ø...) rather than square pitch.
         has_concentric_outer_flange = False
-        if is_pcd and is_rect:
+        cl_solid_set = {s for st in cl for s in st["solid_indices"]}
+        if is_pcd:
             mean_z_chk = sum(_dot(p, ax) for p in pts_3d) / len(pts_3d)
             pcd_ctr_3d = (
                 cx * u[0] + cy * v[0] + mean_z_chk * ax[0],
@@ -652,44 +738,65 @@ def extract_hole_patterns(
                 cx * u[2] + cy * v[2] + mean_z_chk * ax[2],
             )
             for oc in cylinders:
-                if oc.solid_index != cl[0].solid_index or oc.is_concave:
+                if oc.solid_index not in cl_solid_set or oc.is_concave:
                     continue
                 if oc.total_angular_span_deg < 300.0:
                     continue
                 if not _axes_parallel(oc.axis_dir, ax, cos_tol=0.96):
                     continue
-                if oc.radius <= mean_r + cl[0].radius * 0.5:
+                if oc.radius <= mean_r + rep_cyls[0].radius * 0.5:
                     continue
                 if _point_line_distance(pcd_ctr_3d, oc.axis_origin, _canonical_axis(oc.axis_dir)) <= max(0.35, mean_r * 0.02):
                     has_concentric_outer_flange = True
                     break
 
+        # V5 Round-3 FIX 5: NEVER emit diagonal PCD Ø for 4 corner holes on a rectangular plate!
+        # Only emit CIRCULAR_PCD_PATTERN when concentric with an enclosing circular flange/boss,
+        # OR >= 5 holes on a true regular circle, OR 3 equilateral 120° bolt holes.
+        allow_pcd = bool(
+            is_pcd
+            and (
+                has_concentric_outer_flange
+                or (len(cl) >= 5 and is_regular_circle)
+                or (len(cl) == 3 and is_regular_circle)
+            )
+        )
         pattern_kind = (
             "CIRCULAR_PCD_PATTERN"
-            if (is_pcd and (has_concentric_outer_flange or not is_rect))
+            if allow_pcd
             else ("RECTANGULAR_HOLE_PATTERN" if is_rect else "LINEAR_HOLE_PATTERN")
         )
-        face_ids = [fid for h in cl for fid in h.face_ids]
+        face_ids = list(dict.fromkeys(fid for st in cl for fid in st["face_ids"]))
+        cyl_ids = list(dict.fromkeys(cid for st in cl for cid in st["cylinder_ids"]))
         info: dict[str, Any] = {
             "id": f"hole_pattern_{p_idx:03d}",
             "pattern_kind": pattern_kind,
-            "solid_index": cl[0].solid_index,
+            "has_concentric_outer_flange": has_concentric_outer_flange,
+            "solid_index": rep_cyls[0].solid_index,
+            "solid_indices": sorted(cl_solid_set),
             "count": len(cl),
-            "hole_diameter": cl[0].diameter,
+            "hole_diameter": rep_cyls[0].diameter,
             "axis_dir": ax,
             "centers_3d": pts_3d,
             "face_ids": face_ids,
-            "cylinder_ids": [h.cylinder_id for h in cl],
+            "cylinder_ids": cyl_ids,
         }
         if pattern_kind == "RECTANGULAR_HOLE_PATTERN":
-            # Find pair with largest X span and largest Y span
-            info["pitch_x"] = abs(ux[-1] - ux[0])
-            info["pitch_y"] = abs(vy[-1] - vy[0])
-            # Anchor pairs along u and v
-            ordered_x = sorted(zip(pts_2d, pts_3d), key=lambda t: (round(t[0][1], 1), t[0][0]))
-            info["p_x1"], info["p_x2"] = ordered_x[0][1], ordered_x[1][1]
-            ordered_y = sorted(zip(pts_2d, pts_3d), key=lambda t: (round(t[0][0], 1), t[0][1]))
-            info["p_y1"], info["p_y2"] = ordered_y[0][1], ordered_y[1][1]
+            if rot_rect_pitches is not None:
+                px_val, py_val, px1, px2, py1, py2 = rot_rect_pitches
+                info["pitch_x"] = px_val
+                info["pitch_y"] = py_val
+                info["p_x1"], info["p_x2"] = px1, px2
+                info["p_y1"], info["p_y2"] = py1, py2
+            else:
+                # Find pair with largest X span and largest Y span
+                info["pitch_x"] = abs(ux[-1] - ux[0])
+                info["pitch_y"] = abs(vy[-1] - vy[0])
+                # Anchor pairs along u and v
+                ordered_x = sorted(zip(pts_2d, pts_3d), key=lambda t: (round(t[0][1], 1), t[0][0]))
+                info["p_x1"], info["p_x2"] = ordered_x[0][1], ordered_x[1][1]
+                ordered_y = sorted(zip(pts_2d, pts_3d), key=lambda t: (round(t[0][0], 1), t[0][1]))
+                info["p_y1"], info["p_y2"] = ordered_y[0][1], ordered_y[1][1]
         elif pattern_kind == "CIRCULAR_PCD_PATTERN":
             info["pcd_diameter"] = mean_r * 2.0
             # Center 3D point on the plane of holes
@@ -1498,6 +1605,271 @@ def extract_shallow_circular_features(
     return out[:max_features]
 
 
+def extract_rectangular_slot_arrays(
+    aag: BRepAAG,
+    max_arrays: int = 12,
+) -> list[dict[str, Any]]:
+    """Universal 3D rectangular / clip / louver slot array extractor.
+
+    Detects repeated concave opposing vertical planar wall pairs (facing each other
+    across an empty cutout gap of 0.35–25.0 mm) and groups identical slot widths /
+    lengths into counted arrays (e.g. 8-3.20, 8-1.20, 5-2.80, 5-0.80).
+    """
+    max_dim = max(aag.size)
+    if max_dim < 2.0:
+        return []
+    thin_ax = min(range(3), key=lambda k: aag.size[k])
+    max_wall_h = max(4.5, float(aag.size[thin_ax]) * 0.85)
+
+    # Collect vertical cutout candidate walls (normal perpendicular to thin_ax)
+    wall_buckets: dict[tuple[int, int, int, int], list[Any]] = {}
+    for f in aag.faces_by_type("PLANE"):
+        n = f.outward_normal
+        if n is None or f.plane_d is None:
+            continue
+        if abs(n[thin_ax]) > 0.08:
+            continue
+        if float(f.size[thin_ax]) > max_wall_h or f.area < 0.12:
+            continue
+        lat_len = math.hypot(*[float(f.size[k]) for k in range(3) if k != thin_ax])
+        if not (0.25 <= lat_len <= 28.0):
+            continue
+        ax_c = _canonical_axis(n)
+        bk = (f.solid_index, round(ax_c[0] * 10), round(ax_c[1] * 10), round(ax_c[2] * 10))
+        wall_buckets.setdefault(bk, []).append(f)
+
+    # Pair opposing CONCAVE walls (outward normals pointing toward each other across empty cutout!)
+    cutout_spans: list[dict[str, Any]] = []
+    for _, walls in wall_buckets.items():
+        if len(walls) < 2:
+            continue
+        # Bound pairwise work per bucket on huge housings
+        if len(walls) > 160:
+            walls = sorted(walls, key=lambda x: -x.area)[:160]
+        pos_w = []
+        neg_w = []
+        ref_n = _canonical_axis(walls[0].outward_normal)
+        for w in walls:
+            if _dot(w.outward_normal, ref_n) > 0.99:
+                pos_w.append(w)
+            elif _dot(w.outward_normal, ref_n) < -0.99:
+                neg_w.append(w)
+        if not pos_w or not neg_w:
+            continue
+        # Tangent direction in-plane perpendicular to both ref_n and thin_ax
+        thin_vec = tuple(1.0 if k == thin_ax else 0.0 for k in range(3))
+        tang = _unit((
+            thin_vec[1] * ref_n[2] - thin_vec[2] * ref_n[1],
+            thin_vec[2] * ref_n[0] - thin_vec[0] * ref_n[2],
+            thin_vec[0] * ref_n[1] - thin_vec[1] * ref_n[0],
+        ))
+
+        for fa in pos_w:
+            na = fa.outward_normal
+            za0, za1 = fa.bbox_min[thin_ax], fa.bbox_max[thin_ax]
+            ta0, ta1 = sorted((
+                _dot(fa.bbox_min, tang),
+                _dot(fa.bbox_max, tang),
+            ))
+            # Accurate tangent span from all 4 in-plane corners
+            a_tvals = [
+                _dot((x, y, z), tang)
+                for x in (fa.bbox_min[0], fa.bbox_max[0])
+                for y in (fa.bbox_min[1], fa.bbox_max[1])
+                for z in (fa.bbox_min[2], fa.bbox_max[2])
+            ]
+            ta0, ta1 = min(a_tvals), max(a_tvals)
+            la = max(ta1 - ta0, 1e-4)
+
+            best_fb = None
+            best_gap = float("inf")
+            for fb in neg_w:
+                # Signed distance along na: negative means fa and fb face EACH OTHER across empty space!
+                signed_d = _dot(_sub(fa.center, fb.center), na)
+                gap = -signed_d
+                if not (0.35 <= gap <= 25.0) or gap >= best_gap:
+                    continue
+                # Thin-axis Z overlap
+                zb0, zb1 = fb.bbox_min[thin_ax], fb.bbox_max[thin_ax]
+                z_ov = min(za1, zb1) - max(za0, zb0)
+                min_zh = min(za1 - za0, zb1 - zb0)
+                if min_zh > 0.05 and z_ov < min_zh * 0.50:
+                    continue
+                # Tangent lateral overlap
+                b_tvals = [
+                    _dot((x, y, z), tang)
+                    for x in (fb.bbox_min[0], fb.bbox_max[0])
+                    for y in (fb.bbox_min[1], fb.bbox_max[1])
+                    for z in (fb.bbox_min[2], fb.bbox_max[2])
+                ]
+                tb0, tb1 = min(b_tvals), max(b_tvals)
+                lb = max(tb1 - tb0, 1e-4)
+                t_ov = min(ta1, tb1) - max(ta0, tb0)
+                if t_ov < min(la, lb) * 0.55:
+                    continue
+                # Require comparable wall length (exclude huge outer frame wall paired with tiny tab)
+                if max(la, lb) > min(la, lb) * 3.0 + 1.0:
+                    continue
+                best_gap = gap
+                best_fb = fb
+
+            if best_fb is None:
+                continue
+            mid_lat = [
+                0.5 * (max(fa.bbox_min[k], best_fb.bbox_min[k]) + min(fa.bbox_max[k], best_fb.bbox_max[k]))
+                for k in range(3)
+            ]
+            da = (fa.plane_d or 0.0) - _dot(mid_lat, na)
+            p1 = (mid_lat[0] + da * na[0], mid_lat[1] + da * na[1], mid_lat[2] + da * na[2])
+            p2 = (p1[0] + best_gap * na[0], p1[1] + best_gap * na[1], p1[2] + best_gap * na[2])
+            ctr = (0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), 0.5 * (p1[2] + p2[2]))
+            cutout_spans.append({
+                "gap": best_gap,
+                "wall_len": la,
+                "axis_dir": _canonical_axis(na),
+                "p1": p1,
+                "p2": p2,
+                "center": ctr,
+                "face_ids": [fa.face_id, best_fb.face_id],
+                "p1_face_bbox_3d": _face_bbox_3d_list(fa),
+                "p2_face_bbox_3d": _face_bbox_3d_list(best_fb),
+                "solid_index": fa.solid_index,
+            })
+
+    if not cutout_spans:
+        return []
+
+    # Group identical cutout gap widths across distinct spatial slots (count >= 2!)
+    groups: list[list[dict[str, Any]]] = []
+    for sp in sorted(cutout_spans, key=lambda x: (round(x["gap"], 2), x["center"][0], x["center"][1])):
+        placed = False
+        for grp in groups:
+            ref = grp[0]
+            if abs(ref["gap"] - sp["gap"]) > max(0.05, ref["gap"] * 0.02):
+                continue
+            # Ensure distinct spatial cutout center (not duplicate face split of same slot)
+            if any(_norm(_sub(sp["center"], other["center"])) <= max(0.45, sp["gap"] * 0.35) for other in grp):
+                placed = True
+                break
+            grp.append(sp)
+            placed = True
+            break
+        if not placed:
+            groups.append([sp])
+
+    arrays: list[dict[str, Any]] = []
+    for grp in sorted(groups, key=lambda g: (-len(g), -g[0]["gap"])):
+        # Round-3 FIX 2: Never synthesize >= 10 fake count from raw opposing wall/rib pairs (kills 49-0.48!)
+        if len(grp) < 2 or len(grp) >= 10:
+            continue
+        rep = grp[0]
+        mean_gap = sum(x["gap"] for x in grp) / len(grp)
+        all_fids = list(dict.fromkeys(fid for x in grp for fid in x["face_ids"]))
+        is_narrow = mean_gap <= sum(x["wall_len"] for x in grp) / len(grp)
+        arrays.append({
+            "id": f"slot_array_{len(arrays) + 1:02d}",
+            "count": len(grp),
+            "span_mm": round(mean_gap, 4),
+            "role": "SLOT_ARRAY_WIDTH" if is_narrow else "SLOT_ARRAY_LENGTH",
+            "axis_dir": rep["axis_dir"],
+            "p1": rep["p1"],
+            "p2": rep["p2"],
+            "p1_face_bbox_3d": rep["p1_face_bbox_3d"],
+            "p2_face_bbox_3d": rep["p2_face_bbox_3d"],
+            "centers_3d": [x["center"] for x in grp],
+            "face_ids": all_fids[:24],
+        })
+        if len(arrays) >= max_arrays:
+            break
+    return arrays
+
+
+def extract_fin_stack_features(aag: BRepAAG) -> dict[str, Any] | None:
+    """Universal periodic parallel thin fin-stack primitive extractor (fin thickness T & pitch)."""
+    if len(aag.size) != 3 or max(aag.size) < 5.0:
+        return None
+    planes = [
+        f for f in aag.faces_by_type("PLANE")
+        if f.outward_normal is not None and f.area >= 5.0
+    ]
+    if len(planes) < 16:
+        return None
+
+    best: dict[str, Any] | None = None
+    for ax_i in range(3):
+        pos_f = [f for f in planes if f.outward_normal[ax_i] >= 0.98]
+        neg_f = [f for f in planes if f.outward_normal[ax_i] <= -0.98]
+        if len(pos_f) < 8 or len(neg_f) < 8:
+            continue
+        pos_f.sort(key=lambda f: f.center[ax_i])
+        neg_f.sort(key=lambda f: f.center[ax_i])
+
+        pos_stations: list[Any] = []
+        for f in pos_f:
+            if not pos_stations or abs(f.center[ax_i] - pos_stations[-1].center[ax_i]) > 0.35:
+                pos_stations.append(f)
+        if len(pos_stations) < 8:
+            continue
+        diffs = [pos_stations[k + 1].center[ax_i] - pos_stations[k].center[ax_i] for k in range(len(pos_stations) - 1)]
+        median_pitch = sorted(diffs)[len(diffs) // 2]
+        if not (0.40 <= median_pitch <= 8.0):
+            continue
+        pitch_tol = max(0.25, median_pitch * 0.25)
+        if sum(1 for d in diffs if abs(d - median_pitch) <= pitch_tol) < len(diffs) * 0.65:
+            continue
+
+        # Match each +ax fin face with nearest opposing -ax face below it -> fin thickness
+        max_thick = min(2.2, median_pitch * 0.78)
+        thick_pairs: list[tuple[float, Any, Any]] = []
+        for pf in pos_stations:
+            pc = pf.center[ax_i]
+            below = [nf for nf in neg_f if 0.06 <= (pc - nf.center[ax_i]) <= max_thick]
+            if below:
+                nf_best = max(below, key=lambda x: x.center[ax_i])
+                thick_pairs.append((pc - nf_best.center[ax_i], pf, nf_best))
+        if len(thick_pairs) < max(5, int(len(pos_stations) * 0.50)):
+            continue
+        thick_pairs.sort(key=lambda x: x[0])
+        med_thick = thick_pairs[len(thick_pairs) // 2][0]
+
+        # Pick an outer fin for crisp non-occluded side-view thickness & pitch anchors
+        rep_pair = min(
+            (tp for tp in thick_pairs if abs(tp[0] - med_thick) <= 0.05),
+            key=lambda tp: tp[1].center[ax_i],
+            default=thick_pairs[0],
+        )
+        t_val, pf_rep, nf_rep = rep_pair
+        ax_vec = tuple(1.0 if k == ax_i else 0.0 for k in range(3))
+        p_t1 = list(pf_rep.center)
+        p_t2 = list(pf_rep.center)
+        p_t1[ax_i] = nf_rep.center[ax_i]
+        p_t2[ax_i] = pf_rep.center[ax_i]
+
+        # Adjacent outer fin pair for pitch dimension
+        pf_0, pf_1 = pos_stations[0], pos_stations[1]
+        p_p1 = list(pf_0.center)
+        p_p2 = list(pf_0.center)
+        p_p1[ax_i] = pf_0.center[ax_i]
+        p_p2[ax_i] = pf_1.center[ax_i]
+
+        cand = {
+            "axis_i": ax_i,
+            "axis_dir": ax_vec,
+            "fin_count": len(pos_stations),
+            "fin_thickness": round(med_thick, 4),
+            "fin_pitch": round(median_pitch, 4),
+            "p_thick_1": tuple(float(v) for v in p_t1),
+            "p_thick_2": tuple(float(v) for v in p_t2),
+            "thick_face_ids": [nf_rep.face_id, pf_rep.face_id],
+            "p_pitch_1": tuple(float(v) for v in p_p1),
+            "p_pitch_2": tuple(float(v) for v in p_p2),
+            "pitch_face_ids": [pf_0.face_id, pf_1.face_id],
+        }
+        if best is None or cand["fin_count"] > best["fin_count"]:
+            best = cand
+    return best
+
+
 def extract_all_primitives(
     aag: BRepAAG,
     shape: Any = None,
@@ -1510,6 +1882,8 @@ def extract_all_primitives(
     oblong_slots = extract_oblong_slots(aag, cylinders)
     slot_cyl_ids = [cid for sl in oblong_slots for cid in sl.get("cylinder_ids", ())]
     hole_patterns = extract_hole_patterns(cylinders, skip_cylinder_ids=slot_cyl_ids)
+    slot_arrays = extract_rectangular_slot_arrays(aag)
+    fin_stack = extract_fin_stack_features(aag)
     conical_end_circles = extract_conical_end_circles(aag, cylinders)
     shallow_circles = extract_shallow_circular_features(
         aag, cylinders, conical_end_circles=conical_end_circles, primary_axis=primary_axis
@@ -1530,6 +1904,8 @@ def extract_all_primitives(
         "fillets": fillets,
         "planar_pairs": planar_pairs,
         "oblong_slots": oblong_slots,
+        "slot_arrays": slot_arrays,
+        "fin_stack": fin_stack,
         "hole_patterns": hole_patterns,
         "conical_end_circles": conical_end_circles,
         "shallow_circles": shallow_circles,

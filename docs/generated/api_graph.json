@@ -3702,7 +3702,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 513,
+        "line": 521,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -3713,7 +3713,7 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 652,
+        "line": 660,
         "symbol": "saveV3DemonstrationRule"
       }
     }
@@ -5485,7 +5485,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 513,
+        "line": 521,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -5496,7 +5496,7 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 652,
+        "line": 660,
         "symbol": "saveV3DemonstrationRule"
       }
     }

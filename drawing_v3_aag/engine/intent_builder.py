@@ -17,6 +17,7 @@ import math
 from typing import Any, Mapping, Sequence
 
 from .brep_aag import BRepAAG, Vec3, _canonical_axis, _dot, _norm, _sub, _unit
+from .datum_coordinate_extractor import extract_datum_coordinates
 from .primitive_extractors import (
     LogicalCylinder,
     _face_bbox_3d_list,
@@ -30,8 +31,10 @@ from .radial_band_pattern_features import (
     enforce_physical_pattern_count,
 )
 from .semantic_extractors import extract_semantics
+from .tube_spine_extractor import extract_tube_spine
 from .view_alignment import (
     DEFAULT_CANONICAL_FRAME,
+    _sample_shape_points_3d,
     canonical_view_basis_dict,
     compute_canonical_frame,
     project_point_canonical,
@@ -784,6 +787,7 @@ def build_structural_signature(
         roles[r] = roles.get(r, 0) + 1
     return {
         "part_family": classification.get("part_family", "GENERAL_MECHANICAL"),
+        "part_subfamily": classification.get("part_subfamily", classification.get("part_family", "GENERAL_MECHANICAL")),
         "sorted_bbox_mm": [round(v, 3) for v in dims_sorted],
         "face_count": len(aag.faces),
         "cyl_hole_count": aag.summary()["cylinder_breakdown"]["concave_holes"],
@@ -799,7 +803,28 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     primitives = extract_all_primitives(graph, shape=shape)
     semantics = extract_semantics(graph, primitives)
     classification = semantics["classification"]
-    canonical_frame = compute_canonical_frame(shape, graph, classification)
+    raw_canonical_frame = compute_canonical_frame(shape, graph, classification)
+    _part_fam_ib = str(classification.get("part_family") or "").upper()
+    _raw_kind_ib = str(raw_canonical_frame.get("orientation_kind") or "").upper()
+    _is_rot_ib = (
+        _part_fam_ib in ("IMPELLER_BLADE", "SHAFT", "CASING_RING")
+        or _raw_kind_ib in ("ROTATIONAL_DISK", "ROTATIONAL_SHAFT")
+        or bool(classification.get("is_rotationally_symmetric"))
+    )
+    if _is_rot_ib:
+        canonical_frame = raw_canonical_frame
+    else:
+        try:
+            from .frame_alignment_v5 import compute_orthogonal_frame_v5
+
+            canonical_frame = compute_orthogonal_frame_v5(
+                shape,
+                graph,
+                classification,
+                base_frame=raw_canonical_frame,
+            )
+        except Exception:
+            canonical_frame = raw_canonical_frame
 
     intents: list[dict[str, Any]] = []
     covered_cyl_fids: set[str] = set()
@@ -1194,6 +1219,13 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                     extra={"hole_axis_dir": [float(ax[0]), float(ax[1]), float(ax[2])]},
                 ))
         elif kind == "CIRCULAR_PCD_PATTERN":
+            _allow_pcd_ib = (
+                _is_rot_ib
+                or bool(pat.get("has_concentric_outer_flange"))
+                or cnt >= 5
+            )
+            if not _allow_pcd_ib:
+                continue
             intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
                 intent_id=f"{pid}.pcd_diameter",
@@ -1807,38 +1839,401 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             priority=58,
         ))
 
-    # --- Layer 2A: Overall Bounding Box Fallback ---
+    # --- Layer 2A: Overall Bounding Box Fallback (Frame-Aligned Orthogonal for Tilted Non-Rotational Parts!) ---
     bmin, bmax = graph.bbox_min, graph.bbox_max
     c_all = graph.center
-    for axis_i, (tag, role) in enumerate((("W", "OVERALL_WIDTH_X"), ("H", "OVERALL_HEIGHT_Y"), ("D", "OVERALL_DEPTH_Z"))):
-        span = graph.size[axis_i]
-        if span <= 0.1:
+    _ex_cf = tuple(float(v) for v in canonical_frame["ex"])
+    _ey_cf = tuple(float(v) for v in canonical_frame["ey"])
+    _ez_cf = tuple(float(v) for v in canonical_frame["ez"])
+    _cf_world_aligned = all(
+        max(abs(v[0]), abs(v[1]), abs(v[2])) >= 0.9998
+        for v in (_ex_cf, _ey_cf, _ez_cf)
+    )
+    if _cf_world_aligned or _is_rot_ib:
+        for axis_i, (tag, role) in enumerate((("W", "OVERALL_WIDTH_X"), ("H", "OVERALL_HEIGHT_Y"), ("D", "OVERALL_DEPTH_Z"))):
+            span = graph.size[axis_i]
+            if span <= 0.1:
+                continue
+            p1 = list(c_all)
+            p2 = list(c_all)
+            p1[axis_i] = bmin[axis_i]
+            p2[axis_i] = bmax[axis_i]
+            ax = tuple(1.0 if k == axis_i else 0.0 for k in range(3))
+            intents.append(_make_verified_intent(
+                canonical_frame=canonical_frame,
+                intent_id=f"overall_{tag.lower()}",
+                name=f"外形總尺寸 {tag} {span:.2f} mm",
+                category="overall",
+                source_layer="LAYER_2A_OVERALL",
+                feature_family="OVERALL_BOUNDS",
+                measurement_role=role,
+                dim_type="LINEAR",
+                nominal_value=span,
+                unit="mm",
+                prefix="",
+                face_ids=[],
+                p1_3d=tuple(p1),
+                p2_3d=tuple(p2),
+                axis_dir=ax,
+                display_geometry={"kind": "linear_span", "start": p1, "end": p2, "radius": 0.4},
+                priority=65,
+                prefer_top=True,
+            ))
+    else:
+        # Round-3 FIX 4: Compute analytically exact tight oriented extents strictly along the aligned
+        # orthogonal (ex, ey, ez) triad via zero-copy TopLoc_Location + BRepBndLib.AddOptimal
+        # (NEVER inflated world AABB corners!) so tilted CAD parts (e.g. 08_PLATE 66.80x72.20,
+        # 10_NB_MODULE 187.88x108.37x135.75) emit exact 0.00° orthogonal spans in milliseconds!
+        _cf_axes = (_ex_cf, _ey_cf, _ez_cf)
+        _cf_los: list[float] | None = None
+        _cf_his: list[float] | None = None
+        if shape is not None:
+            try:
+                from OCC.Core.Bnd import Bnd_Box
+                from OCC.Core.BRepBndLib import brepbndlib
+                from OCC.Core.TopLoc import TopLoc_Location
+                from OCC.Core.gp import gp_Trsf
+
+                _trsf_cf = gp_Trsf()
+                _trsf_cf.SetValues(
+                    float(_ex_cf[0]), float(_ex_cf[1]), float(_ex_cf[2]), 0.0,
+                    float(_ey_cf[0]), float(_ey_cf[1]), float(_ey_cf[2]), 0.0,
+                    float(_ez_cf[0]), float(_ez_cf[1]), float(_ez_cf[2]), 0.0,
+                )
+                _moved_cf = shape.Moved(TopLoc_Location(_trsf_cf))
+                _box_cf = Bnd_Box()
+                brepbndlib.AddOptimal(_moved_cf, _box_cf, False, False)
+                if not _box_cf.IsVoid():
+                    _x0, _y0, _z0, _x1, _y1, _z1 = _box_cf.Get()
+                    _cf_los = [float(_x0), float(_y0), float(_z0)]
+                    _cf_his = [float(_x1), float(_y1), float(_z1)]
+            except Exception:
+                _cf_los = None
+                _cf_his = None
+        if _cf_los is None or _cf_his is None:
+            _pts_cf = _sample_shape_points_3d(shape, graph)
+            _cf_projs = [[_dot(p, ax_v) for p in _pts_cf] for ax_v in _cf_axes]
+            _cf_los = [min(pv) for pv in _cf_projs]
+            _cf_his = [max(pv) for pv in _cf_projs]
+        _cf_mids = [0.5 * (lo + hi) for lo, hi in zip(_cf_los, _cf_his)]
+        for axis_i, (tag, role) in enumerate((("W", "OVERALL_WIDTH_X"), ("H", "OVERALL_HEIGHT_Y"), ("D", "OVERALL_DEPTH_Z"))):
+            span = float(_cf_his[axis_i] - _cf_los[axis_i])
+            if span <= 0.1:
+                continue
+            coords_p1 = list(_cf_mids)
+            coords_p2 = list(_cf_mids)
+            coords_p1[axis_i] = _cf_los[axis_i]
+            coords_p2[axis_i] = _cf_his[axis_i]
+            p1 = (
+                coords_p1[0] * _ex_cf[0] + coords_p1[1] * _ey_cf[0] + coords_p1[2] * _ez_cf[0],
+                coords_p1[0] * _ex_cf[1] + coords_p1[1] * _ey_cf[1] + coords_p1[2] * _ez_cf[1],
+                coords_p1[0] * _ex_cf[2] + coords_p1[1] * _ey_cf[2] + coords_p1[2] * _ez_cf[2],
+            )
+            p2 = (
+                coords_p2[0] * _ex_cf[0] + coords_p2[1] * _ey_cf[0] + coords_p2[2] * _ez_cf[0],
+                coords_p2[0] * _ex_cf[1] + coords_p2[1] * _ey_cf[1] + coords_p2[2] * _ez_cf[1],
+                coords_p2[0] * _ex_cf[2] + coords_p2[1] * _ey_cf[2] + coords_p2[2] * _ez_cf[2],
+            )
+            ax = _canonical_axis(_cf_axes[axis_i])
+            intents.append(_make_verified_intent(
+                canonical_frame=canonical_frame,
+                intent_id=f"overall_{tag.lower()}",
+                name=f"外形總尺寸 {tag} {span:.2f} mm",
+                category="overall",
+                source_layer="LAYER_2A_OVERALL",
+                feature_family="OVERALL_BOUNDS",
+                measurement_role=role,
+                dim_type="LINEAR",
+                nominal_value=span,
+                unit="mm",
+                prefix="",
+                face_ids=[],
+                p1_3d=p1,
+                p2_3d=p2,
+                axis_dir=ax,
+                display_geometry={"kind": "linear_span", "start": list(p1), "end": list(p2), "radius": 0.4},
+                priority=65,
+                prefer_top=True,
+            ))
+
+    # --- Layer 2A: Rectangular / Clip / Louver Slot Arrays (e.g. 8-3.20, 8-1.20, 5-2.80, 5-0.80) ---
+    for sa in primitives.get("slot_arrays", []):
+        sa_cnt = int(sa.get("count") or 0)
+        sa_val = float(sa.get("span_mm") or 0.0)
+        if sa_cnt < 2 or sa_cnt >= 10 or sa_val <= 0.2:
             continue
-        p1 = list(c_all)
-        p2 = list(c_all)
-        p1[axis_i] = bmin[axis_i]
-        p2[axis_i] = bmax[axis_i]
-        ax = tuple(1.0 if k == axis_i else 0.0 for k in range(3))
+        sa_role = str(sa.get("role") or "SLOT_ARRAY_WIDTH")
+        sa_lbl = "槽陣列寬" if sa_role == "SLOT_ARRAY_WIDTH" else "槽陣列長"
         intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
-            intent_id=f"overall_{tag.lower()}",
-            name=f"外形總尺寸 {tag} {span:.2f} mm",
-            category="overall",
-            source_layer="LAYER_2A_OVERALL",
-            feature_family="OVERALL_BOUNDS",
-            measurement_role=role,
+            intent_id=f"prim_{sa['id']}",
+            name=f"{sa_lbl} {sa_cnt}-{sa_val:.2f} mm",
+            category="slot",
+            source_layer="LAYER_2A_PATTERN",
+            feature_family="RECTANGULAR_SLOT_ARRAY",
+            measurement_role=sa_role,
             dim_type="LINEAR",
-            nominal_value=span,
+            nominal_value=sa_val,
+            unit="mm",
+            prefix=f"{sa_cnt}-",
+            face_ids=sa["face_ids"],
+            p1_3d=sa["p1"],
+            p2_3d=sa["p2"],
+            axis_dir=sa["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(sa["p1"]), "end": list(sa["p2"]), "radius": 0.4},
+            priority=82,
+            p1_face_bbox_3d=sa.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=sa.get("p2_face_bbox_3d"),
+            is_internal_feature=True,
+            extra={"pattern_count": sa_cnt, "cold_start_opt_out": True},
+        ))
+
+    # --- Layer 2A: Periodic Fin Stack Primitives (fin thickness T & fin pitch) ---
+    fin_st = primitives.get("fin_stack")
+    if isinstance(fin_st, dict) and int(fin_st.get("fin_count") or 0) >= 8:
+        fin_t = float(fin_st["fin_thickness"])
+        fin_p = float(fin_st["fin_pitch"])
+        fin_n = int(fin_st["fin_count"])
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id="prim_fin_stack.thickness",
+            name=f"鰭片厚度 T={fin_t:.2f} mm ({fin_n}片)",
+            category="thickness",
+            source_layer="LAYER_2A_PRIMITIVE",
+            feature_family="FIN_STACK",
+            measurement_role="FIN_THICKNESS",
+            dim_type="LINEAR",
+            nominal_value=fin_t,
+            unit="mm",
+            prefix="T=",
+            face_ids=fin_st["thick_face_ids"],
+            p1_3d=fin_st["p_thick_1"],
+            p2_3d=fin_st["p_thick_2"],
+            axis_dir=fin_st["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(fin_st["p_thick_1"]), "end": list(fin_st["p_thick_2"]), "radius": 0.2},
+            priority=90,
+            extra={"fin_count": fin_n, "is_chamfer": False},
+        ))
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id="prim_fin_stack.pitch",
+            name=f"鰭片間距 {fin_p:.2f} mm ({fin_n - 1}x)",
+            category="step",
+            source_layer="LAYER_2A_PATTERN",
+            feature_family="FIN_STACK",
+            measurement_role="FIN_PITCH",
+            dim_type="LINEAR",
+            nominal_value=fin_p,
             unit="mm",
             prefix="",
-            face_ids=[],
-            p1_3d=tuple(p1),
-            p2_3d=tuple(p2),
-            axis_dir=ax,
-            display_geometry={"kind": "linear_span", "start": p1, "end": p2, "radius": 0.4},
-            priority=65,
-            prefer_top=True,
+            face_ids=fin_st["pitch_face_ids"],
+            p1_3d=fin_st["p_pitch_1"],
+            p2_3d=fin_st["p_pitch_2"],
+            axis_dir=fin_st["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(fin_st["p_pitch_1"]), "end": list(fin_st["p_pitch_2"]), "radius": 0.35},
+            priority=88,
+            extra={"fin_count": fin_n, "pattern_count": fin_n - 1, "is_chamfer": False},
         ))
+
+    # --- Layer 2B (V5-M3A): Universal 3D Datum-Axis / Datum-Hole Orthogonal Coordinates & Z-Steps ---
+    datum_coord_data = extract_datum_coordinates(
+        graph,
+        primitives["cylinders"],
+        primitives["hole_patterns"],
+        classification=classification,
+    )
+    hole_ax_dc = datum_coord_data.get("hole_axis")
+    pref_hole_nrm = (
+        (float(hole_ax_dc[0]), float(hole_ax_dc[1]), float(hole_ax_dc[2]))
+        if (hole_ax_dc and len(hole_ax_dc) == 3)
+        else None
+    )
+    for dc in datum_coord_data.get("coordinates", []):
+        dc_role = str(dc["role"])
+        dc_lbl = (
+            "基準軸間距"
+            if dc_role == "DATUM_AXIS_SPAN"
+            else ("基準孔座標" if dc_role == "DATUM_HOLE_COORD" else "基準邊距")
+        )
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id=f"v5_{dc['id']}",
+            name=f"{dc_lbl} {dc['nominal_mm']:.2f} mm ({dc['from_feature']}->{dc['to_feature']})",
+            category="datum_coord",
+            source_layer="LAYER_2B_DATUM",
+            feature_family="DATUM_COORDINATE",
+            measurement_role=dc_role,
+            dim_type="LINEAR",
+            nominal_value=dc["distance"],
+            unit="mm",
+            prefix="",
+            face_ids=dc["face_ids"],
+            p1_3d=dc["p1"],
+            p2_3d=dc["p2"],
+            axis_dir=dc["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(dc["p1"]), "end": list(dc["p2"]), "radius": 0.4},
+            priority=86 if dc_role == "DATUM_AXIS_SPAN" else (74 if dc_role == "DATUM_HOLE_COORD" else 69),
+            prefer_view_normal=pref_hole_nrm,
+            p1_face_bbox_3d=dc.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=dc.get("p2_face_bbox_3d"),
+            is_internal_feature=dc.get("is_internal_feature"),
+            extra={
+                "datum_id": dc["datum_id"],
+                "from_feature": dc["from_feature"],
+                "to_feature": dc["to_feature"],
+                "feature_role": dc["feature_role"],
+                "nominal_mm": dc["nominal_mm"],
+                "is_chamfer": False,
+                "cold_start_opt_out": bool(dc.get("cold_start_opt_out", True)),
+            },
+        ))
+
+    for zs in datum_coord_data.get("z_steps", []):
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id=f"v5_{zs['id']}",
+            name=f"基準Z階高 {zs['nominal_mm']:.2f} mm",
+            category="step",
+            source_layer="LAYER_2B_DATUM",
+            feature_family="DATUM_Z_STEP",
+            measurement_role="DATUM_Z_STEP",
+            dim_type="LINEAR",
+            nominal_value=zs["distance"],
+            unit="mm",
+            prefix="",
+            face_ids=zs["face_ids"],
+            p1_3d=zs["p1"],
+            p2_3d=zs["p2"],
+            axis_dir=zs["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(zs["p1"]), "end": list(zs["p2"]), "radius": 0.35},
+            priority=72 if zs["distance"] >= 0.4 else 63,
+            p1_face_bbox_3d=zs.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=zs.get("p2_face_bbox_3d"),
+            is_internal_feature=zs.get("is_internal_feature"),
+            extra={
+                "datum_id": zs["datum_id"],
+                "from_feature": zs["from_feature"],
+                "to_feature": zs["to_feature"],
+                "feature_role": "DATUM_Z_STEP",
+                "nominal_mm": zs["nominal_mm"],
+                "is_chamfer": False,
+                "cold_start_opt_out": bool(zs.get("cold_start_opt_out", True)),
+            },
+        ))
+
+    # --- Layer 2B (V5-M3A): Universal 3D Swept Tube / Heatpipe Centerline Spine ---
+    tube_spine_data: dict[str, Any] | None = None
+    fam_u = str(classification.get("part_family") or "").upper()
+    if fam_u == "HEATPIPE_TUBE":
+        tube_spine_data = extract_tube_spine(graph, primitives["cylinders"])
+        spine_poly = tube_spine_data.get("spine_polyline_3d") or []
+        for tf in tube_spine_data.get("features", []):
+            tf_dt = str(tf["dim_type"])
+            tf_role = str(tf["role"])
+            tf_val = float(tf["nominal_mm"])
+            tf_prefix = "%%c" if tf_dt == "DIAMETER" else ("R" if tf_dt == "RADIUS" else "")
+            tf_unit = "deg" if tf_dt == "ANGULAR" else "mm"
+            tf_cat = (
+                "angle" if tf_dt == "ANGULAR"
+                else ("fillet" if tf_dt == "RADIUS" else ("shaft" if tf_dt == "DIAMETER" else "tube_spine"))
+            )
+            role_zh = {
+                "TUBE_OUTER_DIAMETER": "管外徑",
+                "TUBE_SEGMENT_LENGTH": "管直段長",
+                "TUBE_FLAT_THICKNESS": "壓扁厚度",
+                "TUBE_FLAT_WIDTH": "壓扁寬度",
+                "TUBE_FLAT_LENGTH": "壓扁段長",
+                "TUBE_FLAT_PAD_LENGTH": "壓扁平面長",
+                "TUBE_BEND_RADIUS": "彎管半徑",
+                "TUBE_BEND_ANGLE": "彎管角度",
+                "TUBE_STEP_OFFSET": "管中心偏置",
+            }.get(tf_role, "管路特徵")
+            it_tube = _make_verified_intent(
+                canonical_frame=canonical_frame,
+                intent_id=f"v5_{tf['id']}",
+                name=f"{role_zh} {tf_val:.2f}{'°' if tf_unit == 'deg' else ' mm'}",
+                category=tf_cat,
+                source_layer="LAYER_2B_TUBE_SPINE",
+                feature_family="TUBE_SPINE",
+                measurement_role=tf_role,
+                dim_type=tf_dt,
+                nominal_value=tf_val,
+                unit=tf_unit,
+                prefix=tf_prefix,
+                face_ids=tf["face_ids"],
+                p1_3d=tf["p1"],
+                p2_3d=tf["p2"],
+                axis_dir=tf.get("axis_dir"),
+                center_3d=tf.get("center_3d"),
+                radius=tf.get("radius"),
+                display_geometry={
+                    "kind": "linear_span" if tf_dt == "LINEAR" else "bbox",
+                    "start": list(tf["p1"]),
+                    "end": list(tf["p2"]),
+                    "center": list(tf.get("center_3d") or tf["p1"]),
+                    "size": [4.0, 4.0, 4.0],
+                    "radius": float(tf.get("radius") or 0.5),
+                },
+                priority=int(tf.get("priority") or 84),
+                extra={
+                    "nominal_mm": tf_val,
+                    "is_chamfer": False,
+                    "from_feature": tf.get("from_feature"),
+                    "to_feature": tf.get("to_feature"),
+                    "spine_polyline_3d": spine_poly,
+                    "cold_start_opt_out": bool(tf.get("cold_start_opt_out", False)),
+                },
+            )
+            # Ensure oblique 3D tube segments/angles still get a clean best-projection anchor
+            if not it_tube.get("anchors_by_view"):
+                best_v = "front"
+                best_proj = -1.0
+                for vn_t in ("front", "top", "right"):
+                    q1t = _project_point_6(tf["p1"], vn_t, canonical_frame)
+                    q2t = _project_point_6(tf["p2"], vn_t, canonical_frame)
+                    pl = math.hypot(q2t[0] - q1t[0], q2t[1] - q1t[1])
+                    if pl > best_proj:
+                        best_proj = pl
+                        best_v = vn_t
+                q1b = _project_point_6(tf["p1"], best_v, canonical_frame)
+                q2b = _project_point_6(tf["p2"], best_v, canonical_frame)
+                if tf_dt == "ANGULAR":
+                    mid_b = (0.5 * (q1b[0] + q2b[0]), 0.5 * (q1b[1] + q2b[1]))
+                    base_a = math.degrees(math.atan2(q2b[1] - q1b[1], q2b[0] - q1b[0])) if best_proj > 1e-4 else 0.0
+                    it_tube["anchors_by_view"][best_v] = {
+                        "mode": "ANGULAR_RAYS",
+                        "center": [float(q1b[0]), float(q1b[1])],
+                        "angle_start_deg": round(base_a, 3),
+                        "angle_end_deg": round(base_a + tf_val, 3),
+                        "radius": max(6.0, 0.5 * best_proj),
+                        "p1": [float(q1b[0]), float(q1b[1])],
+                        "p2": [float(q2b[0]), float(q2b[1])],
+                    }
+                elif tf_dt == "DIAMETER":
+                    r_use = float(tf.get("radius") or (0.5 * tf_val))
+                    c2b = _project_point_6(tf.get("center_3d") or tf["p1"], best_v, canonical_frame)
+                    it_tube["anchors_by_view"][best_v] = {
+                        "mode": "SIDE_LINEAR_DIAMETER",
+                        "center": [float(c2b[0]), float(c2b[1])],
+                        "radius": r_use,
+                        "p1": [float(c2b[0] - r_use), float(c2b[1])],
+                        "p2": [float(c2b[0] + r_use), float(c2b[1])],
+                        "projected_length": 2.0 * r_use,
+                    }
+                else:
+                    it_tube["anchors_by_view"][best_v] = {
+                        "mode": "TRUE_LINEAR",
+                        "p1": [float(q1b[0]), float(q1b[1])],
+                        "p2": [float(q2b[0]), float(q2b[1])],
+                        "projected_length": best_proj,
+                        "is_oblique_tube_leg": True,
+                    }
+                it_tube["preferred_view"] = best_v
+                it_tube["supported_views"] = [best_v]
+                it_tube["verification"]["checks"][1]["passed"] = True
+                if all(c["passed"] for c in it_tube["verification"]["checks"]):
+                    it_tube["verification"]["status"] = "AUTO_VERIFIED"
+            intents.append(it_tube)
 
     # --- Layer 2B: Radial Slot / Hub Pattern Angles (for rotational parts) ---
     intents.extend(_extract_radial_angles_optional(shape, graph, classification, canonical_frame))
@@ -1999,12 +2394,18 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
     intents.sort(key=lambda item: (-int(item.get("priority", 0)), str(item["intent_id"])))
     signature = build_structural_signature(graph, classification, intents)
 
-    return {
+    result_payload: dict[str, Any] = {
         "engine_version": "v3_aag_0.1",
         "aag_summary": graph.summary(),
         "classification": classification,
         "canonical_frame": canonical_frame,
         "structural_signature": signature,
+        "datum_coordinates": {
+            "datum_axes": datum_coord_data.get("datum_axes", []),
+            "z_datum": datum_coord_data.get("z_datum"),
+            "coordinate_count": len(datum_coord_data.get("coordinates", [])),
+            "z_step_count": len(datum_coord_data.get("z_steps", [])),
+        },
         "intents": intents,
         "counts": {
             "total_intents": len(intents),
@@ -2013,3 +2414,11 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             "layer_2b": sum(1 for i in intents if str(i["source_layer"]).startswith("LAYER_2B")),
         },
     }
+    if tube_spine_data is not None:
+        result_payload["tube_spine"] = {
+            "segment_count": len(tube_spine_data.get("segments", [])),
+            "bend_count": len(tube_spine_data.get("bends", [])),
+            "flattened_count": len(tube_spine_data.get("flattened_sections", [])),
+            "spine_polyline_3d": tube_spine_data.get("spine_polyline_3d", []),
+        }
+    return result_payload

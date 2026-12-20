@@ -59,6 +59,9 @@ def _resolve_v4_db_path() -> Tuple[Path, bool]:
         p = Path(env_v4)
         is_sbx = "sandbox" in str(p).lower() or p.resolve() != DEFAULT_V3_HIST_DB.resolve()
         return (p, is_sbx)
+    sandbox_v5_db = _DEFAULT_SANDBOX_DIR / "v5_historical_tolerances.db"
+    if sandbox_v5_db.is_file():
+        return (sandbox_v5_db, True)
     sandbox_db = _DEFAULT_SANDBOX_DIR / "v4_historical_tolerances.db"
     if sandbox_db.is_file():
         return (sandbox_db, True)
@@ -183,6 +186,9 @@ def get_v4_lab_info(current_user: CurrentUser = Depends(require_user)):
 
     return {
         "engine_edition": "V4_LAB",
+        "v5_engine_active": bool(db_path.is_file() and db_path.name.startswith("v5_")),
+        "engine_version": "V5.0" if (db_path.is_file() and db_path.name.startswith("v5_")) else "V4.4",
+        "audit_gates_total": 14,
         "sandbox_isolated": bool(sandbox_isolated),
         "db_name": db_path.name if db_path.is_file() else "",
         "db_drawings_count": db_drawings_count,

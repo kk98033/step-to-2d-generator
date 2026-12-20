@@ -32,6 +32,180 @@ DEFAULT_V3_HIST_DB = _PROD_V3_HIST_DB if _PROD_V3_HIST_DB.is_file() else _LEGACY
 DEFAULT_V3_HIST_DIR = DEFAULT_V3_HIST_DB.parent
 
 
+# =============================================================================
+# V5-M2B Fine-Grained 10-Family Compatibility Matrix & Alias Expansion
+# =============================================================================
+
+_FAMILY_ALIAS_EXPAND: Dict[str, Tuple[str, ...]] = {
+    "FIN": ("FIN_STACK", "HEATSINK"),
+    "FIN_STACK": ("FIN_STACK", "HEATSINK"),
+    "TUBE": ("HEATPIPE", "HEATSINK"),
+    "PIPE": ("HEATPIPE", "HEATSINK"),
+    "HEATPIPE": ("HEATPIPE", "HEATSINK"),
+    "HEATPIPE_TUBE": ("HEATPIPE", "VAPOR_CHAMBER", "HEATSINK"),
+    "VAPOR_CHAMBER": ("VAPOR_CHAMBER", "COLDPLATE", "HEATPIPE", "HEATSINK"),
+    "COLDPLATE": ("COLDPLATE", "VAPOR_CHAMBER", "HEATSINK"),
+    "COLDPLATE_PLATE": ("COLDPLATE", "VAPOR_CHAMBER", "HEATSINK"),
+    "HEATSINK": ("HEATSINK", "FIN_STACK", "HEATPIPE", "VAPOR_CHAMBER", "COLDPLATE"),
+    "PLATE": ("COLDPLATE", "VAPOR_CHAMBER", "COVER", "CASING", "BRACKET", "HEATSINK"),
+    "COVER": ("COVER",),
+    "COVER_SHELL": ("COVER", "CASING", "BRACKET"),
+    "CASING": ("CASING",),
+    "CASING_RING": ("CASING", "BUSHING", "BEARING"),
+    "HOUSING_BLOWER": ("CASING", "COVER"),
+    "BRACKET": ("BRACKET", "COVER", "CASING"),
+    "IMPELLER_BLADE": ("BLADE_IMPELLER",),
+    "BLADE_IMPELLER": ("BLADE_IMPELLER",),
+    "SHAFT": ("SHAFT",),
+    "BEARING": ("BEARING", "BUSHING"),
+    "BUSHING": ("BUSHING", "BEARING"),
+    "MODULE": ("ASSEMBLY",),
+    "ASSEMBLY": ("ASSEMBLY",),
+    "ASSEMBLY_MODULE": ("ASSEMBLY",),
+}
+
+_FAMILY_COMPAT_MATRIX: Dict[str, Dict[str, float]] = {
+    "IMPELLER_BLADE": {
+        "BLADE_IMPELLER": 1.00, "CASING": 0.14, "ASSEMBLY": 0.12,
+    },
+    "BLADE_IMPELLER": {
+        "BLADE_IMPELLER": 1.00, "CASING": 0.14, "ASSEMBLY": 0.12,
+    },
+    "SHAFT": {
+        "SHAFT": 1.00, "BUSHING": 0.42, "BEARING": 0.36, "CASING": 0.10,
+    },
+    "BEARING": {
+        "BEARING": 1.00, "BUSHING": 0.80, "SHAFT": 0.35, "CASING": 0.20,
+    },
+    "BUSHING": {
+        "BUSHING": 1.00, "BEARING": 0.78, "SHAFT": 0.35, "CASING": 0.25,
+    },
+    "HEATPIPE_TUBE": {
+        "HEATPIPE": 1.00, "VAPOR_CHAMBER": 0.56, "HEATSINK": 0.54,
+        "COLDPLATE": 0.36, "FIN_STACK": 0.32, "ASSEMBLY": 0.22,
+        "BRACKET": 0.12, "CASING": 0.10, "COVER": 0.10, "BLADE_IMPELLER": 0.05,
+    },
+    "HEATPIPE": {
+        "HEATPIPE": 1.00, "VAPOR_CHAMBER": 0.56, "HEATSINK": 0.54,
+        "COLDPLATE": 0.36, "FIN_STACK": 0.32, "ASSEMBLY": 0.22,
+        "BLADE_IMPELLER": 0.05,
+    },
+    "VAPOR_CHAMBER": {
+        "VAPOR_CHAMBER": 1.00, "COLDPLATE": 0.76, "HEATSINK": 0.68,
+        "HEATPIPE": 0.58, "FIN_STACK": 0.40, "COVER": 0.28, "CASING": 0.22,
+        "BRACKET": 0.20, "BLADE_IMPELLER": 0.05,
+    },
+    "FIN_STACK": {
+        "FIN_STACK": 1.00, "HEATSINK": 0.88, "COLDPLATE": 0.50,
+        "VAPOR_CHAMBER": 0.44, "HEATPIPE": 0.34, "BRACKET": 0.24,
+        "COVER": 0.22, "CASING": 0.20, "BLADE_IMPELLER": 0.05,
+    },
+    "COLDPLATE_PLATE": {
+        "COLDPLATE": 1.00, "HEATSINK": 0.82, "VAPOR_CHAMBER": 0.76,
+        "FIN_STACK": 0.45, "COVER": 0.34, "BRACKET": 0.34,
+        "CASING": 0.24, "HEATPIPE": 0.28, "BLADE_IMPELLER": 0.05,
+    },
+    "COLDPLATE": {
+        "COLDPLATE": 1.00, "HEATSINK": 0.82, "VAPOR_CHAMBER": 0.76,
+        "FIN_STACK": 0.45, "COVER": 0.34, "BRACKET": 0.34,
+        "CASING": 0.24, "BLADE_IMPELLER": 0.05,
+    },
+    "COVER_SHELL": {
+        "COVER": 1.00, "CASING": 0.56, "BRACKET": 0.48, "COLDPLATE": 0.36,
+        "VAPOR_CHAMBER": 0.32, "HEATSINK": 0.28, "BLADE_IMPELLER": 0.06,
+    },
+    "COVER": {
+        "COVER": 1.00, "CASING": 0.56, "BRACKET": 0.48, "COLDPLATE": 0.36,
+        "BLADE_IMPELLER": 0.06,
+    },
+    "HOUSING_BLOWER": {
+        "CASING": 1.00, "COVER": 0.56, "BRACKET": 0.45, "BUSHING": 0.36,
+        "ASSEMBLY": 0.32, "COLDPLATE": 0.26, "BLADE_IMPELLER": 0.06,
+    },
+    "CASING_RING": {
+        "CASING": 1.00, "BUSHING": 0.62, "BEARING": 0.55, "COVER": 0.45,
+        "BRACKET": 0.38, "BLADE_IMPELLER": 0.08,
+    },
+    "CASING": {
+        "CASING": 1.00, "COVER": 0.56, "BRACKET": 0.45, "BUSHING": 0.40,
+        "BLADE_IMPELLER": 0.06,
+    },
+    "BRACKET": {
+        "BRACKET": 1.00, "COVER": 0.55, "CASING": 0.48, "COLDPLATE": 0.38,
+        "HEATSINK": 0.32, "BLADE_IMPELLER": 0.06,
+    },
+    "PLATE_HOUSING_BRACKET": {
+        "CASING": 0.96, "COVER": 0.92, "BRACKET": 0.90, "COLDPLATE": 0.80,
+        "VAPOR_CHAMBER": 0.72, "HEATSINK": 0.75, "FIN_STACK": 0.65,
+        "LAMINATION": 0.45, "BLADE_IMPELLER": 0.06,
+    },
+    "ASSEMBLY_MODULE": {
+        "ASSEMBLY": 1.00, "HEATSINK": 0.44, "CASING": 0.42, "COLDPLATE": 0.40,
+        "VAPOR_CHAMBER": 0.38, "FIN_STACK": 0.36, "COVER": 0.35, "HEATPIPE": 0.30,
+        "BRACKET": 0.28, "BLADE_IMPELLER": 0.18,
+    },
+    "ASSEMBLY": {
+        "ASSEMBLY": 1.00, "HEATSINK": 0.44, "CASING": 0.42, "COLDPLATE": 0.40,
+        "COVER": 0.35, "BLADE_IMPELLER": 0.18,
+    },
+}
+
+_RE_DB_COUNT_TOKEN = re.compile(
+    r"(?:(\d{1,3})\s*(?:葉|叶|片|齒|齿|PCS|BLADES?|FINS?)|(?:數量|数量|總數量|总数量)\s*[:：=]?\s*(\d{1,3}))",
+    re.IGNORECASE,
+)
+
+
+def _expand_family_filter(part_families: Optional[List[str]]) -> set[str]:
+    if not part_families:
+        return set()
+    expanded: set[str] = set()
+    for raw in part_families:
+        tok = str(raw or "").strip().upper()
+        if not tok:
+            continue
+        expanded.add(tok)
+        for alias in _FAMILY_ALIAS_EXPAND.get(tok, ()):
+            expanded.add(alias)
+    return expanded
+
+
+def _family_compatibility(query_fam: str, db_fam: str, expanded_filter: set[str]) -> float:
+    qf = (query_fam or "").strip().upper()
+    df = (db_fam or "GENERAL").strip().upper()
+    if qf and qf in _FAMILY_COMPAT_MATRIX:
+        row = _FAMILY_COMPAT_MATRIX[qf]
+        if df in row:
+            return row[df]
+        return 1.00 if df == qf else 0.08
+    if expanded_filter:
+        return 1.00 if df in expanded_filter else 0.15
+    return 0.75 if df != "GENERAL" else 0.40
+
+
+def _extract_db_pattern_counts(
+    dcases: List[Dict[str, Any]],
+    title_raw: str,
+    notes_excerpt: str,
+) -> List[int]:
+    counts: set[int] = set()
+    for c in dcases:
+        pc = int(c.get("pattern_count") or 1)
+        if 2 <= pc <= 120:
+            counts.add(pc)
+    blob = f"{title_raw or ''} {notes_excerpt or ''}"
+    for m in _RE_DB_COUNT_TOKEN.finditer(blob):
+        val_s = m.group(1) or m.group(2)
+        if val_s:
+            try:
+                v = int(val_s)
+                if 2 <= v <= 200:
+                    counts.add(v)
+            except Exception:
+                pass
+    return sorted(counts)
+
+
 class HistoricalToleranceStoreV3:
     """SQLite-backed store for V3 extracted historical drawings & tolerance cases."""
 
@@ -172,6 +346,8 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE drawings ADD COLUMN admin_disabled INTEGER DEFAULT 0")
             if "file_sha256" not in d_cols:
                 conn.execute("ALTER TABLE drawings ADD COLUMN file_sha256 TEXT DEFAULT ''")
+            if "spec_tables_json" not in d_cols:
+                conn.execute("ALTER TABLE drawings ADD COLUMN spec_tables_json TEXT DEFAULT ''")
 
             tc_cols = {r[1] for r in conn.execute("PRAGMA table_info(tolerance_cases)").fetchall()}
             if "drawing_domain" not in tc_cols:
@@ -188,6 +364,10 @@ class HistoricalToleranceStoreV3:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN batch_id TEXT DEFAULT 'INITIAL_CORPUS'")
             if "scheme_id" not in tc_cols:
                 conn.execute("ALTER TABLE tolerance_cases ADD COLUMN scheme_id TEXT DEFAULT 'COMPANY_MAIN'")
+            if "dim_orientation" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN dim_orientation TEXT DEFAULT ''")
+            if "decimal_places" not in tc_cols:
+                conn.execute("ALTER TABLE tolerance_cases ADD COLUMN decimal_places INTEGER DEFAULT 2")
 
             # Ensure default scheme exists
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -220,6 +400,16 @@ class HistoricalToleranceStoreV3:
 
     def upsert_drawing(self, drawing: Dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        vt_obj = drawing.get("view_topology") or {}
+        spec_tables_raw = drawing.get("spec_tables")
+        if spec_tables_raw is None and isinstance(vt_obj, dict):
+            spec_tables_raw = vt_obj.get("spec_tables")
+        if isinstance(spec_tables_raw, str):
+            spec_tables_json = spec_tables_raw
+        elif spec_tables_raw is not None:
+            spec_tables_json = json.dumps(spec_tables_raw, ensure_ascii=False)
+        else:
+            spec_tables_json = str(drawing.get("spec_tables_json") or "")
         with self._connect() as conn:
             conn.execute(
                 """
@@ -230,8 +420,9 @@ class HistoricalToleranceStoreV3:
                     material_process, drawn_by, has_cpk_notes, view_count,
                     dim_count, notes_excerpt, process_callouts_json,
                     view_topology_json, general_tolerance_table_json,
+                    spec_tables_json,
                     extracted_at, batch_id, scheme_id, admin_disabled, file_sha256
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     drawing["drawing_file"],
@@ -250,10 +441,11 @@ class HistoricalToleranceStoreV3:
                     1 if drawing.get("has_cpk_notes") else 0,
                     int(drawing.get("view_count", 0)),
                     int(drawing.get("dim_count", 0)),
-                    drawing.get("notes_excerpt", "")[:500],
+                    drawing.get("notes_excerpt", "")[:4000],
                     json.dumps(drawing.get("process_callouts") or [], ensure_ascii=False),
-                    json.dumps(drawing.get("view_topology") or {}, ensure_ascii=False),
+                    json.dumps(vt_obj, ensure_ascii=False),
                     json.dumps(drawing.get("general_tolerance_table") or [], ensure_ascii=False),
+                    spec_tables_json,
                     now,
                     str(drawing.get("batch_id") or "INITIAL_CORPUS"),
                     str(drawing.get("scheme_id") or "COMPANY_MAIN"),
@@ -276,6 +468,8 @@ class HistoricalToleranceStoreV3:
                 c_ang = g2d.get("clock_angle_deg")
             if c_ang is not None:
                 c_ang = float(c_ang)
+            raw_dec = c.get("decimal_places", 2)
+            dec_places = 2 if raw_dec is None else int(raw_dec)
             rows.append(
                 (
                     c["case_id"],
@@ -306,6 +500,8 @@ class HistoricalToleranceStoreV3:
                     c.get("view_type", "front"),
                     str(p_side) if p_side else None,
                     c_ang,
+                    str(c.get("dim_orientation") or ""),
+                    dec_places,
                     c.get("evidence_tier", "UNRESOLVED_LOW"),
                     float(c.get("confidence", 0.0)),
                     1 if c.get("retrieval_eligible") else 0,
@@ -325,13 +521,17 @@ class HistoricalToleranceStoreV3:
                     is_critical_cpk, cpk_marker, cpk_symbol, tol_mode, fit_class, upper_dev,
                     lower_dev, tol_span, tol_source, is_explicit_tol, drawing_domain,
                     part_family, material_process, feature_role, feature_subtype, view_type,
-                    placement_side, clock_angle_deg,
+                    placement_side, clock_angle_deg, dim_orientation, decimal_places,
                     evidence_tier, confidence, retrieval_eligible, evidence_json,
                     aag_match_json, geometry_2d_json, batch_id, scheme_id
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 rows,
             )
+
+    def insert_tolerance_cases(self, cases: List[Dict[str, Any]]) -> None:
+        """Backward/V5-compatible alias for upsert_cases_batch."""
+        self.upsert_cases_batch(cases)
 
     def record_build_run(self, summary: Dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -368,14 +568,25 @@ class HistoricalToleranceStoreV3:
         prefer_materials: Optional[List[str]] = None,
         include_medium: bool = True,
         limit: int = 120,
+        allow_domains: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Fast indexed query for V3 tolerance recommendations (strictly CORE_MECHANICAL)."""
+        """Fast indexed query for V3/V5 tolerance recommendations (domain-isolated)."""
+        fam_check = [str(f).strip().upper() for f in (part_families or []) if f]
+        if part_family:
+            fam_check.append(str(part_family).strip().upper())
+        if allow_domains:
+            doms = sorted({str(d).strip().upper() for d in allow_domains if str(d).strip()})
+        elif any(f in ("ASSEMBLY", "ASSEMBLY_MODULE", "MODULE") for f in fam_check):
+            doms = ["CORE_MECHANICAL", "ASSEMBLY_MODULE"]
+        else:
+            doms = ["CORE_MECHANICAL"]
+        dom_ph = ",".join("?" for _ in doms)
         clauses = [
             "tc.retrieval_eligible = 1",
-            "tc.drawing_domain = 'CORE_MECHANICAL'",
+            f"tc.drawing_domain IN ({dom_ph})",
             "COALESCE(d.admin_disabled, 0) = 0",
         ]
-        params: List[Any] = []
+        params: List[Any] = list(doms)
         if not include_medium:
             clauses.append("tc.evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH')")
         if roles:
@@ -455,7 +666,75 @@ class HistoricalToleranceStoreV3:
         return out
 
     @staticmethod
-    def _decode_drawing_row(d_row: sqlite3.Row) -> Dict[str, Any]:
+    def _normalize_spec_tables(raw_tables: Any) -> List[Dict[str, Any]]:
+        """Normalize stored spec_tables JSON into render-ready dicts containing
+        'title' (str), 'headers' (list[str]), and 'rows' (list[list[str]]).
+        Backward-compatible with legacy entries that only stored flat 'texts'.
+        """
+        if not isinstance(raw_tables, list):
+            return []
+
+        def _dec(val: Any) -> str:
+            s = str(val or "").strip()
+            s = re.sub(r"%%[Dd]", "°", s)
+            s = re.sub(r"%%[Pp]", "±", s)
+            s = re.sub(r"%%[Cc]", "Ø", s)
+            return re.sub(r"\s+", " ", s).strip()
+
+        out: List[Dict[str, Any]] = []
+        for entry in raw_tables:
+            if not isinstance(entry, dict):
+                continue
+            item = dict(entry)
+            title = _dec(item.get("title") or item.get("name") or "")
+            headers = [_dec(h) for h in (item.get("headers") or []) if _dec(h)]
+            raw_rows = item.get("rows")
+            rows: List[List[str]] = []
+            if isinstance(raw_rows, list) and raw_rows:
+                for r in raw_rows:
+                    if isinstance(r, (list, tuple)):
+                        cleaned = [_dec(c) for c in r if _dec(c)]
+                        if cleaned:
+                            rows.append(cleaned)
+                    elif isinstance(r, str) and _dec(r):
+                        rows.append([_dec(r)])
+            else:
+                # Synthesize compact rows from legacy flat 'texts' list
+                raw_txts = [_dec(t) for t in (item.get("texts") or []) if _dec(t)]
+                body = [t for t in raw_txts if t != title]
+                if not title and raw_txts:
+                    title = raw_txts[0]
+                    body = raw_txts[1:]
+                # Pair numbered items / label-value pairs cleanly
+                idx = 0
+                while idx < len(body) and len(rows) < 10:
+                    cur = body[idx]
+                    if re.fullmatch(r"\d{1,2}\.?", cur) and idx + 1 < len(body):
+                        lbl = f"{cur.rstrip('.')}. {body[idx + 1]}"
+                        if idx + 2 < len(body) and not re.fullmatch(r"\d{1,2}\.?", body[idx + 2]):
+                            rows.append([lbl, body[idx + 2]])
+                            idx += 3
+                        else:
+                            rows.append([lbl])
+                            idx += 2
+                    elif idx + 1 < len(body) and not re.fullmatch(r"\d{1,2}\.?", body[idx + 1]):
+                        rows.append([cur, body[idx + 1]])
+                        idx += 2
+                    else:
+                        rows.append([cur])
+                        idx += 1
+            if rows or headers:
+                item["title"] = title or "SPECIFICATION TABLE"
+                item["headers"] = headers
+                item["rows"] = rows
+                out.append(item)
+            elif title:
+                # Preserve lightweight metadata-only spec_table stubs cleanly
+                out.append(item)
+        return out
+
+    @classmethod
+    def _decode_drawing_row(cls, d_row: sqlite3.Row) -> Dict[str, Any]:
         d_meta = dict(d_row)
         try:
             d_meta["process_callouts"] = json.loads(d_meta.get("process_callouts_json") or "[]")
@@ -469,6 +748,16 @@ class HistoricalToleranceStoreV3:
             d_meta["general_tolerance_table"] = json.loads(d_meta.get("general_tolerance_table_json") or "[]")
         except Exception:
             d_meta["general_tolerance_table"] = []
+        try:
+            st_raw = d_meta.get("spec_tables_json") or ""
+            parsed_st = json.loads(st_raw) if st_raw.strip() else []
+        except Exception:
+            parsed_st = []
+        if not parsed_st and isinstance(d_meta.get("view_topology"), dict):
+            parsed_st = d_meta["view_topology"].get("spec_tables") or []
+        d_meta["spec_tables"] = cls._normalize_spec_tables(parsed_st)
+        if isinstance(d_meta.get("view_topology"), dict) and d_meta["spec_tables"]:
+            d_meta["view_topology"]["spec_tables"] = d_meta["spec_tables"]
         return d_meta
 
     def _resolve_drawing_row(self, conn: sqlite3.Connection, drawing_ref: str) -> Optional[sqlite3.Row]:
@@ -522,7 +811,7 @@ class HistoricalToleranceStoreV3:
                 return None, []
             d_meta = self._decode_drawing_row(d_row)
             df = str(d_meta["drawing_file"])
-            where = "drawing_file = ? AND drawing_domain = 'CORE_MECHANICAL'"
+            where = "drawing_file = ? AND drawing_domain IN ('CORE_MECHANICAL', 'ASSEMBLY_MODULE')"
             if not include_reference:
                 where += " AND is_reference = 0"
             if include_general_tol:
@@ -553,6 +842,8 @@ class HistoricalToleranceStoreV3:
             item = dict(r)
             item["cpk_symbol"] = str(item.get("cpk_symbol") or "")
             item["view_type"] = str(item.get("view_type") or "front")
+            item["dim_orientation"] = str(item.get("dim_orientation") or "")
+            item["decimal_places"] = int(item.get("decimal_places") if item.get("decimal_places") is not None else 2)
             item["evidence"] = json.loads(item.pop("evidence_json") or "[]")
             item["aag_match"] = json.loads(item.pop("aag_match_json") or "{}")
             item["geometry_2d"] = json.loads(item.pop("geometry_2d_json") or "{}")
@@ -671,13 +962,19 @@ class HistoricalToleranceStoreV3:
         part_families: Optional[List[str]] = None,
         nominal_anchors: Optional[Dict[str, Any]] = None,
         limit: int = 5,
+        allow_domains: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
-        """Find the most similar CORE_MECHANICAL Forcecon historical 2D drawings.
+        """Find the most similar historical 2D company drawings using V5 domain-aware
+        de-saturated geometric retrieval.
 
         Compares:
-        1. Part family compatibility
-        2. Multi-diameter fingerprint overlap (all 3D diameters + swept outer envelope vs 2D Ø dims)
-        3. Overall envelope / linear dimension overlap (height / length / spans)
+        1. Domain routing (`CORE_MECHANICAL` for single 3D parts; `ASSEMBLY_MODULE` +
+           `CORE_MECHANICAL` for multi-solid/assembly queries; explicit `allow_domains` override).
+        2. Fine-grained 10-family compatibility matrix with strong cross-family penalties.
+        3. Continuous 3-axis envelope `(d_max, d_mid, d_min)` proximity.
+        4. Bidirectional exact-L1 multi-diameter proximity + Jaccard overlap (0.1mm sensitive).
+        5. Bidirectional exact-L1 linear span proximity.
+        6. Pattern / blade / fin count & structural richness (`dim_count` + `view_topology`).
         """
         anchors = nominal_anchors or {}
         target_len = float(anchors.get("overall_length") or 0.0)
@@ -688,45 +985,142 @@ class HistoricalToleranceStoreV3:
         is_thin_sheet_3d = bool(anchors.get("is_thin_sheet_3d"))
         is_axial_frame_3d = bool(anchors.get("is_axial_frame_3d"))
         is_open_inlet_cover_3d = bool(anchors.get("is_open_inlet_cover_3d"))
+        is_rot_3d = bool(anchors.get("is_rotationally_symmetric"))
+
+        fam_3d_raw = str(anchors.get("part_family_3d") or "").strip().upper()
+        subfam_3d_raw = str(anchors.get("part_subfamily_3d") or "").strip().upper()
+        fam_3d = subfam_3d_raw if subfam_3d_raw in _FAMILY_COMPAT_MATRIX else fam_3d_raw
+
+        # Collect 3D pattern / blade / fin counts if supplied by 3D extractor
+        model_pattern_counts: List[int] = []
+        for k_cnt in ("blade_count", "fin_count"):
+            raw_v = anchors.get(k_cnt)
+            if raw_v is not None:
+                try:
+                    iv = int(raw_v)
+                    if 2 <= iv <= 200:
+                        model_pattern_counts.append(iv)
+                except Exception:
+                    pass
+        for k_lst in ("hole_pattern_counts", "pattern_counts"):
+            for raw_v in (anchors.get(k_lst) or []):
+                try:
+                    iv = int(raw_v)
+                    if 2 <= iv <= 200:
+                        model_pattern_counts.append(iv)
+                except Exception:
+                    pass
+        model_pattern_counts = sorted(set(model_pattern_counts))
+
         model_diams = sorted({
-            round(float(v), 2)
+            round(float(v), 3)
             for v in (anchors.get("diameters_mm") or [])
             if float(v) >= 1.0
         })
-        # Include swept outer envelope (e.g. sculpted fan blade tip diameter from 3D bbox!)
-        if target_len >= 5.0 and all(abs(d - target_len) > 1.0 for d in model_diams):
-            model_diams.append(round(target_len, 2))
+        if target_len >= 5.0 and is_rot_3d and all(abs(d - target_len) > 1.0 for d in model_diams):
+            model_diams.append(round(target_len, 3))
+        elif target_len >= 5.0 and fam_3d in ("IMPELLER_BLADE", "BLADE_IMPELLER") and all(abs(d - target_len) > 1.0 for d in model_diams):
+            model_diams.append(round(target_len, 3))
         if target_od >= 1.0 and all(abs(d - target_od) > 0.5 for d in model_diams):
-            model_diams.append(round(target_od, 2))
+            model_diams.append(round(target_od, 3))
+        if target_id >= 1.0 and all(abs(d - target_id) > 0.5 for d in model_diams):
+            model_diams.append(round(target_id, 3))
+        model_diams = sorted(set(model_diams))
+
         model_linears = sorted({
-            round(float(v), 2)
+            round(float(v), 3)
             for v in (anchors.get("linears_mm") or [])
-            if float(v) >= 0.5
+            if float(v) >= 0.4
         })
-        for lv in (target_h, target_len):
-            if lv >= 0.5 and all(abs(x - lv) > 0.5 for x in model_linears):
-                model_linears.append(round(lv, 2))
+        for lv in (target_h, target_wid, target_len):
+            if lv >= 0.4 and all(abs(x - lv) > 0.5 for x in model_linears):
+                model_linears.append(round(lv, 3))
+        model_linears = sorted(set(model_linears))
 
-        fam_set = {f.upper() for f in (part_families or [])}
+        # Collect 3D bend/fillet radii and bend angles (critical for HEATPIPE_TUBE / bent parts)
+        raw_radii: List[float] = []
+        for rk in ("radii_mm", "bend_radii_mm", "fillet_radii_mm", "radii"):
+            for rv in (anchors.get(rk) or []):
+                try:
+                    fv = float(rv)
+                    if fv >= 0.5:
+                        raw_radii.append(round(fv, 3))
+                except Exception:
+                    pass
+        model_radii = sorted(set(raw_radii))
 
+        raw_angles: List[float] = []
+        for ak in ("angles_deg", "bend_angles_deg", "angles"):
+            for av in (anchors.get(ak) or []):
+                try:
+                    fv = float(av)
+                    if 1.0 <= fv <= 179.9:
+                        raw_angles.append(round(fv, 2))
+                except Exception:
+                    pass
+        model_angles = sorted(set(raw_angles))
+
+        # Build sorted 3-axis 3D envelope (d_max, d_mid, d_min)
+        eff_wid = target_wid if target_wid > 0.5 else (target_od if (is_rot_3d and target_od > 0.5) else target_len)
+        raw_axes = [v for v in (target_len, eff_wid, target_h) if v > 0.1]
+        raw_axes.sort(reverse=True)
+        env_3d_max = raw_axes[0] if len(raw_axes) >= 1 else max(target_od, max(model_diams) if model_diams else 0.0)
+        env_3d_mid = raw_axes[1] if len(raw_axes) >= 2 else 0.0
+        env_3d_min = raw_axes[2] if len(raw_axes) >= 3 else target_h
+        model_overall_env = max(env_3d_max, target_len, target_od, max(model_diams) if model_diams else 0.0)
+
+        # Domain-Aware Routing
+        is_assembly_query = bool(
+            fam_3d_raw == "ASSEMBLY_MODULE"
+            or subfam_3d_raw == "ASSEMBLY_MODULE"
+            or anchors.get("is_assembly_3d")
+            or int(anchors.get("solid_count") or 1) > 1
+            or any(str(f).strip().upper() in ("ASSEMBLY", "ASSEMBLY_MODULE", "MODULE") for f in (part_families or []))
+        )
+        if allow_domains:
+            domains_to_query = sorted({str(d).strip().upper() for d in allow_domains if str(d).strip()})
+        elif is_assembly_query:
+            domains_to_query = ["ASSEMBLY_MODULE", "CORE_MECHANICAL"]
+        else:
+            domains_to_query = ["CORE_MECHANICAL"]
+
+        expanded_fam_set = _expand_family_filter(part_families)
+
+        explicit_non_3d = bool(
+            allow_domains
+            and any(d not in ("CORE_MECHANICAL", "ASSEMBLY_MODULE") for d in domains_to_query)
+        )
+        tier_clause = (
+            ""
+            if explicit_non_3d
+            else "AND evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH', 'AUTO_2D_MEDIUM')"
+        )
+
+        dom_placeholders = ",".join("?" for _ in domains_to_query)
         with self._connect() as conn:
             d_rows = conn.execute(
-                """
-                SELECT drawing_file, title_raw, part_family, material_raw, material_process,
-                       drawn_by, has_cpk_notes, dim_count, extracted_at
+                f"""
+                SELECT drawing_file, title_raw, drawing_domain, part_family, material_raw, material_process,
+                       drawn_by, has_cpk_notes, view_count, dim_count, notes_excerpt, view_topology_json,
+                       spec_tables_json, extracted_at
                 FROM drawings
-                WHERE drawing_domain = 'CORE_MECHANICAL' AND dim_count > 0 AND COALESCE(admin_disabled, 0) = 0
-                """
+                WHERE drawing_domain IN ({dom_placeholders})
+                  AND dim_count > 0
+                  AND COALESCE(admin_disabled, 0) = 0
+                """,
+                domains_to_query,
             ).fetchall()
             c_rows = conn.execute(
-                """
-                SELECT drawing_file, dimension_category, feature_role, nominal_value, prefix, upper_dev, lower_dev,
-                       fit_class, tol_mode, is_explicit_tol, is_reference, is_critical_cpk, cpk_marker, evidence_tier, confidence
+                f"""
+                SELECT drawing_file, dimension_category, feature_role, nominal_value, prefix, pattern_count,
+                       upper_dev, lower_dev, fit_class, tol_mode, is_explicit_tol, is_reference,
+                       is_critical_cpk, cpk_marker, evidence_tier, confidence
                 FROM tolerance_cases
-                WHERE drawing_domain = 'CORE_MECHANICAL'
-                  AND evidence_tier IN ('VERIFIED_3D_AAG', 'AUTO_2D_HIGH', 'AUTO_2D_MEDIUM')
+                WHERE drawing_domain IN ({dom_placeholders})
+                  {tier_clause}
                 ORDER BY is_reference ASC, is_explicit_tol DESC, is_critical_cpk DESC, confidence DESC
-                """
+                """,
+                domains_to_query,
             ).fetchall()
 
         cases_by_dwg: Dict[str, List[Dict[str, Any]]] = {}
@@ -734,121 +1128,289 @@ class HistoricalToleranceStoreV3:
             cases_by_dwg.setdefault(str(cr["drawing_file"]), []).append(dict(cr))
 
         scored: List[Dict[str, Any]] = []
-        fam_3d = str(anchors.get("part_family_3d") or "").upper()
-        is_rot_3d = bool(anchors.get("is_rotationally_symmetric"))
-        model_overall_env = max(target_len, target_od, max(model_diams) if model_diams else 0.0)
 
         for dr in d_rows:
             df = str(dr["drawing_file"])
             dcases = cases_by_dwg.get(df) or []
             if not dcases:
                 continue
-            fam = str(dr["part_family"] or "GENERAL").upper()
+            fam = str(dr["part_family"] or "GENERAL").strip().upper()
+            dwg_domain = str(dr["drawing_domain"] or "CORE_MECHANICAL").strip().upper()
             title_raw_s = str(dr["title_raw"] or "")
-            fam_exact = fam in fam_set if fam_set else True
-            if fam_set and not fam_exact:
-                continue
-            # Strictly separate cylindrical motor cups (馬達外殼/鐵殼) from non-rotational flat/box housings (底座/上蓋)
-            is_motor_cup_dwg = ("馬達外殼" in title_raw_s or "鐵殼" in title_raw_s) and ("底座" not in title_raw_s and "外框" not in title_raw_s)
-            if fam_3d == "PLATE_HOUSING_BRACKET" and not is_rot_3d and is_motor_cup_dwg:
+            notes_ex = str(dr["notes_excerpt"] or "")
+
+            # Family filter check (supports canonical alias expansion)
+            if expanded_fam_set and fam not in expanded_fam_set:
                 continue
 
-            # 1. Family base score (0.18 — prevents unrelated parts in the same family from inflating to 80%+)
-            score = 0.18 if fam_exact else 0.08
+            # Strictly separate cylindrical motor cups (馬達外殼/鐵殼) from flat/box housings (底座/上蓋)
+            is_motor_cup_dwg = ("馬達外殼" in title_raw_s or "鐵殼" in title_raw_s) and (
+                "底座" not in title_raw_s and "外框" not in title_raw_s
+            )
+            if fam_3d in ("PLATE_HOUSING_BRACKET", "HOUSING_BLOWER", "COVER_SHELL", "COLDPLATE_PLATE") and not is_rot_3d and is_motor_cup_dwg:
+                continue
 
-            # Deduplicated Ø and Linear fingerprints across ALL non-reference dims (including general-tol dims!)
+            # 1. Fine-grained family compatibility in [0.05, 1.00]
+            fam_compat = _family_compatibility(fam_3d, fam, expanded_fam_set)
+            if not expanded_fam_set and fam_3d in _FAMILY_COMPAT_MATRIX and fam_compat < 0.08:
+                continue
+            if is_assembly_query and dwg_domain == "ASSEMBLY_MODULE":
+                fam_compat = 1.00 if fam == "ASSEMBLY" else max(fam_compat, 0.90)
+
+            # Deduplicated Ø, Linear, Radius & Angular fingerprints across ALL dims
             dwg_diams = sorted({
-                round(float(c["nominal_value"]), 2)
+                round(float(c["nominal_value"]), 3)
                 for c in dcases
                 if c.get("dimension_category") == "DIAMETER" and float(c["nominal_value"]) >= 1.0
             })
             dwg_linears = sorted({
-                round(float(c["nominal_value"]), 2)
+                round(float(c["nominal_value"]), 3)
                 for c in dcases
                 if c.get("dimension_category") == "LINEAR" and float(c["nominal_value"]) >= 0.4
+            })
+            dwg_radii = sorted({
+                round(float(c["nominal_value"]), 3)
+                for c in dcases
+                if c.get("dimension_category") == "RADIUS" and float(c["nominal_value"]) >= 0.5
+            })
+            dwg_angles = sorted({
+                round(float(c["nominal_value"]), 2)
+                for c in dcases
+                if c.get("dimension_category") == "ANGULAR" and 1.0 <= float(c["nominal_value"]) <= 179.9
             })
             if not dwg_diams and not dwg_linears:
                 continue
 
-            # 2. Primary Envelope Match (0.24): overall length/width/height & max OD envelope
-            env_parts: List[float] = []
+            # Extract view topology structural hints safely
+            vt_views_spans: List[float] = []
+            vt_view_cnt = int(dr["view_count"] or 0)
+            vt_has_sec = False
+            vt_has_spec = bool(str(dr["spec_tables_json"] or "").strip() not in ("", "[]"))
+            try:
+                vt_obj = json.loads(dr["view_topology_json"] or "{}")
+                if isinstance(vt_obj, dict):
+                    vt_view_cnt = max(vt_view_cnt, int(vt_obj.get("view_count") or 0))
+                    vt_has_sec = bool(vt_obj.get("has_section"))
+                    if not vt_has_spec and vt_obj.get("spec_tables"):
+                        vt_has_spec = True
+                    for vw in (vt_obj.get("views") or []):
+                        if isinstance(vw, dict) and not vw.get("is_detail") and not vw.get("is_iso") and vw.get("view_type") != "iso":
+                            w_v = float(vw.get("width") or 0.0)
+                            h_v = float(vw.get("height") or 0.0)
+                            if w_v >= 0.5:
+                                vt_views_spans.append(w_v)
+                            if h_v >= 0.5:
+                                vt_views_spans.append(h_v)
+            except Exception:
+                pass
+
+            # 2. Continuous 3-Axis Envelope (d_max, d_mid, d_min) Proximity — ZERO plateau!
+            is_heatpipe_q = fam_3d in ("HEATPIPE_TUBE", "HEATPIPE")
             overall_cands = [
                 float(c["nominal_value"])
                 for c in dcases
                 if c.get("feature_role") in ("overall_length", "overall_width", "overall_height")
-                and float(c["nominal_value"]) >= 1.0
+                and float(c["nominal_value"]) >= 0.4
             ]
-            # Use true max linear span across all LINEAR dims so untagged overall spans are never truncated
             dwg_max_lin = max(dwg_linears) if dwg_linears else (max(overall_cands) if overall_cands else 0.0)
-            if dwg_max_lin > 0.5 and target_len > 0.5:
-                best_env_rel = abs(dwg_max_lin - target_len) / max(1.0, target_len)
-                if fam == "BLADE_IMPELLER" and target_h > 0.5:
-                    best_env_rel = min(best_env_rel, abs(dwg_max_lin - target_h) / max(1.0, target_h))
-                env_parts.append(1.0 if best_env_rel <= 0.015 else max(0.0, 1.0 - best_env_rel / 0.28))
-            if target_wid > 5.0 and dwg_linears:
-                wid_err = min(abs(dl - target_wid) for dl in dwg_linears) / max(1.0, target_wid)
-                env_parts.append(1.0 if wid_err <= 0.025 else max(0.0, 1.0 - wid_err / 0.28))
             dwg_max_d = max(dwg_diams) if dwg_diams else 0.0
-            model_max_d = max(model_diams) if model_diams else max(target_od, target_len)
-            if dwg_max_d > 0.5 and model_max_d > 0.5:
-                rel_d = abs(dwg_max_d - model_max_d) / max(1.0, model_max_d)
-                env_parts.append(1.0 if rel_d <= 0.025 else max(0.0, 1.0 - rel_d / 0.28))
-            if env_parts:
-                score += 0.24 * (sum(env_parts) / len(env_parts))
+            # Bent heatpipes annotate straight leg lengths (e.g. 104.4, 65.51) rather than full oblique bbox,
+            # so fuse orthographic view bounding spans for exact 3D bbox envelope comparison.
+            if is_heatpipe_q and vt_views_spans:
+                dwg_overall_env = max(dwg_max_lin, dwg_max_d, max(vt_views_spans))
+                dwg_all_spans = sorted(set(dwg_linears + dwg_diams + [round(v, 2) for v in vt_views_spans]))
             else:
-                score += 0.06
+                dwg_overall_env = max(dwg_max_lin, dwg_max_d)
+                dwg_all_spans = sorted(set(dwg_linears + dwg_diams))
 
-            # 3. Strict Size-Weighted Multi-Diameter Fingerprint (0.30)
+            env_weighted_sum = 0.0
+            env_weight_tot = 0.0
+            if env_3d_max > 0.5 and dwg_overall_env > 0.4:
+                rel_max = abs(dwg_overall_env - env_3d_max) / max(1.0, env_3d_max)
+                k_max = math.exp(-rel_max / 0.12)
+                env_weighted_sum += 0.48 * k_max
+                env_weight_tot += 0.48
+            if env_3d_mid > 1.0 and dwg_all_spans:
+                best_mid_err = min(abs(v - env_3d_mid) for v in dwg_all_spans)
+                rel_mid = best_mid_err / max(1.0, env_3d_mid)
+                k_mid = math.exp(-rel_mid / 0.12)
+                env_weighted_sum += 0.28 * k_mid
+                env_weight_tot += 0.28
+            if env_3d_min > 0.15 and dwg_linears:
+                # Prefer explicit axial height/thickness roles when present, falling back to all linears
+                h_role_cands = [
+                    float(c["nominal_value"])
+                    for c in dcases
+                    if c.get("feature_role") in ("overall_height", "wall_thickness", "thickness", "step_height")
+                    and float(c["nominal_value"]) >= 0.15
+                ]
+                h_pool = h_role_cands if h_role_cands else dwg_linears
+                best_min_err = min(abs(v - env_3d_min) for v in h_pool)
+                rel_min = best_min_err / max(0.5, env_3d_min)
+                k_min = math.exp(-rel_min / 0.16)
+                env_weighted_sum += 0.24 * k_min
+                env_weight_tot += 0.24
+            s_envelope = (env_weighted_sum / env_weight_tot) if env_weight_tot > 0.0 else 0.40
+
+            # 3. Bidirectional Exact-L1 Multi-Diameter Proximity + Jaccard (0.1mm sensitive!)
             matched_diams: List[float] = []
-            if dwg_diams and model_diams:
-                per_d_scores: List[float] = []
-                per_d_weights: List[float] = []
+            has_diam_signal = bool(dwg_diams and model_diams)
+            s_diam = 0.0
+            if has_diam_signal:
                 max_dd = max(dwg_diams) or 1.0
+                fwd_num = 0.0
+                fwd_den = 0.0
                 for dd in dwg_diams:
                     best_err = min(abs(dd - md) for md in model_diams)
-                    tol_d = max(0.35, dd * 0.025)
-                    w_d = 0.45 + 0.55 * (dd / max_dd)
-                    per_d_weights.append(w_d)
-                    if best_err <= tol_d:
+                    w_d = 0.40 + 0.60 * (dd / max_dd)
+                    # Continuous zero-plateau kernel sensitive down to 0.1mm
+                    scale_d = max(0.30, 0.022 * dd)
+                    k_d = math.exp(-best_err / scale_d)
+                    fwd_num += w_d * k_d
+                    fwd_den += w_d
+                    if best_err <= max(0.35, dd * 0.025):
                         matched_diams.append(dd)
-                        per_d_scores.append(1.0 * w_d)
-                    else:
-                        rel = best_err / max(1.0, dd)
-                        per_d_scores.append(max(0.0, 1.0 - rel / 0.14) * w_d)
-                diam_sim_val = sum(per_d_scores) / max(1e-6, sum(per_d_weights))
-                d_cov = min(1.0, math.log1p(len(matched_diams)) / math.log1p(6.0)) if matched_diams else 0.30
-                score += 0.30 * diam_sim_val * (0.55 + 0.45 * d_cov)
-                if len(matched_diams) >= 5 and (len(matched_diams) / len(dwg_diams)) >= 0.70:
-                    score += 0.18 * (len(matched_diams) / len(dwg_diams))
-            elif not dwg_diams:
-                score += 0.08
+                fwd_d = fwd_num / max(1e-6, fwd_den)
 
-            # 4. Size-Weighted Full-Drawing Linear Coverage (0.28)
-            if dwg_linears and model_linears:
-                lin_hits = 0
-                lin_sims: List[float] = []
-                lin_weights: List[float] = []
+                # Reverse coverage (salient 3D diameters matched in 2D drawing)
+                max_md = max(model_diams) or 1.0
+                rev_num = 0.0
+                rev_den = 0.0
+                rev_hits = 0
+                for md in model_diams:
+                    best_err = min(abs(md - dd) for dd in dwg_diams)
+                    w_m = 0.40 + 0.60 * (md / max_md)
+                    scale_m = max(0.35, 0.025 * md)
+                    rev_num += w_m * math.exp(-best_err / scale_m)
+                    rev_den += w_m
+                    if best_err <= max(0.35, md * 0.025):
+                        rev_hits += 1
+                rev_d = rev_num / max(1e-6, rev_den)
+
+                # Soft Jaccard overlap across both sets
+                union_d = max(1, len(dwg_diams) + len(model_diams) - min(len(matched_diams), rev_hits))
+                jacc_d = min(len(matched_diams), rev_hits) / union_d
+                s_diam = 0.56 * fwd_d + 0.26 * rev_d + 0.18 * jacc_d
+            elif not model_diams and not dwg_diams:
+                s_diam = 0.0  # weight redistributed below for pure-linear parts
+            else:
+                # One side has diameters and the other has none -> weak score
+                s_diam = 0.12
+
+            # 4. Bidirectional Exact-L1 Multi-Linear Proximity (zero plateau!)
+            has_lin_signal = bool(dwg_linears and model_linears)
+            s_linear = 0.0
+            if has_lin_signal:
                 max_dl = max(dwg_linears) or 1.0
+                l_fwd_num = 0.0
+                l_fwd_den = 0.0
                 for dl in dwg_linears:
                     best_err = min(abs(dl - ml) for ml in model_linears)
-                    rel = best_err / max(1.0, dl)
-                    w_l = 0.45 + 0.55 * (dl / max_dl)
-                    lin_weights.append(w_l)
-                    if best_err <= max(0.35, dl * 0.03):
-                        lin_hits += 1
-                        lin_sims.append(1.0 * w_l)
-                    else:
-                        lin_sims.append(max(0.0, 1.0 - rel / 0.18) * w_l)
-                lin_hit_rate = lin_hits / len(dwg_linears)
-                lin_mean = sum(lin_sims) / max(1e-6, sum(lin_weights))
-                score += 0.28 * (0.45 * lin_hit_rate + 0.55 * lin_mean)
-            elif not dwg_linears:
-                score += 0.08
+                    w_l = 0.40 + 0.60 * (dl / max_dl)
+                    scale_l = max(0.35, 0.030 * dl)
+                    l_fwd_num += w_l * math.exp(-best_err / scale_l)
+                    l_fwd_den += w_l
+                lin_fwd = l_fwd_num / max(1e-6, l_fwd_den)
 
-            # 5. Universal Smooth Envelope Scale Gate:
-            #    Continuous decay above 1.15x scale mismatch (gentle 1.15..1.35, steeper >1.35, floored at 0.20).
-            #    Using max(dwg_max_lin, dwg_max_d) protects envelope comparison even when a drawing omits an OD prefix.
-            dwg_overall_env = max(dwg_max_lin, dwg_max_d)
+                max_ml = max(model_linears) or 1.0
+                l_rev_num = 0.0
+                l_rev_den = 0.0
+                for ml in model_linears:
+                    best_err = min(abs(ml - dl) for dl in dwg_linears)
+                    w_ml = 0.40 + 0.60 * (ml / max_ml)
+                    scale_ml = max(0.40, 0.035 * ml)
+                    l_rev_num += w_ml * math.exp(-best_err / scale_ml)
+                    l_rev_den += w_ml
+                lin_rev = l_rev_num / max(1e-6, l_rev_den)
+                s_linear = 0.68 * lin_fwd + 0.32 * lin_rev
+            elif not model_linears and not dwg_linears:
+                s_linear = 0.0
+            else:
+                s_linear = 0.12
+
+            # 4B. Bidirectional Exact-L1 Bend/Fillet Radius & Bend Angle Proximity (breaks HEATPIPE ties!)
+            has_rad_signal = bool(dwg_radii and model_radii)
+            s_radius = 0.0
+            if has_rad_signal:
+                r_fwd = sum(
+                    math.exp(-min(abs(dr_v - mr_v) for mr_v in model_radii) / max(0.35, 0.030 * dr_v))
+                    for dr_v in dwg_radii
+                ) / len(dwg_radii)
+                r_rev = sum(
+                    math.exp(-min(abs(mr_v - dr_v) for dr_v in dwg_radii) / max(0.35, 0.030 * mr_v))
+                    for mr_v in model_radii
+                ) / len(model_radii)
+                s_radius = 0.58 * r_fwd + 0.42 * r_rev
+            elif model_radii and not dwg_radii:
+                s_radius = 0.15
+
+            has_ang_signal = bool(dwg_angles and model_angles)
+            s_angle = 0.0
+            if has_ang_signal:
+                a_fwd = sum(
+                    math.exp(-min(abs(da_v - ma_v) for ma_v in model_angles) / max(0.80, 0.020 * da_v))
+                    for da_v in dwg_angles
+                ) / len(dwg_angles)
+                a_rev = sum(
+                    math.exp(-min(abs(ma_v - da_v) for da_v in dwg_angles) / max(0.80, 0.020 * ma_v))
+                    for ma_v in model_angles
+                ) / len(model_angles)
+                s_angle = 0.58 * a_fwd + 0.42 * a_rev
+            elif model_angles and not dwg_angles:
+                s_angle = 0.15
+
+            # 5. Pattern / Blade / Fin Count Proximity
+            db_counts = _extract_db_pattern_counts(dcases, title_raw_s, notes_ex)
+            has_pat_signal = bool(model_pattern_counts and db_counts)
+            s_pattern = 0.0
+            if has_pat_signal:
+                p_scores = [
+                    math.exp(-min(abs(mc - dc) for dc in db_counts) / max(2.0, 0.15 * mc))
+                    for mc in model_pattern_counts
+                ]
+                s_pattern = sum(p_scores) / len(p_scores)
+
+            # 6. Structural Richness & View Topology Compatibility
+            dim_rich = 1.0 - math.exp(-len(dcases) / 14.0)
+            topo_bonus = 0.0
+            if vt_view_cnt >= 2:
+                topo_bonus += 0.14
+            if vt_has_sec and (is_rot_3d or fam_3d in ("IMPELLER_BLADE", "HOUSING_BLOWER", "CASING_RING", "COLDPLATE_PLATE")):
+                topo_bonus += 0.08
+            if vt_has_spec:
+                topo_bonus += 0.05
+            s_richness = min(1.0, 0.75 * dim_rich + topo_bonus)
+
+            # Normalized Convex Combination (strictly <= 1.0 -> eliminates flat 0.990 saturation!)
+            w_fam = 0.16
+            w_env = 0.25
+            # Flattened heatpipes lack full 360° 3D cylinders even when 2D annotates raw pipe OD (e.g. Ø8.00)
+            ignore_raw_pipe_od = bool(is_heatpipe_q and not model_diams and len(dwg_diams) <= 2)
+            w_diam = 0.0 if ignore_raw_pipe_od else (0.27 if (dwg_diams or model_diams) else 0.0)
+            w_lin = (0.34 if is_heatpipe_q else 0.22) if (dwg_linears or model_linears) else 0.0
+            w_rad = (0.18 if is_heatpipe_q else 0.08) if (has_rad_signal or (is_heatpipe_q and model_radii)) else 0.0
+            w_ang = (0.16 if is_heatpipe_q else 0.06) if (has_ang_signal or (is_heatpipe_q and model_angles)) else 0.0
+            w_pat = 0.06 if has_pat_signal else 0.0
+            w_rich = 0.04
+            w_sum = max(1e-6, w_fam + w_env + w_diam + w_lin + w_rad + w_ang + w_pat + w_rich)
+
+            score = (
+                w_fam * fam_compat
+                + w_env * s_envelope
+                + w_diam * s_diam
+                + w_lin * s_linear
+                + w_rad * s_radius
+                + w_ang * s_angle
+                + w_pat * s_pattern
+                + w_rich * s_richness
+            ) / w_sum
+
+            # Strong cross-family multiplicative gate so unrelated families never hijack Top-1
+            if fam_compat < 0.70:
+                fam_gate = 0.20 if fam_compat < 0.15 else (0.25 + 0.75 * fam_compat)
+                score *= fam_gate
+
+            # Universal Smooth Envelope Scale Gate (monotonic decay >1.15x, floored at 0.20)
             if dwg_overall_env >= 0.4 and model_overall_env >= 2.0:
                 env_ratio = max(dwg_overall_env, model_overall_env) / min(dwg_overall_env, model_overall_env)
                 if env_ratio > 1.15:
@@ -859,21 +1421,18 @@ class HistoricalToleranceStoreV3:
                         scale_gate = max(0.20, at_135 * ((1.35 / env_ratio) ** 1.45))
                     score *= scale_gate
 
-            # Guard ultra-sparse 1-2 dim drawings from outranking well-dimensioned geometric matches
+            # Guard ultra-sparse 1-2 dim drawings from outranking well-dimensioned parts
             if (len(dwg_diams) + len(dwg_linears)) < 3:
                 score *= 0.40
 
-            # 6. Universal Process / Structural Subtype Compatibility Gate (pure geometry + DB process, ZERO filenames!):
-            #    Prevents thin sheet-metal stamping dishes/baseplates from matching deep-cavity molded housings,
-            #    and ensures thick square axial frames prioritize matching axial fan frames.
+            # Universal Process / Structural Subtype Compatibility Gate (bounded residual boosts!)
             dwg_proc = str(dr["material_process"] or "UNKNOWN").upper()
-            if fam_3d == "PLATE_HOUSING_BRACKET":
+            if fam_3d in ("PLATE_HOUSING_BRACKET", "HOUSING_BLOWER", "COVER_SHELL"):
                 if is_thin_sheet_3d:
                     if dwg_proc == "SHEET_METAL":
-                        score += 0.14
+                        score += 0.16 * (1.0 - score)
                     elif dwg_proc == "PLASTIC_INJECTION":
                         score *= 0.62 if len(dcases) >= 38 else 0.74
-                    # Thin stamped plate vs deep-cavity housing axial-height discrimination
                     if 0.15 < target_h <= 2.5 and (target_len <= 0.0 or (target_h / max(target_len, 1e-6)) <= 0.068):
                         deep_h_thresh = max(6.0, target_h * 2.5)
                         excess_overall_h_thresh = max(4.0, target_h * 2.5)
@@ -883,8 +1442,6 @@ class HistoricalToleranceStoreV3:
                             for c in dcases
                             if c.get("feature_role") == "overall_height" and float(c["nominal_value"]) >= 0.2
                         ]
-                        # Note: on stamped sheet-metal plates, planar rib/slot offsets are often tagged step_height;
-                        # only treat step_height as deep-cavity axial height on non-sheet-metal (molded/machined) drawings.
                         step_h_vals = (
                             [
                                 float(c["nominal_value"])
@@ -912,38 +1469,40 @@ class HistoricalToleranceStoreV3:
                         elif has_excess_overall_h and not has_matching_thin_h:
                             score *= 0.85
                         elif has_matching_thin_h and not has_deep_cavity_h:
-                            score += 0.05
+                            score += 0.08 * (1.0 - score)
                 elif is_axial_frame_3d:
-                    # Thick square axial frame (h >= 14mm, w/L >= 0.88): strongly reward matching large-bore + thick-height frames
-                    has_big_duct = (dwg_max_d >= 0.72 * target_len)
-                    has_thick_h = any(12.0 <= dl <= target_h * 1.35 for dl in dwg_linears)
+                    has_big_duct = (dwg_max_d >= 0.72 * target_len) if target_len > 0 else False
+                    has_thick_h = any(12.0 <= dl <= target_h * 1.35 for dl in dwg_linears) if target_h > 0 else False
                     if fam == "CASING" and has_big_duct and has_thick_h:
-                        score += 0.22
+                        score += 0.24 * (1.0 - score)
                     elif fam == "CASING" and (has_big_duct or has_thick_h):
-                        score += 0.10
+                        score += 0.10 * (1.0 - score)
                     else:
                         score *= 0.65
                 else:
-                    # Thick molded housing / cover assy (h > 4.8mm)
                     if dwg_proc == "PLASTIC_INJECTION":
-                        score += 0.07
+                        score += 0.08 * (1.0 - score)
                     elif dwg_proc == "SHEET_METAL" and target_h >= 7.0:
                         score *= 0.80
-                if is_open_inlet_cover_3d:
-                    if fam == "COVER":
-                        score += 0.08
-                    else:
-                        score *= 0.72
-                elif not is_axial_frame_3d:
-                    if fam in ("CASING", "BRACKET", "PLATE"):
-                        score += 0.06
-                    elif fam == "COVER":
-                        score *= 0.70
-                # Mild sparsity tie-breaker so a 10-dim sparse drawing doesn't beat an equally-matched 20+ dim drawing
-                if len(dcases) < 12:
-                    score -= 0.04
 
-            # Keep CPK / 3D verification counts strictly for tie-breaking & UI display (never distort geometric similarity!)
+                if fam_3d == "PLATE_HOUSING_BRACKET":
+                    if is_open_inlet_cover_3d:
+                        if fam == "COVER":
+                            score += 0.10 * (1.0 - score)
+                        else:
+                            score *= 0.72
+                    elif not is_axial_frame_3d:
+                        if fam in ("CASING", "BRACKET", "PLATE"):
+                            score += 0.07 * (1.0 - score)
+                        elif fam == "COVER":
+                            score *= 0.70
+
+                if len(dcases) < 12:
+                    score *= 0.94
+
+            # Smooth high-resolution final similarity in [0.0000, 0.9899] (zero 0.990 saturation ties!)
+            sim_val = round(max(0.0, min(0.9899, score * 0.9899)), 4)
+
             cpk_cnt = sum(1 for c in dcases if c.get("is_critical_cpk"))
             v3d_cnt = sum(1 for c in dcases if c.get("evidence_tier") == "VERIFIED_3D_AAG")
 
@@ -981,18 +1540,24 @@ class HistoricalToleranceStoreV3:
                     "can_apply_clone": True,
                     "part_name": stem,
                     "drawing_file": df,
-                    "title_raw": str(dr["title_raw"] or ""),
+                    "drawing_domain": dwg_domain,
+                    "title_raw": title_raw_s,
                     "part_family": fam,
                     "customer_id": None,
-                    "customer_name": f"力致原圖庫 ({dr['title_raw'] or fam})",
+                    "customer_name": f"力致原圖庫 ({title_raw_s or fam})",
                     "material_process": str(dr["material_process"] or "UNKNOWN"),
                     "material_raw": str(dr["material_raw"] or ""),
                     "drawn_by": str(dr["drawn_by"] or ""),
                     "render_id": "",
                     "matched_diameters_count": len(matched_diams),
                     "total_diameters_count": len(dwg_diams),
-                    "similarity": round(min(0.99, score), 3),
+                    "similarity": sim_val,
                     "_raw_score": round(score, 6),
+                    "_rich_tie": (
+                        1 if vt_has_spec else 0,
+                        sum(1 for c in dcases if c.get("is_explicit_tol")),
+                        len(dcases),
+                    ),
                     "cpk_count": cpk_cnt,
                     "verified_3d_count": v3d_cnt,
                     "selections": key_dims,
@@ -1000,10 +1565,21 @@ class HistoricalToleranceStoreV3:
                 }
             )
 
-        scored.sort(key=lambda x: (-x["_raw_score"], -x["matched_diameters_count"], -x["verified_3d_count"], x["part_name"]))
+        scored.sort(
+            key=lambda x: (
+                -x["_raw_score"],
+                -x["matched_diameters_count"],
+                -x["verified_3d_count"],
+                -x["_rich_tie"][0],
+                -x["_rich_tie"][1],
+                -x["_rich_tie"][2],
+                x["part_name"],
+            )
+        )
         top_items = scored[:limit]
         for item in top_items:
             item.pop("_raw_score", None)
+            item.pop("_rich_tie", None)
         return top_items
 
     # ------------------------------------------------------------------

@@ -234,20 +234,382 @@ def extract_counterbores_aag(cylinders: Sequence[LogicalCylinder]) -> list[dict[
     return counterbores
 
 
+def _detect_periodic_fin_stack_aag(
+    aag: BRepAAG,
+    sz_raw: Sequence[float],
+    solid_index: int | None = None,
+) -> dict[str, Any] | None:
+    """Universal 3D periodic thin parallel fin-stack detector (pure B-Rep planes)."""
+    if len(sz_raw) != 3 or max(sz_raw) < 5.0:
+        return None
+    planes = [
+        f for f in aag.faces.values()
+        if f.surface_type == "PLANE"
+        and getattr(f, "outward_normal", None) is not None
+        and float(getattr(f, "area", 0.0)) >= 5.0
+        and (solid_index is None or getattr(f, "solid_index", 1) == solid_index)
+    ]
+    if len(planes) < 16:
+        return None
+
+    best: dict[str, Any] | None = None
+    for ax_i in range(3):
+        pos_coords = sorted(
+            float(f.center[ax_i])
+            for f in planes
+            if f.outward_normal[ax_i] >= 0.98
+        )
+        neg_coords = sorted(
+            float(f.center[ax_i])
+            for f in planes
+            if f.outward_normal[ax_i] <= -0.98
+        )
+        if len(pos_coords) < 8 or len(neg_coords) < 8:
+            continue
+        # Deduplicate distinct fin stations along ax_i
+        pos_uniq: list[float] = []
+        for c in pos_coords:
+            if not pos_uniq or abs(c - pos_uniq[-1]) > 0.35:
+                pos_uniq.append(c)
+        if len(pos_uniq) < 8:
+            continue
+        diffs = [pos_uniq[k + 1] - pos_uniq[k] for k in range(len(pos_uniq) - 1)]
+        diffs_sorted = sorted(diffs)
+        median_pitch = diffs_sorted[len(diffs_sorted) // 2]
+        if not (0.40 <= median_pitch <= 8.0):
+            continue
+        pitch_tol = max(0.25, median_pitch * 0.25)
+        regular_cnt = sum(1 for d in diffs if abs(d - median_pitch) <= pitch_tol)
+        if regular_cnt < len(diffs) * 0.65:
+            continue
+
+        # Measure thin sheet thickness between each +ax face and nearest opposing -ax face below it
+        neg_uniq: list[float] = []
+        for c in neg_coords:
+            if not neg_uniq or abs(c - neg_uniq[-1]) > 0.20:
+                neg_uniq.append(c)
+        thicks: list[float] = []
+        max_thick = min(2.2, median_pitch * 0.78)
+        for p_v in pos_uniq:
+            below = [n_v for n_v in neg_uniq if 0.06 <= (p_v - n_v) <= max_thick]
+            if below:
+                thicks.append(p_v - max(below))
+        if len(thicks) < max(5, int(len(pos_uniq) * 0.50)):
+            continue
+        thicks.sort()
+        median_thick = thicks[len(thicks) // 2]
+        cand = {
+            "axis_i": ax_i,
+            "axis_dir": tuple(1.0 if k == ax_i else 0.0 for k in range(3)),
+            "fin_count": len(pos_uniq),
+            "fin_pitch_mm": round(median_pitch, 4),
+            "fin_thickness_mm": round(median_thick, 4),
+            "regularity_ratio": round(regular_cnt / max(1, len(diffs)), 4),
+        }
+        if best is None or cand["fin_count"] > best["fin_count"]:
+            best = cand
+    return best
+
+
+def _detect_heatpipe_tube_aag(
+    aag: BRepAAG,
+    primitives: dict[str, Any],
+    semantics: dict[str, Any],
+    s: dict[str, Any],
+    d_mid: float,
+    d_max: float,
+    top_bot_area_ratio: float,
+    solid_index: int | None = None,
+) -> dict[str, Any] | None:
+    """Universal 3D swept/bent tube & heatpipe detector (runs BEFORE IMPELLER_BLADE)."""
+    solid_cnt = int(getattr(aag, "solid_count", 1) or 1)
+    if solid_index is None and solid_cnt > 2:
+        return None
+    if solid_index is None:
+        if len(semantics.get("annular_composites") or ()) > 0:
+            return None
+        if len(primitives.get("hole_patterns") or ()) > 0:
+            return None
+    if d_max < 20.0 or top_bot_area_ratio >= 0.38:
+        return None
+
+    # Solid volume fill ratio guard (bent tubes fill < 0.22 of their 3D bbox volume)
+    fill_ratio: float | None = None
+    if solid_index is None:
+        raw_fill = getattr(aag, "volume_fill_ratio", None)
+        if raw_fill is None:
+            raw_fill = s.get("volume_fill_ratio")
+        if raw_fill is not None and float(raw_fill) > 0.0:
+            fill_ratio = float(raw_fill)
+    else:
+        svols = getattr(aag, "solid_volumes", None) or {}
+        if solid_index in svols:
+            sfaces = [f for f in aag.faces.values() if getattr(f, "solid_index", 1) == solid_index]
+            if sfaces:
+                sbmin = [min(f.bbox_min[k] for f in sfaces) for k in range(3)]
+                sbmax = [max(f.bbox_max[k] for f in sfaces) for k in range(3)]
+                sbvol = max((sbmax[0] - sbmin[0]) * (sbmax[1] - sbmin[1]) * (sbmax[2] - sbmin[2]), 1e-6)
+                fill_ratio = min(1.0, float(svols[solid_index]) / sbvol)
+
+    if fill_ratio is not None and fill_ratio > 0.24:
+        return None
+
+    faces_scope = [
+        f for f in aag.faces.values()
+        if solid_index is None or getattr(f, "solid_index", 1) == solid_index
+    ]
+    if not faces_scope:
+        return None
+    n_faces = len(faces_scope)
+    cyl_faces = [f for f in faces_scope if f.surface_type == "CYLINDER"]
+    tor_faces = [f for f in faces_scope if f.surface_type == "TORUS"]
+    bsp_faces = [f for f in faces_scope if f.surface_type == "BSPLINE"]
+    curved_ratio = (len(cyl_faces) + len(tor_faces) + len(bsp_faces)) / max(1, n_faces)
+    bspline_ratio = len(bsp_faces) / max(1, n_faces)
+    if curved_ratio < 0.45:
+        return None
+
+    # Gather slender convex cylindrical tube segments
+    max_tube_r = min(16.0, d_max * 0.14)
+    tube_axes: list[tuple[Vec3, float, float]] = []  # (axis_dir, radius, length)
+    for f in cyl_faces:
+        if getattr(f, "is_concave", None) is not False:
+            continue
+        r = float(getattr(f, "radius", 0.0) or 0.0)
+        ax_len = float(getattr(f, "axial_length", 0.0) or 0.0)
+        ax = getattr(f, "axis_dir", None)
+        if ax is None or not (1.0 <= r <= max_tube_r):
+            continue
+        if ax_len < max(5.0, r * 2.0):
+            continue
+        ax_c = _canonical_axis(ax)
+        merged = False
+        for i_t, (ex_ax, ex_r, ex_l) in enumerate(tube_axes):
+            if abs(_dot(ex_ax, ax_c)) >= 0.990 and abs(ex_r - r) <= max(0.2, ex_r * 0.15):
+                if ax_len > ex_l:
+                    tube_axes[i_t] = (ex_ax, ex_r, ax_len)
+                merged = True
+                break
+        if not merged:
+            tube_axes.append((ax_c, r, ax_len))
+
+    if not tube_axes:
+        return None
+
+    # Check if tube has non-collinear segments (bent path >= 8 deg)
+    has_bend_axes = False
+    for i in range(len(tube_axes)):
+        for j in range(i + 1, len(tube_axes)):
+            if abs(_dot(tube_axes[i][0], tube_axes[j][0])) <= math.cos(math.radians(8.0)):
+                has_bend_axes = True
+                break
+        if has_bend_axes:
+            break
+
+    # Check toroidal bend faces matching tube radius
+    ref_radii = [r for _, r, _ in tube_axes]
+    torus_bends = 0
+    for tf in tor_faces:
+        if getattr(tf, "is_concave", None) is True:
+            continue
+        r_min = float(getattr(tf, "minor_radius", 0.0) or 0.0)
+        r_maj = float(getattr(tf, "radius", 0.0) or 0.0)
+        if r_min >= 1.0 and r_maj > r_min * 1.05:
+            if any(abs(r_min - rr) <= max(0.35, rr * 0.40) for rr in ref_radii):
+                torus_bends += 1
+
+    # Exclude straight axisymmetric shafts (all collinear, narrow transverse bbox, no bends)
+    if (not has_bend_axes) and torus_bends == 0:
+        if d_mid / max(d_max, 1e-6) < 0.18:
+            return None
+        if not (bspline_ratio >= 0.15 and fill_ratio is not None and fill_ratio <= 0.16):
+            return None
+
+    if has_bend_axes or torus_bends >= 1 or (bspline_ratio >= 0.15 and fill_ratio is not None and fill_ratio <= 0.16):
+        dom_r = max(tube_axes, key=lambda item: item[2])[1]
+        return {
+            "tube_diameter_mm": round(dom_r * 2.0, 3),
+            "segment_axis_count": len(tube_axes),
+            "torus_bend_faces": torus_bends,
+            "volume_fill_ratio": round(fill_ratio, 5) if fill_ratio is not None else None,
+        }
+    return None
+
+
+def _detect_heterogeneous_assembly_aag(
+    aag: BRepAAG,
+    primitives: dict[str, Any],
+    semantics: dict[str, Any],
+    sz_raw: Sequence[float],
+    d_max: float,
+) -> dict[str, Any] | None:
+    """Detect heterogeneous multi-component assemblies (e.g. NB thermal modules) vs single-shell sub-assemblies."""
+    solid_cnt = int(getattr(aag, "solid_count", 1) or 1)
+    if solid_cnt < 3 or len(sz_raw) != 3 or d_max < 10.0 or not aag.faces:
+        return None
+
+    by_solid: dict[int, list[Any]] = {}
+    for f in aag.faces.values():
+        by_solid.setdefault(int(getattr(f, "solid_index", 1)), []).append(f)
+    if len(by_solid) < 3:
+        return None
+
+    total_area = sum(float(getattr(f, "area", 0.0)) for f in aag.faces.values()) or 1.0
+    thin_global = min(range(3), key=lambda k: sz_raw[k])
+    maj_global = [k for k in range(3) if k != thin_global]
+
+    substantial_solids: list[dict[str, Any]] = []
+    has_enclosing_shell = False
+    sub_families: set[str] = set()
+
+    for sidx, fs in sorted(by_solid.items()):
+        sbmin = [min(float(f.bbox_min[k]) for f in fs) for k in range(3)]
+        sbmax = [max(float(f.bbox_max[k]) for f in fs) for k in range(3)]
+        ssz = [sbmax[k] - sbmin[k] for k in range(3)]
+        s_sorted = sorted(ssz)
+        s_dmin, s_dmid, s_dmax = s_sorted[0], s_sorted[1], s_sorted[2]
+        s_area = sum(float(getattr(f, "area", 0.0)) for f in fs)
+        span_fracs = [ssz[k] / max(float(sz_raw[k]), 1e-6) for k in range(3)]
+        if (
+            span_fracs[maj_global[0]] >= 0.88
+            and span_fracs[maj_global[1]] >= 0.88
+            and span_fracs[thin_global] >= 0.72
+        ):
+            has_enclosing_shell = True
+
+        if s_dmax < d_max * 0.14 or len(fs) < 4:
+            continue
+
+        # Lightweight geometric sub-family classification for this solid
+        s_thin = min(range(3), key=lambda k: ssz[k])
+        s_top_bot = sum(
+            float(f.area) for f in fs
+            if f.surface_type == "PLANE" and f.outward_normal and abs(f.outward_normal[s_thin]) >= 0.98
+        ) / max(s_area, 1e-6)
+        s_fin = _detect_periodic_fin_stack_aag(aag, ssz, solid_index=sidx)
+        if s_fin is not None:
+            stag = "FIN_STACK"
+        else:
+            s_tube = _detect_heatpipe_tube_aag(
+                aag, primitives, semantics, {}, s_dmid, s_dmax, s_top_bot, solid_index=sidx
+            )
+            if s_tube is not None:
+                stag = "HEATPIPE_TUBE"
+            elif s_dmax > 0 and (s_dmin / max(s_dmax, 1e-6)) <= 0.14 and s_top_bot >= 0.52:
+                stag = "COLDPLATE_PLATE"
+            elif s_dmax > 0 and (s_dmax / max(s_dmid, 1e-6)) >= 2.0 and (s_dmin / max(s_dmid, 1e-6)) >= 0.65:
+                stag = "SHAFT"
+            else:
+                stag = "BRACKET"
+        sub_families.add(stag)
+        substantial_solids.append({
+            "solid_index": sidx,
+            "sub_family": stag,
+            "size": [round(v, 2) for v in ssz],
+            "area_ratio": round(s_area / total_area, 4),
+        })
+
+    if len(substantial_solids) < 3:
+        return None
+    if (not has_enclosing_shell) or len(sub_families) >= 3:
+        return {
+            "sub_families": sorted(sub_families),
+            "substantial_solid_count": len(substantial_solids),
+            "has_enclosing_shell": has_enclosing_shell,
+            "solid_tags": substantial_solids,
+        }
+    return None
+
+
+def _classify_planar_subfamily_aag(
+    aag: BRepAAG,
+    primitives: dict[str, Any],
+    semantics: dict[str, Any],
+    sz_raw: Sequence[float],
+    d_min: float,
+    d_mid: float,
+    d_max: float,
+    top_bot_area_ratio: float,
+) -> tuple[str, str]:
+    """Classify fine-grained planar/sheet/housing/plate/bracket sub-family purely from 3D B-Rep."""
+    thin_ax = min(range(3), key=lambda k: sz_raw[k]) if len(sz_raw) == 3 else 2
+    u_axes = [k for k in range(3) if k != thin_ax]
+    cyls = list(primitives.get("cylinders") or ())
+    annulars = list(semantics.get("annular_composites") or ())
+
+    # Detect true circular blower cavities / air-inlet cutouts aligned with thin_ax
+    # (exclude partial outer wall arcs whose diameter exceeds the part's mid-envelope)
+    big_holes = [
+        c for c in cyls
+        if c.is_concave
+        and c.total_angular_span_deg >= 180.0
+        and abs(c.axis_dir[thin_ax]) >= 0.88
+        and c.diameter >= max(d_mid * 0.35, d_max * 0.25)
+        and c.diameter <= d_mid * 0.98
+    ]
+    has_stator_hub = False
+    has_open_inlet = False
+    for bh in big_holes:
+        # True blower/fan housing has a concentric cylindrical motor/bearing hub inside the cavity
+        conc_tol = max(2.0, 0.22 * bh.radius)
+        small_conc = [
+            c for c in cyls
+            if c.total_angular_span_deg >= 180.0
+            and abs(c.axis_dir[thin_ax]) >= 0.85
+            and c.diameter <= 0.45 * bh.diameter
+            and math.hypot(
+                c.axis_origin[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                c.axis_origin[u_axes[1]] - bh.axis_origin[u_axes[1]],
+            ) <= conc_tol
+        ]
+        if len(small_conc) >= 1:
+            has_stator_hub = True
+        else:
+            has_open_inlet = True
+
+    aspect_thin = d_min / max(d_max, 1e-6)
+    is_flat_stamped_dish = (d_min <= 4.0 and top_bot_area_ratio >= 0.78 and len(annulars) == 0)
+    is_axial_frame = (
+        (d_mid / max(d_max, 1e-6)) >= 0.85
+        and d_min >= 14.0
+        and aspect_thin >= 0.14
+        and (len(big_holes) >= 1 or len(annulars) >= 2)
+    )
+    if (has_stator_hub and not is_flat_stamped_dish) or is_axial_frame:
+        return (
+            "HOUSING_BLOWER",
+            f"Blower/fan housing shell with motor stator cavity ({len(big_holes)} shroud bore(s), {len(annulars)} annular hub(s))",
+        )
+    if has_open_inlet or (is_flat_stamped_dish and len(big_holes) >= 1):
+        return (
+            "COVER_SHELL",
+            f"Stamped/formed cover shell with open circular inlet cutout (Ø{max(h.diameter for h in big_holes):.1f})",
+        )
+    if aspect_thin <= 0.145 and (top_bot_area_ratio >= 0.50 or len(aag.faces) == 0):
+        return (
+            "COLDPLATE_PLATE",
+            f"Flat thermal plate/coldplate (thickness ratio={aspect_thin:.3f}, parallel face coverage={top_bot_area_ratio:.0%})",
+        )
+    return (
+        "BRACKET",
+        f"Formed/prismatic bracket (aspect={aspect_thin:.3f}, {len(primitives.get('hole_patterns') or ())} hole pattern(s))",
+    )
+
+
 def classify_part_family_aag(
     aag: BRepAAG,
     primitives: dict[str, Any],
     semantics: dict[str, Any],
 ) -> dict[str, Any]:
-    """Classify part family purely from AAG topology & geometry (never filenames)."""
+    """Classify part family & fine-grained V5 10-family subtype purely from AAG topology & geometry (never filenames)."""
     s = aag.summary()
     total_faces = max(1, s["face_count"])
     bspline_ratio = s["surface_types"].get("BSPLINE", 0) / total_faces
     plane_ratio = s["surface_types"].get("PLANE", 0) / total_faces
     cyl_count = s["surface_types"].get("CYLINDER", 0)
-    shaft_chains = semantics["shaft_chains"]
-    annulars = semantics["annular_composites"]
-    hole_patterns = primitives["hole_patterns"]
+    shaft_chains = semantics.get("shaft_chains") or []
+    annulars = semantics.get("annular_composites") or []
+    hole_patterns = primitives.get("hole_patterns") or []
 
     sz_raw = [float(x) for x in (s.get("size") or (0.0, 0.0, 0.0))]
     if len(sz_raw) == 3:
@@ -256,10 +618,43 @@ def classify_part_family_aag(
     else:
         d_min, d_mid, d_max = 0.0, 0.0, 0.0
 
+    # Precompute thin-axis parallel planar face area ratio (pure 3D flatness metric)
+    top_bot_area_ratio = 0.0
+    if len(sz_raw) == 3 and aag.faces:
+        thin_ax_g = min(range(3), key=lambda k: sz_raw[k])
+        total_area_g = sum(float(getattr(f, "area", 0.0)) for f in aag.faces.values())
+        if total_area_g > 1e-6:
+            tb_area = sum(
+                float(getattr(f, "area", 0.0))
+                for f in aag.faces.values()
+                if f.surface_type == "PLANE"
+                and getattr(f, "outward_normal", None) is not None
+                and abs(f.outward_normal[thin_ax_g]) >= 0.98
+            )
+            top_bot_area_ratio = tb_area / total_area_g
+
+    # 1. HEATPIPE_TUBE (MUST run BEFORE IMPELLER_BLADE so bent copper tubes never misclassify as impellers!)
+    tube_info = _detect_heatpipe_tube_aag(
+        aag, primitives, semantics, s, d_mid, d_max, top_bot_area_ratio
+    )
+    if tube_info is not None:
+        return {
+            "part_family": "HEATPIPE_TUBE",
+            "part_subfamily": "HEATPIPE_TUBE",
+            "is_rotationally_symmetric": False,
+            "primary_axis": None,
+            "tube_metrics": tube_info,
+            "reason": (
+                f"Swept bent tube/heatpipe (Ø{tube_info['tube_diameter_mm']:.1f}, "
+                f"{tube_info['segment_axis_count']} axis segs, fill={tube_info['volume_fill_ratio']})"
+            ),
+        }
+
+    # 2. SHAFT (elongated coaxial turned rod)
     if shaft_chains:
         best_shaft = max(shaft_chains, key=lambda c: c["overall_length"])
         ratio = best_shaft["overall_length"] / max(best_shaft["max_diameter"], 1e-6)
-        dominates_part = best_shaft["overall_length"] >= aag.diagonal * 0.65 and aag.solid_count <= 1
+        dominates_part = best_shaft["overall_length"] >= aag.diagonal * 0.65 and getattr(aag, "solid_count", 1) <= 1
         # Universal elongated-rod envelope guard: a true shaft must be elongated along its axis
         # and compact transversely (excludes flat plates/coldplates that happen to contain a long
         # coaxial fillet/pipe channel).
@@ -271,10 +666,22 @@ def classify_part_family_aag(
         if dominates_part and is_elongated_rod and ratio >= 2.0 and bspline_ratio < 0.15 and len(annulars) == 0:
             return {
                 "part_family": "SHAFT",
+                "part_subfamily": "SHAFT",
                 "is_rotationally_symmetric": True,
                 "primary_axis": best_shaft["axis_dir"],
                 "reason": f"Solid coaxial shaft chain L/D={ratio:.2f} with {len(best_shaft['segments'])} segments",
             }
+
+    # 3. IMPELLER_BLADE (rotational BSpline or circular-arc blade rotor — single solid OR coaxial blade+casing+shaft assembly)
+    raw_fill_imp = getattr(aag, "volume_fill_ratio", None)
+    if raw_fill_imp is None:
+        raw_fill_imp = s.get("volume_fill_ratio")
+    is_ultra_sparse_nonhub = (
+        raw_fill_imp is not None
+        and float(raw_fill_imp) > 0.0
+        and float(raw_fill_imp) < 0.06
+        and len(annulars) == 0
+    )
 
     # Universal rotational-disk & non-prismatic outer-boundary guard for BSpline impellers:
     # Real fan impellers/rotors have a circular disk envelope (d_mid/d_max >= 0.88, d_min/d_max <= 0.65)
@@ -306,7 +713,13 @@ def classify_part_family_aag(
                         hit_sides.add((ax, "max"))
         outer_box_wall_sides = len(hit_sides)
 
-    if bspline_ratio >= 0.08 and is_bspline_disk_env and outer_box_wall_sides < 3 and (len(annulars) >= 1 or cyl_count >= 10):
+    if (
+        (not is_ultra_sparse_nonhub)
+        and bspline_ratio >= 0.08
+        and is_bspline_disk_env
+        and outer_box_wall_sides < 3
+        and (len(annulars) >= 1 or cyl_count >= 10)
+    ):
         if annulars:
             primary_axis = annulars[0]["axis_dir"]
         elif len(sz_raw) == 3:
@@ -316,6 +729,7 @@ def classify_part_family_aag(
             primary_axis = (0.0, 0.0, 1.0)
         return {
             "part_family": "IMPELLER_BLADE",
+            "part_subfamily": "IMPELLER_BLADE",
             "is_rotationally_symmetric": False,
             "primary_axis": primary_axis,
             "reason": f"Freeform BSpline blades ({bspline_ratio:.0%}) around rotational disk (Ø{d_max:.1f})",
@@ -329,17 +743,15 @@ def classify_part_family_aag(
     convex_cyls = int(cyl_bd.get("convex_shafts", 0))
     cyl_ratio = cyl_count / total_faces
     cc_balance = concave_cyls / max(1, convex_cyls)
-    sz_raw = [float(x) for x in (s.get("size") or (0.0, 0.0, 0.0))]
     if len(sz_raw) == 3:
-        sz_sorted = sorted(sz_raw)
-        d_min, d_mid, d_max = sz_sorted[0], sz_sorted[1], sz_sorted[2]
         is_disk_env = (
             d_max >= 15.0
             and abs(d_mid - d_max) / max(d_max, 1e-6) <= 0.03
             and (d_min / max(d_max, 1e-6)) <= 0.45
         )
         if (
-            is_disk_env
+            (not is_ultra_sparse_nonhub)
+            and is_disk_env
             and outer_box_wall_sides < 3
             and cyl_count >= 300
             and cyl_ratio >= 0.42
@@ -356,30 +768,73 @@ def classify_part_family_aag(
                 primary_axis = (1.0, 0.0, 0.0) if thin_i == 0 else ((0.0, 1.0, 0.0) if thin_i == 1 else (0.0, 0.0, 1.0))
             return {
                 "part_family": "IMPELLER_BLADE",
+                "part_subfamily": "IMPELLER_BLADE",
                 "is_rotationally_symmetric": False,
                 "primary_axis": primary_axis,
                 "reason": f"Circular-arc radial blade impeller ({cyl_count} cyls: {concave_cyls} concave/{convex_cyls} convex) on Ø{d_max:.1f} disk",
             }
 
+    # 4. ASSEMBLY_MODULE (heterogeneous multi-solid mechanical/thermal assembly, e.g. NB thermal module)
+    assy_info = _detect_heterogeneous_assembly_aag(aag, primitives, semantics, sz_raw, d_max)
+    if assy_info is not None:
+        return {
+            "part_family": "ASSEMBLY_MODULE",
+            "part_subfamily": "ASSEMBLY_MODULE",
+            "sub_families": assy_info["sub_families"],
+            "substantial_solid_count": assy_info["substantial_solid_count"],
+            "is_rotationally_symmetric": False,
+            "primary_axis": None,
+            "reason": (
+                f"Heterogeneous multi-part assembly ({aag.solid_count} solids, "
+                f"sub-families={','.join(assy_info['sub_families'])})"
+            ),
+        }
+
+    # 5. FIN_STACK (periodic parallel stamped fin array, e.g. >= 8 uniform thin fins)
+    fin_info = _detect_periodic_fin_stack_aag(aag, sz_raw)
+    if fin_info is not None:
+        return {
+            "part_family": "FIN_STACK",
+            "part_subfamily": "FIN_STACK",
+            "fin_metrics": fin_info,
+            "is_rotationally_symmetric": False,
+            "primary_axis": None,
+            "reason": (
+                f"Periodic thin fin stack ({fin_info['fin_count']} fins @ "
+                f"{fin_info['fin_pitch_mm']:.2f}mm pitch, T={fin_info['fin_thickness_mm']:.2f}mm)"
+            ),
+        }
+
+    # 6. CASING_RING (coaxial annular shell / motor cup / bushing)
     if annulars and plane_ratio < 0.5 and len(hole_patterns) == 0:
         primary_ann = max(annulars, key=lambda a: a["outer_diameter"])
         return {
             "part_family": "CASING_RING",
+            "part_subfamily": "CASING_RING",
             "is_rotationally_symmetric": True,
             "primary_axis": primary_ann["axis_dir"],
             "reason": f"Coaxial annular shell OD={primary_ann['outer_diameter']:.2f}, wall={primary_ann['wall_thickness']:.2f}",
         }
 
-    if hole_patterns or (plane_ratio >= 0.35 and len(primitives["planar_pairs"]) >= 1):
+    # 7-10. Planar / Sheet / Housing / Plate / Bracket Sub-Families
+    # Keep part_family="PLATE_HOUSING_BRACKET" for 100% backward compatibility with renderer & existing tests,
+    # while exposing exact V5 10-family precision in part_subfamily:
+    # HOUSING_BLOWER | COVER_SHELL | COLDPLATE_PLATE | BRACKET.
+    if hole_patterns or (plane_ratio >= 0.35 and len(primitives.get("planar_pairs") or ()) >= 1):
+        subfam, sub_reason = _classify_planar_subfamily_aag(
+            aag, primitives, semantics, sz_raw, d_min, d_mid, d_max, top_bot_area_ratio
+        )
         return {
             "part_family": "PLATE_HOUSING_BRACKET",
+            "part_subfamily": subfam,
             "is_rotationally_symmetric": False,
             "primary_axis": None,
-            "reason": f"Planar/stamped body with {len(hole_patterns)} hole pattern(s) and {len(primitives['planar_pairs'])} parallel span(s)",
+            "reason": sub_reason,
         }
 
     return {
         "part_family": "GENERAL_MECHANICAL",
+        "part_subfamily": "GENERAL_MECHANICAL",
         "is_rotationally_symmetric": False,
         "primary_axis": None,
         "reason": "Generic mechanical solid covered by Layer 2A primitives",

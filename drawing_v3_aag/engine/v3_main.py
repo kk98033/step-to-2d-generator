@@ -37,14 +37,25 @@ from .tolerance_engine import (
     format_tolerance_value,
 )
 from .v3_renderer import refine_view_alignment_plan, render_v3_drawing
-from .view_alignment import align_3d_to_reference_views
+from .view_alignment import (
+    DEFAULT_CANONICAL_FRAME,
+    align_3d_to_reference_views,
+    canonical_view_basis_dict,
+)
 
 
 _AAG_TO_HIST_FAMILIES: dict[str, list[str]] = {
     "SHAFT": ["SHAFT"],
-    "CASING_RING": ["CASING", "BUSHING"],
+    "CASING_RING": ["CASING"],
     "IMPELLER_BLADE": ["BLADE_IMPELLER"],
     "PLATE_HOUSING_BRACKET": ["COVER", "CASING"],
+    "HEATPIPE_TUBE": ["HEATPIPE", "VAPOR_CHAMBER", "HEATSINK"],
+    "FIN_STACK": ["FIN_STACK", "HEATSINK"],
+    "COLDPLATE_PLATE": ["COLDPLATE", "HEATSINK", "PLATE"],
+    "COVER_SHELL": ["COVER", "CASING"],
+    "HOUSING_BLOWER": ["CASING", "COVER"],
+    "BRACKET": ["BRACKET", "CASING"],
+    "ASSEMBLY_MODULE": ["ASSEMBLY"],
 }
 
 _OVERALL_ENVELOPE_AXIS_MAP: dict[str, tuple[float, float, float]] = {
@@ -128,16 +139,57 @@ def _is_oblique_planar_span(
     raw_it: dict[str, Any] | None = None,
     *,
     ortho_cos_min: float = 0.94,
+    aligned_frame: dict[str, Any] | None = None,
+    allow_aligned_gt: bool = False,
 ) -> bool:
-    """True for non-orthogonal (>~20 deg off X/Y/Z) planar wall/span linear dims that cause diagonal spikes."""
+    """True for non-orthogonal planar/overall/datum linear dims that cause diagonal spikes or floating extlines.
+
+    - Without ``aligned_frame``: preserves P0-1 world-axis oblique check (>~20 deg off X/Y/Z).
+    - With ``aligned_frame`` (V5 Round-3 FIX 4): rejects any non-tube linear/overall/planar/datum
+      feature whose axis vector deviates > 2.5 deg from the aligned orthogonal ``(ex, ey, ez)`` triad
+      (unless ``allow_aligned_gt=True`` for explicit GT ALIGNED dimensions on sloped fins/tubes).
+    """
     src = raw_it if raw_it is not None else it
     if str(src.get("dim_type") or it.get("dim_type") or "").upper() != "LINEAR":
         return False
     role = str(src.get("measurement_role") or it.get("measurement_role") or "").upper()
-    if role not in ("PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE"):
-        return False
     ax = _intent_axis_vec(it, raw_it)
     if ax is None:
+        return False
+
+    if aligned_frame is not None and not allow_aligned_gt and not role.startswith("TUBE_"):
+        _frame_checked_roles = {
+            "OVERALL_WIDTH_X",
+            "OVERALL_HEIGHT_Y",
+            "OVERALL_DEPTH_Z",
+            "PLANAR_WALL_THICKNESS",
+            "PLANAR_SPAN_DISTANCE",
+            "DATUM_STEP_SPAN",
+            "DATUM_EDGE_COORD",
+            "DATUM_HOLE_COORD",
+            "DATUM_AXIS_SPAN",
+            "DATUM_Z_STEP",
+            "HOLE_PATTERN_PITCH",
+            "ANNULAR_OVERALL_HEIGHT",
+            "SHAFT_SEGMENT_LENGTH",
+        }
+        if role in _frame_checked_roles:
+            ex = aligned_frame.get("ex")
+            ey = aligned_frame.get("ey")
+            ez = aligned_frame.get("ez")
+            if ex and ey and ez and len(ex) >= 3 and len(ey) >= 3 and len(ez) >= 3:
+                cos_max = max(
+                    abs(ax[0] * float(ex[0]) + ax[1] * float(ex[1]) + ax[2] * float(ex[2])),
+                    abs(ax[0] * float(ey[0]) + ax[1] * float(ey[1]) + ax[2] * float(ey[2])),
+                    abs(ax[0] * float(ez[0]) + ax[1] * float(ez[1]) + ax[2] * float(ez[2])),
+                )
+                # cos(2.5 deg) ~= 0.999048: kills residual 7.48°-tilted world-axis spans cleanly!
+                if cos_max < 0.9990:
+                    return True
+
+    if role not in ("PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE"):
+        return False
+    if aligned_frame is not None:
         return False
     return max(abs(ax[0]), abs(ax[1]), abs(ax[2])) < ortho_cos_min
 
@@ -242,6 +294,1006 @@ def _tier_c_relative_cap(
     return 0.08
 
 
+def _strip_unrequested_section_view(
+    recommended_views: list[str],
+    view_topology: dict[str, Any] | None,
+) -> list[str]:
+    """Never force 'section' when GT view_topology explicitly lists views with NO section."""
+    if not isinstance(view_topology, dict) or not view_topology:
+        return list(recommended_views)
+    vt_views = view_topology.get("views") or []
+    has_explicit_views = bool(vt_views) or any(
+        view_topology.get(f"has_{vn}") for vn in ("front", "back", "top", "bottom", "left", "right")
+    )
+    if not has_explicit_views:
+        return list(recommended_views)
+    gt_has_sec = bool(
+        view_topology.get("has_section")
+        or any(
+            isinstance(v, dict)
+            and (v.get("is_section") or _normalize_canonical_view(v.get("view_type")) == "section")
+            for v in vt_views
+        )
+    )
+    if not gt_has_sec:
+        cleaned = [v for v in recommended_views if v != "section"]
+        return cleaned or ["front"]
+    return list(recommended_views)
+
+
+def _resolve_gt_orientation(case: dict[str, Any]) -> str:
+    """Resolve canonical V5 orientation tag: LINEAR-H, LINEAR-V, ALIGNED, ANGULAR, DIAMETER, RADIUS."""
+    raw = str(case.get("dim_orientation") or "").strip().upper()
+    if raw in ("H", "HORIZ", "HORIZONTAL", "LINEAR-H", "LINEAR_H"):
+        return "LINEAR-H"
+    if raw in ("V", "VERT", "VERTICAL", "LINEAR-V", "LINEAR_V"):
+        return "LINEAR-V"
+    if raw in ("ALIGNED", "ANGULAR", "DIAMETER", "RADIUS", "ORDINATE"):
+        return raw
+
+    cat = str(case.get("dimension_category") or case.get("dim_type") or "LINEAR").strip().upper()
+    if cat in ("DIAMETER", "RADIUS", "ANGULAR"):
+        return cat
+
+    g2d = case.get("geometry_2d")
+    if isinstance(g2d, dict):
+        is_h = bool(g2d.get("is_horizontal"))
+        is_v = bool(g2d.get("is_vertical"))
+        if is_h and not is_v:
+            return "LINEAR-H"
+        if is_v and not is_h:
+            return "LINEAR-V"
+
+    return ""
+
+
+def _project_intent_2d_dir(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    view_name: str,
+    aligned_frame: dict[str, Any] | None,
+    section_orientation: str = "horizontal",
+) -> tuple[float, float] | None:
+    """Project a 3D candidate intent's direction onto the aligned 2D (right, up) basis of ``view_name``."""
+    src = raw_it if raw_it is not None else it
+    d3: tuple[float, float, float] | None = None
+    p1 = src.get("p1_3d") or it.get("p1_3d")
+    p2 = src.get("p2_3d") or it.get("p2_3d")
+    if p1 and p2 and len(p1) == 3 and len(p2) == 3:
+        dx = float(p2[0]) - float(p1[0])
+        dy = float(p2[1]) - float(p1[1])
+        dz = float(p2[2]) - float(p1[2])
+        n = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if n > 1e-5:
+            d3 = (dx / n, dy / n, dz / n)
+    if d3 is None:
+        d3 = _intent_axis_vec(it, raw_it)
+    if d3 is None:
+        return None
+
+    frame = aligned_frame if (isinstance(aligned_frame, dict) and aligned_frame.get("ex")) else DEFAULT_CANONICAL_FRAME
+    vn = str(view_name or "").strip().lower()
+    if vn == "section":
+        probe = "right" if str(section_orientation or "").lower() == "vertical" else "top"
+        basis = canonical_view_basis_dict(frame, probe)
+    elif vn in ("front", "back", "top", "bottom", "left", "right"):
+        basis = canonical_view_basis_dict(frame, vn)
+    else:
+        return None
+
+    right = basis["right"]
+    up = basis["up"]
+    du = abs(d3[0] * right[0] + d3[1] * right[1] + d3[2] * right[2])
+    dv = abs(d3[0] * up[0] + d3[1] * up[1] + d3[2] * up[2])
+    return (du, dv)
+
+
+def _passes_orientation_gate(
+    gt_orient: str,
+    src_view: str | None,
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    aligned_frame: dict[str, Any] | None,
+    *,
+    section_orientation: str = "horizontal",
+    alignment_confidence: float = 0.5,
+) -> bool:
+    """V5-M4 Gate 1: Strict Horizontal/Vertical orientation lock in target view's aligned 2D basis.
+
+    - LINEAR-V rejects candidates whose projected 2D direction in the target view is horizontal (|du| > 2.5*|dv|).
+    - LINEAR-H rejects candidates whose projected 2D direction in the target view is vertical (|dv| > 2.5*|du|).
+    - Foreshortened candidates (|du|, |dv| both ~0) are rejected on high-confidence aligned views.
+    """
+    if gt_orient not in ("LINEAR-H", "LINEAR-V"):
+        return True
+    if not src_view:
+        return True
+    i_dt = str(it.get("dim_type") or "LINEAR").upper()
+    if i_dt != "LINEAR":
+        return True
+
+    proj = _project_intent_2d_dir(
+        it, raw_it, src_view, aligned_frame, section_orientation=section_orientation
+    )
+    if proj is None:
+        return True
+    du, dv = proj
+    mag = math.hypot(du, dv)
+
+    if mag < 0.30:
+        # Foreshortened along target view's normal: reject when view alignment is high-confidence
+        if alignment_confidence >= 0.78:
+            return False
+        # When alignment_confidence < 0.78, the 3D canonical frame's front/side/top assignment
+        # may be permuted 90° relative to the GT drawing (e.g. FIN front=fin-stack vs side=keyholes,
+        # or tilted oblique tubes). Check all supported orthographic views of the candidate: if ANY
+        # supported view projects this intent with matching H/V orientation, allow it.
+        cand_views: list[str] = []
+        raw_supp = (raw_it or it).get("supported_views") or it.get("supported_views") or []
+        for sv_c in raw_supp:
+            sv_l = str(sv_c or "").strip().lower()
+            if sv_l in ("front", "back", "top", "bottom", "left", "right") and sv_l != src_view and sv_l not in cand_views:
+                cand_views.append(sv_l)
+        pref_v = str((raw_it or it).get("preferred_view") or it.get("preferred_view") or "").strip().lower()
+        if pref_v in ("front", "back", "top", "bottom", "left", "right") and pref_v != src_view and pref_v not in cand_views:
+            cand_views.insert(0, pref_v)
+        if not cand_views:
+            return True
+        any_valid_proj = False
+        for cv in cand_views:
+            proj_c = _project_intent_2d_dir(
+                it, raw_it, cv, aligned_frame, section_orientation=section_orientation
+            )
+            if proj_c is None or math.hypot(proj_c[0], proj_c[1]) < 0.30:
+                continue
+            any_valid_proj = True
+            du_c, dv_c = proj_c
+            if gt_orient == "LINEAR-V" and du_c <= 2.5 * dv_c:
+                return True
+            if gt_orient == "LINEAR-H" and dv_c <= 2.5 * du_c:
+                return True
+        return not any_valid_proj
+
+    if gt_orient == "LINEAR-V" and du > 2.5 * dv:
+        return False
+    if gt_orient == "LINEAR-H" and dv > 2.5 * du:
+        return False
+    return True
+
+
+def _passes_semantic_feature_gate(
+    case: dict[str, Any],
+    c_dt: str,
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    part_fam_cur: str,
+    *,
+    oblong_slot_face_ids: set[str] | None = None,
+    aag: BRepAAG | None = None,
+) -> tuple[bool, float]:
+    """V5-M4 Gate 2: Strict Semantic Feature-Type Lock.
+
+    Returns ``(allowed, score_adjustment)`` where negative score_adjustment is a priority bonus.
+    """
+    src = raw_it if raw_it is not None else it
+    i_dt = str(it.get("dim_type") or "LINEAR").upper()
+    i_role = str(it.get("measurement_role") or "").upper()
+    i_fam = str(src.get("feature_family") or it.get("feature_family") or "").upper()
+    i_layer = str(src.get("source_layer") or it.get("source_layer") or "").upper()
+
+    c_role_u = str(case.get("feature_role") or "").strip().upper()
+    c_pref_u = str(case.get("prefix") or "").strip().upper()
+    c_raw_u = str(case.get("raw_text") or "").strip().upper()
+
+    gt_is_chamfer = (
+        c_dt == "CHAMFER"
+        or "CHAMFER" in c_role_u
+        or c_pref_u == "C"
+        or bool(re.match(r"^(?:\d+\s*[-xX×]\s*)?C\s*\d", c_raw_u))
+    )
+    it_is_chamfer = (
+        i_dt == "CHAMFER"
+        or "CHAMFER" in i_role
+        or bool(src.get("is_chamfer") or it.get("is_chamfer"))
+    )
+
+    # 1. Strict NO Linear->Chamfer leakage (0.30 +0/-0.05, 0.50, 0.16 must NEVER hit a 3D CHAMFER!)
+    if (not gt_is_chamfer) and it_is_chamfer:
+        return (False, 0.0)
+    if c_dt == "CHAMFER" and not it_is_chamfer:
+        return (False, 0.0)
+
+    # 2. Strict Category Lock (NO Ø<->Linear, NO R<->Linear, NO °<->Linear)
+    if c_dt != i_dt:
+        if not (gt_is_chamfer and c_dt == "LINEAR" and i_dt == "CHAMFER"):
+            return (False, 0.0)
+
+    # 2b. V5 Round-2 FIX 7: Never match DIAMETER (e.g. Ø2.00 hole) to an OBLONG_SLOT or its 180° end arcs!
+    if c_dt == "DIAMETER" and "OBLONG" not in c_role_u:
+        if i_fam == "OBLONG_SLOT" or i_role in ("OBLONG_SLOT_WIDTH", "OBLONG_SLOT_LENGTH"):
+            return (False, 0.0)
+        it_fids = set(src.get("face_ids") or it.get("face_ids") or [])
+        if oblong_slot_face_ids and it_fids and (it_fids & oblong_slot_face_ids):
+            return (False, 0.0)
+
+    # 3. Strict NO Hole-Pitch / Datum-Hole-Coord -> Fin-Stack / Periodic Planar Wall fake hits
+    gt_is_hole_coord = any(
+        tok in c_role_u for tok in ("HOLE_PITCH", "HOLE_COORD", "HOLE_POS", "DATUM_HOLE", "KEYHOLE", "PCD")
+    )
+    it_is_fin_or_wall = (
+        i_role in ("FIN_PITCH", "FIN_THICKNESS", "PLANAR_WALL_THICKNESS", "PLANAR_SPAN_DISTANCE")
+        or i_fam == "FIN_STACK"
+    )
+    if gt_is_hole_coord and it_is_fin_or_wall:
+        return (False, 0.0)
+    if part_fam_cur == "FIN_STACK" and gt_is_hole_coord:
+        allowed_fin_hole_roles = {
+            "DATUM_HOLE_COORD",
+            "DATUM_AXIS_SPAN",
+            "DATUM_EDGE_COORD",
+            "DATUM_FEATURE_COORD",
+            "HOLE_PATTERN_PITCH",
+            "HOLE_PATTERN_PCD",
+        }
+        if i_role not in allowed_fin_hole_roles:
+            return (False, 0.0)
+
+    bonus = 0.0
+    # Prefer full-circle (>= 300°) cylindrical holes over partial (< 220°) half-arc faces for DIAMETER
+    if c_dt == "DIAMETER" and aag is not None:
+        it_fids_d = list(src.get("face_ids") or it.get("face_ids") or [])
+        cyl_spans = [
+            float(aag.faces[fid].angular_span_deg or 0.0)
+            for fid in it_fids_d
+            if fid in aag.faces and aag.faces[fid].surface_type == "CYLINDER"
+        ]
+        if cyl_spans:
+            tot_span = sum(cyl_spans)
+            if tot_span >= 300.0:
+                bonus -= 0.015
+            elif tot_span < 220.0:
+                bonus += 0.040
+
+    # Prefer true datum/hole-pitch intents for hole-coordinate GT rules
+    if gt_is_hole_coord and i_role in (
+        "DATUM_HOLE_COORD", "DATUM_AXIS_SPAN", "DATUM_EDGE_COORD", "HOLE_PATTERN_PITCH", "HOLE_PATTERN_PCD"
+    ):
+        bonus -= 0.010
+
+    # Prefer explicit CHAMFER intent for C-chamfer GT rules
+    if gt_is_chamfer and it_is_chamfer:
+        bonus -= 0.012
+
+    # Prefer DATUM_Z_STEP for step/wall thickness on thin side views
+    if i_role == "DATUM_Z_STEP" and c_role_u in ("STEP_HEIGHT", "WALL_THICKNESS", "PLATE_THICKNESS", "HOLE_DEPTH"):
+        bonus -= 0.008
+
+    # 4. Pattern count matching bonus/penalty (e.g. 3-Ø5.50, 3-Ø2.50, 3-Ø3.70, 3-Ø2.80, 4-Ø8.20)
+    c_pat = int(case.get("pattern_count") or 1)
+    i_pat = int(src.get("pattern_count") or it.get("pattern_count") or 1)
+    if c_pat >= 2 and c_dt != "ANGULAR":
+        if i_pat == c_pat:
+            bonus -= 0.015
+        elif i_pat == 1:
+            bonus += 0.025
+        else:
+            bonus += 0.010 + 0.003 * abs(i_pat - c_pat)
+
+    # 5. Tube spine priority for HEATPIPE_TUBE parts
+    if part_fam_cur == "HEATPIPE_TUBE":
+        if i_layer == "LAYER_2B_TUBE_SPINE" or i_role.startswith("TUBE_"):
+            bonus -= 0.015
+
+    return (True, bonus)
+
+
+def _tolerance_aware_nominal_cap(
+    case: dict[str, Any],
+    c_dt: str,
+    c_nom: float,
+    i_nom: float,
+    *,
+    is_high_sim_or_twin: bool,
+) -> float | None:
+    """V5-M4 Gate 3 + Round-2 FIX 5: Tolerance-aware max allowable |cand_nom - gt_nom| cap.
+
+    Applies to high-similarity same-part drawings AND any explicit-tolerance GT case:
+      - ANGULAR: <= 1.2 deg
+      - Explicit tolerance with tol_band <= 0.25 mm:
+          * >= 5.0 mm: min(0.12, max(0.05, 0.75 * tol_band))
+          * < 5.0 mm:  min(0.08, max(0.04, 0.75 * tol_band))
+      - Wide tolerance (tol_band > 0.25 mm) or general tol on high-sim twin:
+          * < 5.0 mm:  <= 0.08 mm
+          * >= 5.0 mm: max(0.12, min(0.35, 1.5 * tol_band))
+    Returns None when unconstrained (low-similarity general-tolerance sibling transfer).
+    """
+    is_ref = _is_case_reference(case)
+    has_tol = (
+        (not is_ref)
+        and bool(case.get("is_explicit_tol"))
+        and str(case.get("tol_mode") or "NONE").upper() != "NONE"
+    )
+    if not (is_high_sim_or_twin or has_tol):
+        return None
+
+    if c_dt == "ANGULAR":
+        return 1.2
+
+    tol_band = 0.20
+    if has_tol:
+        u = case.get("upper_dev")
+        l = case.get("lower_dev")
+        if u is not None and l is not None:
+            tol_band = abs(float(u) - float(l))
+        elif u is not None:
+            tol_band = abs(float(u))
+        elif l is not None:
+            tol_band = abs(float(l))
+        if tol_band <= 1e-6:
+            tol_band = 0.20
+
+    ref_nom = min(c_nom, i_nom)
+    if has_tol and tol_band <= 0.25:
+        if ref_nom < 5.0:
+            return min(0.08, max(0.04, 0.75 * tol_band))
+        return min(0.12, max(0.05, 0.75 * tol_band))
+
+    # Round-3 FIX 6D: Tighten small/medium linear steps (<= 10mm) without explicit GT tol on high-sim twins
+    # (kills 04_1FP3D 5.40 vs 5.50, 3.15 vs 3.20, 2.725 vs 2.65, and 06_HP 7.84 vs 8.00!)
+    if is_high_sim_or_twin and (not has_tol) and (not is_ref) and c_dt == "LINEAR" and ref_nom <= 10.0:
+        return min(0.04, max(0.02, 0.015 * ref_nom))
+
+    if ref_nom < 5.0:
+        return 0.08
+    return max(0.12, min(0.35, 1.5 * tol_band))
+
+
+def _fetch_all_drawing_notes(
+    hstore: Any,
+    drawing_file: str,
+    d_meta: dict[str, Any] | None = None,
+) -> list[str]:
+    """Fetch ALL numbered engineering notes for ``drawing_file`` from drawing_notes_items (NO cap at 6!)."""
+    notes: list[str] = []
+    if hstore is not None and drawing_file and hasattr(hstore, "_connect"):
+        conn = None
+        try:
+            conn = hstore._connect()
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='drawing_notes_items' LIMIT 1"
+            ).fetchone()
+            if has_tbl is not None:
+                rows = conn.execute(
+                    """
+                    SELECT item_index, item_label, clean_text, raw_text
+                    FROM drawing_notes_items
+                    WHERE drawing_file = ? COLLATE NOCASE
+                    ORDER BY item_index ASC, note_item_id ASC
+                    """,
+                    (drawing_file,),
+                ).fetchall()
+                for r in rows:
+                    lbl = str(r["item_label"] or "").strip() if hasattr(r, "keys") else str(r[1] or "").strip()
+                    txt = str(r["clean_text"] or r["raw_text"] or "").strip() if hasattr(r, "keys") else str(r[2] or r[3] or "").strip()
+                    if not txt:
+                        continue
+                    if lbl and not txt.startswith(lbl):
+                        line = f"{lbl} {txt}"
+                    else:
+                        line = txt
+                    if line not in notes:
+                        notes.append(line)
+        except Exception:
+            pass
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    if not notes and isinstance(d_meta, dict):
+        excerpt = str(d_meta.get("notes_excerpt") or "").strip()
+        if excerpt:
+            for ln in excerpt.splitlines():
+                s = ln.strip()
+                if s and s not in notes:
+                    notes.append(s)
+    return notes
+
+
+_LOW_SIM_DISCLAIMER_NOTE = (
+    "1. 本件為新型幾何（無高相似歷史圖面），材料、表面處理與檢驗規範須由工程師確認 (UNCONFIRMED)。"
+)
+
+_AUXILIARY_CALLOUT_TOKENS: tuple[str, ...] = (
+    "輔助視圖",
+    "辅助视图",
+    "此區域外徑管控",
+    "此區域外径管控",
+    "此区域外径管控",
+    "外徑管控",
+    "外径管控",
+    "扣点位置",
+    "扣點位置",
+    "測試DIE",
+    "测试DIE",
+)
+
+_UNMODELED_VIEW_TOKENS: tuple[str, ...] = (
+    "aux",
+    "detail",
+    "輔助",
+    "辅助",
+    "詳圖",
+    "详图",
+    "局部",
+    "放大",
+)
+
+_SHORT_VIEW_CALLOUT_ECHO_TOKENS: tuple[str, ...] = (
+    "拔出強度測試方向",
+    "拔出强度测试方向",
+    "單面黑色烤漆",
+    "单面黑色烤漆",
+    "輔助視圖",
+    "辅助视图",
+)
+
+
+def _is_unmodeled_gt_view(raw_view: Any, raw_text: str = "") -> bool:
+    """Round-3 FIX 3: True when a GT rule/callout belongs to an unrendered auxiliary or boxed detail view."""
+    v = str(raw_view or "").strip().lower()
+    if v and any(tok in v for tok in _UNMODELED_VIEW_TOKENS):
+        return True
+    txt = str(raw_text or "").strip()
+    if txt and any(tok in txt for tok in ("測試DIE", "测试DIE")):
+        return True
+    return False
+
+
+def _is_case_reference(case: dict[str, Any]) -> bool:
+    """Round-3 FIX 6A: True when GT case is marked is_reference OR raw_text is parenthesized e.g. (135.75)."""
+    if bool(case.get("is_reference")):
+        return True
+    raw_t = str(case.get("raw_text") or "").strip()
+    if raw_t and re.match(r"^\s*[\(（][^()（）]+[\)）]\s*$", raw_t):
+        return True
+    return False
+
+
+def _norm_stem_code(name: str) -> str:
+    """Normalize a STEP or DXF filename stem to its canonical part code (strips _ASM, _3_1_1, -R01/-A02)."""
+    s_code = Path(name).stem.upper()
+    s_code = re.sub(r"[-_](?:ASM|PRT|PART)$", "", s_code)
+    s_code = re.sub(r"(?:_\d+)+$", "", s_code)
+    s_code = re.sub(r"[-_][RA]\d{1,3}$", "", s_code)
+    s_code = re.sub(r"(?:_\d+)+$", "", s_code)
+    segs = [seg for seg in re.split(r"[-_]+", s_code) if seg]
+    if len(segs) >= 2 and any(ch.isdigit() for ch in segs[-1]) and len(segs[-1]) >= 6:
+        s_code = segs[-1]
+    return re.sub(r"[^A-Z0-9]", "", s_code)
+
+
+def _case_dim_kind_family(c_dt: str, gt_orient: str = "") -> str:
+    """Classify a dimension into canonical dedup kind family (DIAM|RAD|ANG|CHAM|LIN_H|LIN_V|LIN)."""
+    dt_u = str(c_dt or "LINEAR").upper()
+    if dt_u == "DIAMETER":
+        return "DIAM"
+    if dt_u == "RADIUS":
+        return "RAD"
+    if dt_u == "ANGULAR":
+        return "ANG"
+    if dt_u == "CHAMFER":
+        return "CHAM"
+    ori_u = str(gt_orient or "").upper()
+    if ori_u == "LINEAR-H":
+        return "LIN_H"
+    if ori_u == "LINEAR-V":
+        return "LIN_V"
+    return "LIN"
+
+
+def _parse_spec_tables(
+    meta: dict[str, Any] | None,
+    vt: dict[str, Any] | None = None,
+    fallback_meta: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Safely extract and JSON-decode spec_tables from drawing metadata or view_topology."""
+    raw: Any = None
+    for src in (meta, fallback_meta, vt):
+        if not isinstance(src, dict):
+            continue
+        for key in ("spec_tables", "spec_tables_json"):
+            val = src.get(key)
+            if val:
+                raw = val
+                break
+        if raw:
+            break
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else []
+        except Exception:
+            raw = []
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, dict)]
+    return []
+
+
+def _filter_process_callouts(
+    raw_callouts: Any,
+    *,
+    has_auxiliary_view: bool = False,
+) -> list[dict[str, Any]]:
+    """Normalize process_callouts and drop callouts belonging to unrendered auxiliary or boxed detail views."""
+    out: list[dict[str, Any]] = []
+    if not isinstance(raw_callouts, list):
+        return out
+    for c_obj in raw_callouts:
+        if isinstance(c_obj, dict):
+            txt = str(c_obj.get("text") or "").strip()
+            if not txt:
+                continue
+            raw_vt_s = str(c_obj.get("view_type") or "").strip().lower()
+            is_unmod_vt = _is_unmodeled_gt_view(raw_vt_s, txt)
+            is_unmod_txt = any(tok in txt for tok in _AUXILIARY_CALLOUT_TOKENS)
+            if (not has_auxiliary_view) and (is_unmod_vt or is_unmod_txt):
+                continue
+            out.append({
+                "text": txt,
+                "view_type": _normalize_canonical_view(raw_vt_s) or "front",
+                "x": c_obj.get("x"),
+                "y": c_obj.get("y"),
+                "leader_tip": c_obj.get("leader_tip"),
+                "rel_pos": c_obj.get("rel_pos"),
+                "rel_tip": c_obj.get("rel_tip"),
+                "layer": str(c_obj.get("layer") or "DIM"),
+            })
+        elif isinstance(c_obj, str) and c_obj.strip():
+            txt = c_obj.strip()
+            if (not has_auxiliary_view) and any(tok in txt for tok in _AUXILIARY_CALLOUT_TOKENS):
+                continue
+            out.append({
+                "text": txt,
+                "view_type": "front",
+                "x": None,
+                "y": None,
+                "leader_tip": None,
+                "rel_pos": None,
+                "rel_tip": None,
+                "layer": "DIM",
+            })
+    return out
+
+
+def _filter_callout_echoes_from_notes(
+    notes: Sequence[str],
+    proc_callouts: Sequence[dict[str, Any]],
+) -> list[str]:
+    """Remove short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆(無鹵)') from all_notes
+    when they duplicate an existing process_callout or short view-label."""
+    def _norm_txt(s: str) -> str:
+        s_clean = re.sub(r"^\s*\d+\s*[\.、\)）:]?\s*", "", str(s or "").strip())
+        s_clean = re.sub(r"^\s*\d+\s*[\.、\)）:]?\s*", "", s_clean)
+        return re.sub(r"[\s\(\)（）\[\]【】\.,。，:;：；]+", "", s_clean).lower()
+
+    callout_norms = [
+        _norm_txt(str(c.get("text") or ""))
+        for c in proc_callouts
+        if isinstance(c, dict) and str(c.get("text") or "").strip()
+    ]
+    callout_norms = [cn for cn in callout_norms if len(cn) >= 4]
+    echo_norms = [_norm_txt(tok) for tok in _SHORT_VIEW_CALLOUT_ECHO_TOKENS]
+
+    cleaned: list[str] = []
+    for ln in notes:
+        raw_s = str(ln or "").strip()
+        if not raw_s:
+            continue
+        body_s = re.sub(r"^\s*\d+\s*[\.、\)）:]?\s*", "", raw_s)
+        body_s = re.sub(r"^\s*\d+\s*[\.、\)）:]?\s*", "", body_s).strip()
+        norm_b = _norm_txt(raw_s)
+        if len(body_s) <= 32 and norm_b:
+            if any(norm_b == cn or (len(norm_b) >= 4 and (norm_b in cn or cn in norm_b)) for cn in callout_norms):
+                continue
+            if any(en and en in norm_b for en in echo_norms):
+                continue
+        cleaned.append(raw_s)
+    return cleaned
+
+
+def _compute_shaft_axial_bounds(
+    aag: BRepAAG,
+    frame: dict[str, Any],
+) -> tuple[float, float]:
+    """Compute min/max projection of the shaft B-Rep along ``frame['ex']``."""
+    ex = frame.get("ex") or [1.0, 0.0, 0.0]
+    vals: list[float] = []
+    for f in aag.faces.values():
+        for pt in (f.bbox_min, f.bbox_max, f.center):
+            if pt and len(pt) >= 3:
+                vals.append(float(pt[0]) * float(ex[0]) + float(pt[1]) * float(ex[1]) + float(pt[2]) * float(ex[2]))
+    if not vals:
+        return (0.0, 1.0)
+    lo, hi = min(vals), max(vals)
+    if hi - lo <= 1e-6:
+        return (lo, lo + 1.0)
+    return (lo, hi)
+
+
+def _intent_axial_x_norm(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    frame: dict[str, Any],
+    ax_min: float,
+    ax_max: float,
+) -> float | None:
+    """Project a 3D intent's midpoint onto ``frame['ex']`` normalized to [0, 1]."""
+    src = raw_it if raw_it is not None else it
+    ex = frame.get("ex") or [1.0, 0.0, 0.0]
+    span = max(ax_max - ax_min, 1e-6)
+    p1 = src.get("p1_3d") or it.get("p1_3d")
+    p2 = src.get("p2_3d") or it.get("p2_3d")
+    mid: tuple[float, float, float] | None = None
+    if p1 and p2 and len(p1) >= 3 and len(p2) >= 3:
+        mid = (
+            0.5 * (float(p1[0]) + float(p2[0])),
+            0.5 * (float(p1[1]) + float(p2[1])),
+            0.5 * (float(p1[2]) + float(p2[2])),
+        )
+    else:
+        c3 = src.get("center_3d") or it.get("center_3d")
+        if c3 and len(c3) >= 3:
+            mid = (float(c3[0]), float(c3[1]), float(c3[2]))
+        else:
+            dg = src.get("display_geometry") or it.get("display_geometry") or {}
+            if isinstance(dg, dict):
+                st = dg.get("start")
+                en = dg.get("end")
+                ct = dg.get("center")
+                if st and en and len(st) >= 3 and len(en) >= 3:
+                    mid = (
+                        0.5 * (float(st[0]) + float(en[0])),
+                        0.5 * (float(st[1]) + float(en[1])),
+                        0.5 * (float(st[2]) + float(en[2])),
+                    )
+                elif ct and len(ct) >= 3:
+                    mid = (float(ct[0]), float(ct[1]), float(ct[2]))
+    if mid is None:
+        return None
+    proj = mid[0] * float(ex[0]) + mid[1] * float(ex[1]) + mid[2] * float(ex[2])
+    return max(0.0, min(1.0, (proj - ax_min) / span))
+
+
+def _gt_case_x_norm(case: dict[str, Any]) -> float | None:
+    """Derive normalized axial position x_norm in [0, 1] for a GT shaft dimension case."""
+    g2d = case.get("geometry_2d") if isinstance(case.get("geometry_2d"), dict) else {}
+    for src in (case, g2d):
+        xn = src.get("x_norm")
+        if xn is not None:
+            try:
+                return max(0.0, min(1.0, float(xn)))
+            except Exception:
+                pass
+    clk = case.get("clock_angle_deg")
+    if clk is None:
+        clk = g2d.get("clock_angle_deg")
+    if clk is not None:
+        try:
+            return max(0.0, min(1.0, 0.5 + 0.5 * math.cos(math.radians(float(clk)))))
+        except Exception:
+            pass
+    return None
+
+
+def _repair_shaft_callout_leader_tips(
+    proc_callouts: list[dict[str, Any]],
+    verified_intents: Sequence[dict[str, Any]],
+    raw_intents_by_id: dict[str, dict[str, Any]],
+    aag: BRepAAG,
+    frame: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Repair crossed/mis-snapped DXF leader tips on slender shafts using 3D axial x_norm.
+
+    When a shaft callout's parsed ``rel_tip[0]`` disagrees with its own text position ``rel_pos[0]``
+    by > 0.30 (e.g. knurl callout on left groove snapped onto right groove, or Ra0.08S on middle
+    journal snapped onto left groove), re-anchor ``rel_tip[0]`` to the matching 3D shaft feature
+    closest to ``rel_pos[0]``.
+    """
+    if not proc_callouts:
+        return proc_callouts
+    ax_min, ax_max = _compute_shaft_axial_bounds(aag, frame)
+    groove_xs: list[float] = []
+    journal_xs: list[float] = []
+    for it in verified_intents:
+        raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+        role = str(it.get("measurement_role") or "").upper()
+        xn = _intent_axial_x_norm(it, raw_it, frame, ax_min, ax_max)
+        if xn is None:
+            continue
+        if "GROOVE" in role:
+            groove_xs.append(xn)
+        elif role in ("SHAFT_SEGMENT_DIAMETER", "SHAFT_SEGMENT_LENGTH"):
+            journal_xs.append(xn)
+
+    repaired: list[dict[str, Any]] = []
+    for c_obj in proc_callouts:
+        item = dict(c_obj)
+        rpos = item.get("rel_pos")
+        rtip = item.get("rel_tip")
+        if (
+            isinstance(rpos, (list, tuple))
+            and len(rpos) >= 2
+            and isinstance(rtip, (list, tuple))
+            and len(rtip) >= 2
+        ):
+            px = max(0.0, min(1.0, float(rpos[0])))
+            tx = float(rtip[0])
+            if abs(tx - px) > 0.30:
+                txt = str(item.get("text") or "")
+                txt_u = txt.upper()
+                if any(tok in txt for tok in ("壓花", "压花", "溝", "沟", "槽")) or "KNURL" in txt_u:
+                    target_x = min(groove_xs, key=lambda x: abs(x - px)) if groove_xs else px
+                elif any(tok in txt_u for tok in ("RA", "RZ")) or any(tok in txt for tok in ("研磨", "光面", "粗糙")):
+                    target_x = min(journal_xs, key=lambda x: abs(x - px)) if journal_xs else px
+                else:
+                    target_x = px
+                item["rel_tip"] = [round(target_x, 4), float(rtip[1])]
+        repaired.append(item)
+    return repaired
+
+
+def _compute_effective_similarity_and_circuit_breaker(
+    step_path: Path,
+    d_meta: dict[str, Any],
+    raw_cases: Sequence[dict[str, Any]],
+    analysis: dict[str, Any],
+    verified_intents: Sequence[dict[str, Any]],
+) -> tuple[float, bool, bool, bool]:
+    """Compute ``(effective_sim, is_exact_stem_twin, is_cross_family, low_similarity_fallback)``.
+
+    Triggers the V5 Round-2 blind-holdout circuit breaker (``low_similarity_fallback = True``)
+    when the drawing is NOT a stem-twin AND either:
+      - ``effective_sim < 0.35`` (e.g. blind unseen holdouts at 0.26–0.28), OR
+      - cross-family mismatch with ``effective_sim < 0.50``.
+    """
+    df_match = str(d_meta.get("drawing_file") or "")
+    stem_match = Path(df_match).stem.upper()
+    drawing_sim = 0.0
+    found_in_similar = False
+    for sd in analysis.get("similar_drawings") or []:
+        if sd.get("source_type") == "COMPANY_HISTORICAL":
+            if (
+                str(sd.get("drawing_file") or "").upper() == df_match.upper()
+                or str(sd.get("part_name") or "").upper() == stem_match
+            ):
+                drawing_sim = max(drawing_sim, float(sd.get("similarity") or 0.0))
+                found_in_similar = True
+
+    step_code_norm = _norm_stem_code(str(step_path.name))
+    dwg_code_norm = _norm_stem_code(df_match)
+    is_exact_stem_twin = bool(
+        step_code_norm and dwg_code_norm and len(step_code_norm) >= 6 and step_code_norm == dwg_code_norm
+    )
+
+    cls_cur = analysis.get("classification") or {}
+    part_fam_u = str(cls_cur.get("part_family") or "").upper()
+    subfam_u = str(cls_cur.get("part_subfamily") or "").upper()
+    sub_fams = _AAG_TO_HIST_FAMILIES.get(subfam_u) if subfam_u else None
+    expected_hist_fams = set(sub_fams) if sub_fams else set(_AAG_TO_HIST_FAMILIES.get(part_fam_u) or [])
+    donor_hist_fam = str(d_meta.get("part_family") or "").strip().upper()
+    is_cross_family = bool(
+        donor_hist_fam
+        and donor_hist_fam != "GENERAL"
+        and expected_hist_fams
+        and donor_hist_fam not in expected_hist_fams
+    )
+
+    effective_sim = drawing_sim
+    if (not found_in_similar) and (not is_exact_stem_twin):
+        # Compute fast geometric fallback similarity when drawing_ref wasn't in top-5 similar_drawings
+        valid_cases = [c for c in raw_cases if float(c.get("nominal_value") or 0.0) > 0.0]
+        if valid_cases and verified_intents:
+            hits = 0
+            for c in valid_cases:
+                c_cat = str(c.get("dimension_category") or c.get("dim_type") or "LINEAR").upper()
+                c_dt = c_cat if c_cat in ("DIAMETER", "RADIUS", "CHAMFER", "ANGULAR") else "LINEAR"
+                cn = float(c.get("nominal_value") or 0.0)
+                tol_c = 1.5 if c_dt == "ANGULAR" else max(0.35, cn * 0.05)
+                if any(
+                    str(it.get("dim_type") or "LINEAR").upper() == c_dt
+                    and abs(float(it.get("nominal_value") or 0.0) - cn) <= tol_c
+                    for it in verified_intents
+                ):
+                    hits += 1
+            hit_rate = hits / max(len(valid_cases), 1)
+            effective_sim = round((0.15 if not is_cross_family else 0.02) + 0.85 * hit_rate, 4)
+        else:
+            effective_sim = 0.50 if not is_cross_family else 0.10
+
+    low_similarity_fallback = bool(
+        (not is_exact_stem_twin)
+        and (effective_sim < 0.35 or (is_cross_family and effective_sim < 0.50))
+    )
+    return effective_sim, is_exact_stem_twin, is_cross_family, low_similarity_fallback
+
+
+def _build_cold_start_fallback_items(
+    verified_intents: Sequence[dict[str, Any]],
+    raw_intents_by_id: dict[str, dict[str, Any]],
+    part_fam_cur: str,
+    p_ax_vec: tuple[float, float, float] | None,
+    recommended_views: Sequence[str],
+    *,
+    aligned_frame: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Build clean 3D cold-start geometric selections for unseen blind parts (ZERO donor leakage)."""
+    rec_views_list = list(recommended_views) or ["front", "top", "right"]
+    rec_views_set = set(rec_views_list)
+    _is_rot = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
+
+    # Priority buckets: envelope -> holes/bores -> slots -> datum coords/Z-steps (NEVER donor 8-45°!)
+    env_roles = {
+        "OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z",
+        "REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER", "ANNULAR_OVERALL_HEIGHT",
+        "SHAFT_OVERALL_LENGTH", "SHAFT_SEGMENT_DIAMETER",
+        "TUBE_SEGMENT_LENGTH", "TUBE_FLAT_LENGTH", "TUBE_FLAT_THICKNESS",
+        "TUBE_FLAT_WIDTH", "TUBE_OUTER_DIAMETER", "TUBE_BEND_RADIUS", "TUBE_BEND_ANGLE",
+        "TUBE_STEP_OFFSET",
+    }
+    hole_roles = {
+        "PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER", "HOLE_DIAMETER",
+        "ANNULAR_INNER_DIAMETER", "BEARING_BORE", "HOLE_PATTERN_PCD", "HOLE_PATTERN_PITCH",
+    }
+    slot_roles = {
+        "OBLONG_SLOT_LENGTH", "OBLONG_SLOT_WIDTH", "SLOT_ARRAY_WIDTH", "SLOT_ARRAY_LENGTH",
+        "FIN_PITCH", "FIN_THICKNESS",
+    }
+    coord_step_roles = {
+        "DATUM_HOLE_COORD", "DATUM_AXIS_SPAN", "DATUM_EDGE_COORD",
+        "DATUM_Z_STEP", "PLANAR_WALL_THICKNESS",
+    }
+
+    def _bucket_rank(it: dict[str, Any]) -> int | None:
+        mr = str(it.get("measurement_role") or "").upper()
+        dt = str(it.get("dim_type") or "LINEAR").upper()
+        if dt == "ANGULAR" and not mr.startswith("TUBE_"):
+            return None  # Never emit arbitrary radial/angular patterns in blind fallback!
+        if part_fam_cur == "HEATPIPE_TUBE" and mr in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
+            return None
+        # Round-3 FIX 5: Never emit diagonal PCD on non-rotational blind plates unless >= 5 holes on true circle
+        if mr == "HOLE_PATTERN_PCD" and not _is_rot:
+            raw_it_p = raw_intents_by_id.get(str(it["intent_id"]), it)
+            if int(raw_it_p.get("pattern_count") or it.get("pattern_count") or 0) < 5:
+                return None
+        if mr in env_roles:
+            return 0
+        if mr in hole_roles:
+            return 1
+        if mr in slot_roles:
+            return 2
+        if mr in coord_step_roles:
+            return 3
+        return None
+
+    cands: list[tuple[int, int, float, dict[str, Any]]] = []
+    _fb_frame = aligned_frame if part_fam_cur != "HEATPIPE_TUBE" else None
+    for it in verified_intents:
+        br = _bucket_rank(it)
+        if br is None:
+            continue
+        raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+        if _is_oblique_planar_span(it, raw_it, aligned_frame=_fb_frame):
+            continue
+        if _is_rot and part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
+            it, raw_it, p_ax_vec
+        ):
+            continue
+        cands.append((br, -int(it.get("priority") or 50), -float(it.get("nominal_value") or 0.0), it))
+    cands.sort(key=lambda x: (x[0], x[1], x[2]))
+
+    selected: list[dict[str, Any]] = []
+    used_diams: list[float] = []
+    used_lin_ax: list[tuple[tuple[float, float, float] | None, float]] = []
+    bucket_counts = {0: 0, 1: 0, 2: 0, 3: 0}
+    bucket_caps = {0: 4, 1: 4, 2: 3, 3: 5}
+    max_total = 14
+
+    for br, _np, _nn, it in cands:
+        if len(selected) >= max_total:
+            break
+        if bucket_counts[br] >= bucket_caps[br]:
+            continue
+        raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+        dt_u = str(it.get("dim_type") or "LINEAR").upper()
+        mr_u = str(it.get("measurement_role") or "").upper()
+        nom_r = round(float(it.get("nominal_value") or 0.0), 2)
+        if nom_r <= 0.0:
+            continue
+        if dt_u == "DIAMETER" and any(abs(nom_r - ud) <= max(0.08, nom_r * 0.015) for ud in used_diams):
+            continue
+        ax_t = _intent_axis_vec(it, raw_it)
+        if dt_u == "LINEAR" and ax_t is not None:
+            dup_lin = False
+            for prev_ax, prev_nom in used_lin_ax:
+                if prev_ax is not None:
+                    dp = abs(ax_t[0] * prev_ax[0] + ax_t[1] * prev_ax[1] + ax_t[2] * prev_ax[2])
+                    if dp >= 0.94 and abs(nom_r - prev_nom) <= max(0.10, nom_r * 0.015):
+                        dup_lin = True
+                        break
+            if dup_lin:
+                continue
+
+        it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
+        if mr_u not in ("FIN_PITCH", "FIN_THICKNESS"):
+            if mr_u in ("SLOT_ARRAY_WIDTH", "SLOT_ARRAY_LENGTH"):
+                eff_pat = it_pat if 2 <= it_pat < 10 else 1
+            elif mr_u in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER", "HOLE_PATTERN_PITCH", "HOLE_PATTERN_PCD"):
+                eff_pat = it_pat if 2 <= it_pat <= 24 else 1
+            else:
+                eff_pat = 1
+        else:
+            eff_pat = it_pat if it_pat >= 2 else 1
+
+        eff_pref = str(it.get("default_prefix") or "")
+        if eff_pat <= 1 or eff_pat != it_pat:
+            eff_pref = re.sub(r"^\d+\s*[-xX×]\s*", "", eff_pref)
+
+        avail_v = [
+            str(v).lower()
+            for v in (
+                raw_it.get("available_views")
+                or it.get("available_views")
+                or list((raw_it.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+            )
+        ]
+        pref_v = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
+        if pref_v in rec_views_set:
+            routed_v = pref_v
+        else:
+            routed_v = next((v for v in avail_v if v in rec_views_set), rec_views_list[0])
+
+        selected.append({
+            "intent_id": str(it["intent_id"]),
+            "intent_name": str(it["name"]),
+            "intent_role": mr_u,
+            "intent_nominal": float(it["nominal_value"]),
+            "dim_type": dt_u,
+            "prefix": eff_pref,
+            "pattern_count": eff_pat,
+            "view": routed_v,
+            "source_view_type": None,
+            "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
+            "placement_side": None,
+            "clock_angle_deg": None,
+            "decimal_places": 2,
+            "dim_orientation": "",
+            "from_feature": raw_it.get("from_feature") or it.get("from_feature"),
+            "to_feature": raw_it.get("to_feature") or it.get("to_feature"),
+            "source_case_id": "",
+            "source_role": mr_u,
+            "source_nominal": float(it["nominal_value"]),
+            "source_prefix": str(it.get("default_prefix") or ""),
+            "source_pattern_count": eff_pat,
+            "match_tier": "COLD_START_GEOMETRY",
+            "match_label": "新件3D幾何自動標註",
+            "has_explicit_tol": False,
+            "is_reference": False,
+            "is_critical_cpk": False,
+            "cpk_marker": "",
+            "cpk_symbol": None,
+            "evidence_tier": "COLD_START_3D",
+            "tolerance_config": {"mode": "NONE"},
+            "tolerance_str": "一般公差",
+        })
+        bucket_counts[br] += 1
+        if dt_u == "DIAMETER":
+            used_diams.append(nom_r)
+        elif dt_u == "LINEAR":
+            used_lin_ax.append((ax_t, nom_r))
+    return selected
+
+
 def _compute_recommended_include_section(
     aag: BRepAAG,
     analysis: dict[str, Any],
@@ -254,6 +1306,8 @@ def _compute_recommended_include_section(
     cyls = list(cylinders) if cylinders is not None else merge_logical_cylinders(aag)
     cls = (analysis or {}).get("classification") or {}
     fam = str(cls.get("part_family") or "GENERAL").upper()
+    if fam in ("HEATPIPE_TUBE", "FIN_STACK"):
+        return (False, f"{fam.lower()}_no_section")
     is_rot_sym = bool(cls.get("is_rotationally_symmetric"))
 
     raw_size = getattr(aag, "size", None) or (analysis.get("aag_summary") or {}).get("size") or (0.0, 0.0, 0.0)
@@ -1117,6 +2171,8 @@ class V3EngineService:
                 nom_anchors: dict[str, Any] = {
                     "diameters_mm": list(sig.get("diameters_mm") or []),
                     "linears_mm": [],
+                    "radii_mm": [],
+                    "angles_deg": [],
                 }
                 if len(bbox_sorted) == 3:
                     d_min, d_mid, d_max = bbox_sorted[0], bbox_sorted[1], bbox_sorted[2]
@@ -1176,9 +2232,26 @@ class V3EngineService:
                     nom_anchors["is_thin_sheet_3d"] = is_thin_sheet_3d
                     nom_anchors["is_axial_frame_3d"] = is_axial_frame_3d
                     nom_anchors["is_open_inlet_cover_3d"] = is_open_inlet_cover_3d
+                cls_cur = analysis.get("classification") or {}
+                subfam_cur = str(cls_cur.get("part_subfamily") or "").upper()
                 nom_anchors["part_family_3d"] = fam
+                if subfam_cur:
+                    nom_anchors["part_subfamily_3d"] = subfam_cur
+                nom_anchors["is_assembly_3d"] = bool(fam == "ASSEMBLY_MODULE")
+                nom_anchors["solid_count"] = int((analysis.get("aag_summary") or {}).get("solid_count") or 1)
+                fin_m = cls_cur.get("fin_metrics") or {}
+                if isinstance(fin_m, dict) and fin_m.get("fin_count"):
+                    nom_anchors["fin_count"] = int(fin_m["fin_count"])
+                hole_pat_counts = sorted({
+                    int(it["pattern_count"])
+                    for it in analysis["intents"]
+                    if str(it.get("measurement_role") or "").upper() == "PATTERN_HOLE_DIAMETER"
+                    and int(it.get("pattern_count") or 0) >= 2
+                })
+                if hole_pat_counts:
+                    nom_anchors["hole_pattern_counts"] = hole_pat_counts
                 nom_anchors["is_rotationally_symmetric"] = bool(
-                    (analysis.get("classification") or {}).get("is_rotationally_symmetric")
+                    cls_cur.get("is_rotationally_symmetric")
                 )
                 for it in analysis["intents"]:
                     mr = str(it.get("measurement_role") or "").upper()
@@ -1190,23 +2263,50 @@ class V3EngineService:
                         nom_anchors["diameters_mm"].append(nv)
                     elif dt == "LINEAR":
                         nom_anchors["linears_mm"].append(nv)
+                    elif fam == "HEATPIPE_TUBE" and dt == "RADIUS":
+                        nom_anchors["radii_mm"].append(nv)
+                    elif fam == "HEATPIPE_TUBE" and dt == "ANGULAR":
+                        nom_anchors["angles_deg"].append(nv)
                     if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr or mr == "REVOLVED_ENVELOPE_OD":
                         nom_anchors["outer_diameter"] = max(nom_anchors.get("outer_diameter", 0.0), nv)
                     elif "INNER_DIAMETER" in mr or "BORE" in mr:
                         nom_anchors["inner_diameter"] = max(nom_anchors.get("inner_diameter", 0.0), nv)
-                hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
-                if fam == "PLATE_HOUSING_BRACKET":
+                # Round-3 FIX 1: Wire 3D tube_spine bend radii & angles directly into nom_anchors
+                # for bent heatpipes so tie-scores break cleanly (#1 Top-1 retrieval!) without
+                # polluting multi-solid ASSEMBLY_MODULE scoring.
+                ts_info = analysis.get("tube_spine") if fam == "HEATPIPE_TUBE" else None
+                if isinstance(ts_info, dict):
+                    for br_item in (ts_info.get("bend_radii") or []):
+                        br_val = float(br_item.get("radius") or 0.0) if isinstance(br_item, dict) else float(br_item or 0.0)
+                        if br_val >= 0.5:
+                            nom_anchors["radii_mm"].append(br_val)
+                    for ba_item in (ts_info.get("bend_angles") or []):
+                        ba_val = float(ba_item.get("angle_deg") or 0.0) if isinstance(ba_item, dict) else float(ba_item or 0.0)
+                        if 1.0 <= ba_val <= 179.9:
+                            nom_anchors["angles_deg"].append(ba_val)
+                hist_fams = _AAG_TO_HIST_FAMILIES.get(subfam_cur) or _AAG_TO_HIST_FAMILIES.get(fam)
+                if fam == "PLATE_HOUSING_BRACKET" and not subfam_cur:
                     if nom_anchors.get("is_axial_frame_3d"):
                         hist_fams = ["CASING", "PLATE", "BRACKET"]
                     elif nom_anchors.get("is_open_inlet_cover_3d"):
                         hist_fams = ["COVER", "PLATE", "BRACKET"]
                     else:
                         hist_fams = ["CASING", "PLATE", "BRACKET"]
-                company_similar = hstore.find_similar_company_drawings(
-                    part_families=hist_fams,
-                    nominal_anchors=nom_anchors,
-                    limit=5,
-                )
+                find_kwargs: dict[str, Any] = {
+                    "part_families": hist_fams,
+                    "nominal_anchors": nom_anchors,
+                    "limit": 5,
+                }
+                _find_sig = inspect.signature(hstore.find_similar_company_drawings).parameters
+                if "allow_domains" in _find_sig or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in _find_sig.values()
+                ):
+                    find_kwargs["allow_domains"] = (
+                        ["ASSEMBLY_MODULE", "CORE_MECHANICAL"]
+                        if fam == "ASSEMBLY_MODULE"
+                        else ["CORE_MECHANICAL"]
+                    )
+                company_similar = hstore.find_similar_company_drawings(**find_kwargs)
             except Exception:
                 company_similar = []
 
@@ -1495,30 +2595,152 @@ class V3EngineService:
                 return c_up
             return "LINEAR"
 
-        # Check whole-model similarity of this company drawing to distinguish:
-        #   - High-similarity Twin (>= 0.80): tight 1-to-1 exact reproduction (no sloppy TIER_C drift)
-        #   - Cross-model Sibling (< 0.80): semantic style + tolerance transfer PLUS retain new model's own core features!
+        # V5 Round-2 FIX 2: Compute effective similarity + blind-holdout donor circuit breaker
         df_match = str(d_meta.get("drawing_file") or "")
-        stem_match = Path(df_match).stem.upper()
-        drawing_sim = 0.0
-        for sd in analysis.get("similar_drawings") or []:
-            if sd.get("source_type") == "COMPANY_HISTORICAL":
-                if str(sd.get("drawing_file") or "").upper() == df_match.upper() or str(sd.get("part_name") or "").upper() == stem_match:
-                    drawing_sim = max(drawing_sim, float(sd.get("similarity") or 0.0))
+        drawing_sim, is_exact_stem_twin, _is_cross_family, low_similarity_fallback = (
+            _compute_effective_similarity_and_circuit_breaker(
+                step_path, d_meta, raw_cases, analysis, verified_intents
+            )
+        )
 
-        # Deduplicate company cases by (dim_type, rounded nominal, pattern_key, tol_sig, is_reference):
-        # - Exact duplicate callouts across two views collapse cleanly.
-        # - Distinct tolerances on the same nominal BOTH survive so they bind 1-to-1 onto distinct 3D segments!
-        # - Multi-band angular patterns with the same nominal angle & different counts (e.g. 12-30° vs 10-30°) BOTH survive!
-        # - Orthogonal twin-axis dimensions (e.g. square housing X & Y both 120.00 or 105.08) keep up to 2 instances!
+        hist_mat = str(d_meta.get("material_process") or "UNKNOWN").upper()
+        ui_mat = _HIST_MAT_TO_UI_MAT.get(hist_mat, "")
+        df = str(d_meta.get("drawing_file") or drawing_ref)
+        stem = Path(df).stem
+        full_meta: dict[str, Any] = {}
+        try:
+            full_meta = hstore.get_drawing_metadata(df) or {}
+        except Exception:
+            full_meta = {}
+
+        part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
+        p_ax_raw = (analysis.get("classification") or {}).get("primary_axis")
+        p_ax_vec = (
+            (float(p_ax_raw[0]), float(p_ax_raw[1]), float(p_ax_raw[2]))
+            if (p_ax_raw and len(p_ax_raw) == 3)
+            else None
+        )
+
+        # HARD CIRCUIT-BREAKER (FIX 2): Unseen blind part with low similarity (< 0.35, or cross-family < 0.50)
+        # -> Zero donor callouts/notes/CPK/explicit-tols/extra-section/8-45°; pure V5 orthogonal frame + 3D cold-start!
+        if low_similarity_fallback:
+            fb_alignment_plan = align_3d_to_reference_views(
+                shape,
+                aag,
+                None,
+                classification=analysis.get("classification"),
+                tube_spine=raw_analysis.get("tube_spine"),
+            )
+            if part_fam_cur == "SHAFT":
+                fb_views = ["front"]
+            elif part_fam_cur == "HEATPIPE_TUBE":
+                fb_views = ["front", "bottom", "left"]
+            elif part_fam_cur in ("IMPELLER_BLADE", "CASING_RING"):
+                fb_views = ["front", "right"] + (
+                    ["section"] if analysis.get("recommended_include_section") else []
+                )
+            else:
+                fb_views = ["front", "top", "right"]
+            fb_alignment_plan["recommended_views"] = list(fb_views)
+            fb_items = _build_cold_start_fallback_items(
+                verified_intents,
+                raw_intents_by_id,
+                part_fam_cur,
+                p_ax_vec,
+                fb_views,
+                aligned_frame=fb_alignment_plan.get("canonical_axes"),
+            )
+            gen_tol_fb = full_meta.get("general_tolerance_table") or d_meta.get("general_tolerance_table") or []
+            if not isinstance(gen_tol_fb, list):
+                gen_tol_fb = []
+            return {
+                "drawing_file": df,
+                "part_name": stem,
+                "title_raw": "",
+                "part_family": part_fam_cur or "GENERAL",
+                "material_process": "UNKNOWN",
+                "material_raw": "",
+                "material_process_ui": "",
+                "drawn_by": "",
+                "low_similarity_fallback": True,
+                "reference_similarity": round(float(drawing_sim), 4),
+                "reference_view_topology": {},
+                "view_alignment_plan": fb_alignment_plan,
+                "recommended_views": fb_views,
+                "stepped_section_spec": [],
+                "auxiliary_views": [],
+                "spec_tables": [],
+                "gt_has_detail": False,
+                "all_notes": [_LOW_SIM_DISCLAIMER_NOTE],
+                "general_tolerance_table": gen_tol_fb,
+                "process_callouts": [],
+                "matched_count": len(fb_items),
+                "unmatched_count": 0,
+                "matched_items": fb_items,
+                "matched": fb_items,
+                "unmatched_cases": [],
+            }
+
+        ref_view_topology = full_meta.get("view_topology") or d_meta.get("view_topology") or {}
+        if not isinstance(ref_view_topology, dict):
+            ref_view_topology = {}
+        view_alignment_plan = align_3d_to_reference_views(
+            shape,
+            aag,
+            ref_view_topology,
+            classification=analysis.get("classification"),
+            tube_spine=raw_analysis.get("tube_spine"),
+        )
+        _ref_dxf_path = full_meta.get("dxf_path") or d_meta.get("dxf_path")
+        try:
+            view_alignment_plan = refine_view_alignment_plan(
+                shape,
+                aag,
+                view_alignment_plan,
+                ref_view_topology=ref_view_topology,
+                ref_dxf_path=_ref_dxf_path,
+                classification=analysis.get("classification"),
+            )
+        except Exception:
+            pass
+        _sec_inf = str(ref_view_topology.get("section_inference") or "").strip()
+        if not _sec_inf:
+            for _rv in (ref_view_topology.get("views") or []):
+                if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
+                    _cand_inf = str(_rv.get("section_inference")).strip()
+                    if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf:
+                        _sec_inf = _cand_inf
+        if _sec_inf:
+            view_alignment_plan["section_inference"] = _sec_inf
+        recommended_views = _strip_unrequested_section_view(
+            list(
+                view_alignment_plan.get("recommended_views")
+                or _derive_recommended_views(ref_view_topology)
+            ),
+            ref_view_topology,
+        )
+        view_alignment_plan["recommended_views"] = list(recommended_views)
+        aligned_frame_plan = view_alignment_plan.get("canonical_axes") or analysis.get("canonical_frame") or DEFAULT_CANONICAL_FRAME
+        section_orient_plan = str(view_alignment_plan.get("section_orientation") or "horizontal").lower()
+        align_conf_plan = float(view_alignment_plan.get("alignment_confidence") or 0.5)
+        recommended_views_set = set(recommended_views)
+
+        # V5 Round-2 FIX 4 + Round-3 FIX 3:
+        #   - Skip GT cases belonging to UNMODELED_IN_3D views (auxiliary / boxed detail / 測試DIE)
+        #     so they NEVER fake-match onto FRONT/TOP 3D features!
+        #   - View/Kind/CPK/Pattern-scoped deduplication of company cases!
         dedup_cases: list[dict[str, Any]] = []
-        seen_ck_counts: dict[tuple[str, float, int, str, bool], int] = {}
+        unmodeled_view_cases: list[dict[str, Any]] = []
+        seen_ck_counts: dict[tuple[str, str, float, int, str, str, bool], int] = {}
         for c in raw_cases:
             c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
             nom = float(c.get("nominal_value") or 0.0)
             if nom <= 0.0:
                 continue
-            is_ref = bool(c.get("is_reference"))
+            if _is_unmodeled_gt_view(c.get("view_type"), str(c.get("raw_text") or "")):
+                unmodeled_view_cases.append(c)
+                continue
+            is_ref = _is_case_reference(c)
             has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
             if has_tol:
                 u = c.get("upper_dev")
@@ -1526,8 +2748,11 @@ class V3EngineService:
                 tol_sig = f"{c.get('fit_class') or ''}:{round(float(u),4) if u is not None else ''}/{round(float(l),4) if l is not None else ''}"
             else:
                 tol_sig = "REF" if is_ref else "GEN"
-            pat_key = int(c.get("pattern_count") or 1) if c_dt == "ANGULAR" else 0
-            ck = (c_dt, round(nom, 2), pat_key, tol_sig, is_ref)
+            c_vt_k = _normalize_canonical_view(c.get("view_type")) or ""
+            c_kind_k = _case_dim_kind_family(c_dt, _resolve_gt_orientation(c))
+            c_pat_k = int(c.get("pattern_count") or 1)
+            c_cpk_k = str(c.get("cpk_symbol") or c.get("cpk_marker") or "").strip()
+            ck = (c_vt_k, c_kind_k, round(nom, 2), c_pat_k, c_cpk_k, tol_sig, is_ref)
             prev_n = seen_ck_counts.get(ck, 0)
             # Allow 2 copies for large orthogonal linear spans (e.g. square housing W=H=120 or pitch X=Y=105.08)
             max_allowed = 2 if (c_dt == "LINEAR" and nom >= 25.0 and str(c.get("feature_role") or "") in ("overall_length", "overall_width", "hole_pitch", "planar_span")) else 1
@@ -1545,14 +2770,24 @@ class V3EngineService:
             "hole_pcd", "hole_pitch",
         }
 
-        part_fam_cur = str((analysis.get("classification") or {}).get("part_family") or "").upper()
-        p_ax_raw = (analysis.get("classification") or {}).get("primary_axis")
-        p_ax_vec = (
-            (float(p_ax_raw[0]), float(p_ax_raw[1]), float(p_ax_raw[2]))
-            if (p_ax_raw and len(p_ax_raw) == 3)
+        _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
+        _is_high_sim_or_twin = bool(is_exact_stem_twin or drawing_sim >= 0.72)
+
+        # FIX 7B: Collect all B-Rep face_ids belonging to OBLONG_SLOT intents so DIAMETER holes
+        # never bind to the 180° cylindrical end arcs of an oblong slot when a true circular hole exists!
+        oblong_slot_face_ids: set[str] = set()
+        for rit in (raw_analysis.get("intents") or []):
+            r_fam = str(rit.get("feature_family") or "").upper()
+            r_role = str(rit.get("measurement_role") or "").upper()
+            if r_fam == "OBLONG_SLOT" or r_role in ("OBLONG_SLOT_WIDTH", "OBLONG_SLOT_LENGTH"):
+                oblong_slot_face_ids.update(str(fid) for fid in (rit.get("face_ids") or []))
+
+        # FIX 5B: Precompute 3D axial bounds for SHAFT normalized x_norm proximity matching
+        shaft_ax_bounds = (
+            _compute_shaft_axial_bounds(aag, aligned_frame_plan)
+            if part_fam_cur == "SHAFT"
             else None
         )
-        _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
 
         exact_candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
         tier_c_pool: list[tuple[float, float, int, int, int, int]] = []
@@ -1561,15 +2796,51 @@ class V3EngineService:
             c_role = str(c.get("feature_role") or "")
             c_nom = float(c.get("nominal_value") or 0.0)
             c_is_inner = any(k in c_role for k in ("bore", "hole"))
+            gt_orient = _resolve_gt_orientation(c)
+            src_vt_c = _normalize_canonical_view(c.get("view_type"))
+            gt_x_norm_c = _gt_case_x_norm(c) if shaft_ax_bounds is not None else None
             for ii, it in enumerate(verified_intents):
+                raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
+                # V5-M4 Gate 2 + FIX 7B: Strict Semantic Feature-Type Lock (NO linear->chamfer, NO hole->fin, NO Ø->oblong_slot)
+                sem_ok, sem_adj = _passes_semantic_feature_gate(
+                    c,
+                    c_dt,
+                    it,
+                    raw_it_g,
+                    part_fam_cur,
+                    oblong_slot_face_ids=oblong_slot_face_ids,
+                    aag=aag,
+                )
+                if not sem_ok:
+                    continue
                 i_dt = str(it.get("dim_type") or "LINEAR").upper()
                 is_linear_chamfer_pair = (c_dt == "LINEAR" and i_dt == "CHAMFER")
-                if c_dt != i_dt and not is_linear_chamfer_pair:
+                # P0-1 + Round-3 FIX 4: Reject oblique spans > 2.5° off the aligned orthogonal frame
+                # (kills 7.48°-tilted world-axis spans on 08_PLATE & 10_NB_MODULE unless GT is explicit ALIGNED!)
+                _frame_for_oblique = (
+                    aligned_frame_plan
+                    if (not _is_rot_family and part_fam_cur != "HEATPIPE_TUBE")
+                    else None
+                )
+                if _is_oblique_planar_span(
+                    it,
+                    raw_it_g,
+                    aligned_frame=_frame_for_oblique,
+                    allow_aligned_gt=(gt_orient == "ALIGNED"),
+                ):
                     continue
-                raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
-                # P0-1: Never auto-match onto oblique non-orthogonal (>~20°) planar walls/spans
-                if _is_oblique_planar_span(it, raw_it_g):
+                # V5-M4 Gate 1: Strict H/V Orientation Lock in target view's aligned 2D basis
+                if not _passes_orientation_gate(
+                    gt_orient,
+                    src_vt_c,
+                    it,
+                    raw_it_g,
+                    aligned_frame_plan,
+                    section_orientation=section_orient_plan,
+                    alignment_confidence=align_conf_plan,
+                ):
                     continue
+
                 i_role = str(it.get("measurement_role") or "").upper()
                 i_nom = float(it.get("nominal_value") or 0.0)
                 i_prio = int(it.get("priority") or 50)
@@ -1579,6 +2850,47 @@ class V3EngineService:
                 nom_err = abs(c_nom - i_nom)
                 ref_nom = max(0.05, min(i_nom, c_nom))
                 rel_err = nom_err / max(1.0, i_nom)
+
+                # V5-M4 Gate 3 + FIX 5A: Tolerance-Aware Nominal Error Cap (kills catastrophic scrap matches!)
+                tol_cap = _tolerance_aware_nominal_cap(
+                    c, c_dt, c_nom, i_nom, is_high_sim_or_twin=_is_high_sim_or_twin
+                )
+                if tol_cap is not None and nom_err > tol_cap:
+                    continue
+
+                # V5-M4 Gate 4 (View Ownership compatibility scoring & strict guard)
+                view_adj = 0.0
+                if src_vt_c and src_vt_c in recommended_views_set:
+                    it_avail_c = [
+                        str(v).lower()
+                        for v in (
+                            raw_it_g.get("available_views")
+                            or it.get("available_views")
+                            or list((raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+                        )
+                    ]
+                    sec_compat = (
+                        src_vt_c == "section"
+                        and (
+                            i_role == "REVOLVED_ENVELOPE_OD"
+                            or any(sv in it_avail_c for sv in ("right", "left", "top", "bottom"))
+                        )
+                    )
+                    if src_vt_c in it_avail_c or sec_compat:
+                        view_adj = -0.006
+                    elif src_vt_c in ("top", "bottom", "left", "right", "section"):
+                        if align_conf_plan >= 0.78:
+                            continue
+                        view_adj = 0.030
+
+                # FIX 5B: Shaft normalized axial coordinate x_norm proximity tie-breaker
+                shaft_x_pen = 0.0
+                if shaft_ax_bounds is not None and gt_x_norm_c is not None:
+                    cand_xn = _intent_axial_x_norm(
+                        it, raw_it_g, aligned_frame_plan, shaft_ax_bounds[0], shaft_ax_bounds[1]
+                    )
+                    if cand_xn is not None:
+                        shaft_x_pen = 0.025 * abs(cand_xn - gt_x_norm_c)
 
                 # Guard: never map axial overall_height to a radial hole coordinate (e.g. 4.35 height -> 4.33 radial hole!)
                 if c_role == "overall_height" and i_role == "DATUM_HOLE_COORD":
@@ -1607,10 +2919,13 @@ class V3EngineService:
                         elif str(raw_it_g.get("preferred_view") or it.get("preferred_view") or "").lower() in ("front", "back"):
                             continue
 
-                # P0-4: Relative-error-capped tolerance bands so sub-millimeter dims NEVER drift 20%~199%!
+                # P0-4 + V5-M4 Gate 3: Relative-error-capped & tolerance-aware bands
                 tier0_tol = max(min(0.04, max(0.015, ref_nom * 0.04)), i_nom * 0.01)
                 tier1_tol = max(min(0.12, max(0.03, ref_nom * 0.05)), i_nom * 0.015)
                 tier2_tol = max(min(0.35, max(0.04, ref_nom * 0.05)), i_nom * 0.025)
+                if tol_cap is not None:
+                    tier1_tol = min(tier1_tol, tol_cap)
+                    tier2_tol = min(tier2_tol, tol_cap)
                 chamfer_tol = min(0.08, max(0.02, ref_nom * 0.05))
                 if i_role == "ANNULAR_WALL_THICKNESS":
                     # Radial annular ring wall requires tight exact match (never fuzzy-steal axial wall/step!)
@@ -1619,10 +2934,11 @@ class V3EngineService:
                     tier2_tol = min(tier2_tol, radial_wall_tol)
                 radial_wall_pen = 0.008 if i_role == "ANNULAR_WALL_THICKNESS" else 0.0
 
-                # Tier 0: ultra-tight compatible role + exact nominal (or <= 0.6° for angular)
+                # Tier 0: ultra-tight compatible role + exact nominal (or <= 0.6° / 1.2° for angular)
                 ang_exact = (c_dt == "ANGULAR" and nom_err <= 0.6)
+                ang_near = (c_dt == "ANGULAR" and nom_err <= 1.2)
                 ang_pat_pen = 0.0
-                if ang_exact:
+                if ang_exact or ang_near:
                     c_pat = int(c.get("pattern_count") or 1)
                     i_pat = int(raw_it_g.get("pattern_count") or it.get("pattern_count") or 1)
                     if c_pat == i_pat:
@@ -1639,21 +2955,21 @@ class V3EngineService:
                         ang_pat_pen += 0.0001 / max(ref_r_it, 1.0)
                 if (role_compat and nom_err <= tier0_tol) or ang_exact:
                     exact_candidates.append(
-                        (0, rel_err + 0.004 * role_rank + radial_wall_pen + ang_pat_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
+                        (0, rel_err + 0.004 * role_rank + radial_wall_pen + ang_pat_pen + sem_adj + view_adj + shaft_x_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
                     )
                 # Tier 1: exact nominal match (relative-error-capped on small dims!)
                 elif (not is_linear_chamfer_pair and c_nom > 0.05 and nom_err <= tier1_tol) or (
                     is_linear_chamfer_pair and c_nom > 0.05 and nom_err <= chamfer_tol
-                ):
+                ) or ang_near:
                     i_is_inner = any(k in i_role for k in ("INNER", "HOLE", "BORE"))
                     side_pen = 0.0 if (c_dt != "DIAMETER" or c_is_inner == i_is_inner) else 0.04
                     exact_candidates.append(
-                        (1, rel_err + side_pen + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_B_NOMINAL", "精準尺寸對應")
+                        (1, rel_err + side_pen + radial_wall_pen + ang_pat_pen + sem_adj + view_adj + shaft_x_pen, role_rank, -i_prio, ci, ii, "TIER_B_NOMINAL", "精準尺寸對應")
                     )
-                # Tier 2: near-exact compatible role + nominal (relative-error-capped <= 5% on small dims)
+                # Tier 2: near-exact compatible role + nominal (relative-error-capped & tolerance-aware)
                 elif role_compat and c_nom > 0.05 and nom_err <= tier2_tol:
                     exact_candidates.append(
-                        (2, rel_err + 0.005 * role_rank + radial_wall_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
+                        (2, rel_err + 0.005 * role_rank + radial_wall_pen + sem_adj + view_adj + shaft_x_pen, role_rank, -i_prio, ci, ii, "TIER_A_EXACT", "精準角色+尺寸")
                     )
                 # Tier 3 pool: evaluated after exact hits determine true drawing fidelity (twin vs scaled sibling)
                 elif (
@@ -1662,6 +2978,7 @@ class V3EngineService:
                     and c_role in _TIER_C_ROLES
                     and c_nom > 0.05
                     and i_role != "ANNULAR_WALL_THICKNESS"
+                    and tol_cap is None
                 ):
                     tier_c_pool.append((nom_err, ref_nom, role_rank, -i_prio, ci, ii))
 
@@ -1669,64 +2986,26 @@ class V3EngineService:
 
         used_cases: set[int] = set()
         used_intents: set[int] = set()
-        used_diam_nominals: set[float] = set()
-        used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []
+        used_diam_nominals: set[float] = set()  # global tracker for _append_core_supplement only
+        used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []  # global tracker for _append_core_supplement only
+        # FIX 4: View/Kind/CPK/Pattern-scoped dedup for GT bindings
+        used_diam_scoped: dict[tuple[str, str, int], set[float]] = {}
+        used_linear_scoped: dict[tuple[str, str, str, int], list[tuple[tuple[float, float, float] | None, float]]] = {}
         matched_items: list[dict[str, Any]] = []
 
         def _try_bind_candidate(ci: int, ii: int, tier_code: str, tier_label: str) -> bool:
             if ci in used_cases or ii in used_intents:
                 return False
             it = verified_intents[ii]
-            i_dt_u = str(it.get("dim_type") or "").upper()
-            i_nom_r = round(float(it.get("nominal_value") or 0.0), 2)
-            # Never duplicate identical coaxial diameter nominals (e.g. two Ø21.60 / Ø51.40 / Ø57.80 rings)
-            if i_dt_u == "DIAMETER" and any(abs(i_nom_r - ud) <= 0.05 for ud in used_diam_nominals):
-                return False
-            # Never duplicate identical same-axis linear spans (e.g. 5.00×2, 1.20×2, 2.00×2 or triple 79.2/79.3/79.8)
-            raw_it_chk = raw_intents_by_id.get(str(it["intent_id"]), it)
-            ax_tup = _intent_axis_vec(it, raw_it_chk)
-            if i_dt_u == "LINEAR" and ax_tup is not None:
-                for prev_ax, prev_nom in used_linear_axis_noms:
-                    if prev_ax is not None:
-                        dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
-                        if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= max(0.06, i_nom_r * 0.01):
-                            return False
-            used_cases.add(ci)
-            used_intents.add(ii)
-            if i_dt_u == "DIAMETER":
-                used_diam_nominals.add(i_nom_r)
-            elif i_dt_u == "LINEAR":
-                used_linear_axis_noms.append((ax_tup, i_nom_r))
             c = dedup_cases[ci]
-            is_ref = bool(c.get("is_reference"))
-            has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
-            if is_ref:
-                tol_cfg = {"mode": "REFERENCE"}
-                tol_str = "參考尺寸 ( )"
-            elif has_tol:
-                tol_cfg = _hist_row_to_tol_config(c)
-                tol_str = format_tolerance_value(tol_cfg, display_format=display_format)
-            else:
-                tol_cfg = {"mode": "NONE"}
-                tol_str = "一般公差"
+            i_dt_u = str(it.get("dim_type") or "").upper()
+            i_role_u = str(it.get("measurement_role") or "").upper()
+            i_nom_r = round(float(it.get("nominal_value") or 0.0), 2)
             raw_it = raw_intents_by_id.get(str(it["intent_id"]), it)
+            ax_tup = _intent_axis_vec(it, raw_it)
+
             src_pat = int(c.get("pattern_count") or 1)
             it_pat = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
-            if i_dt_u == "ANGULAR":
-                if src_pat >= 2 and it_pat >= 2:
-                    eff_pat = enforce_physical_pattern_count(
-                        it_pat if it_pat == src_pat else src_pat,
-                        float(it["nominal_value"]),
-                    )
-                elif src_pat >= 2 or it_pat >= 2:
-                    eff_pat = enforce_physical_pattern_count(
-                        src_pat if src_pat >= 2 else it_pat,
-                        float(it["nominal_value"]),
-                    )
-                else:
-                    eff_pat = 1
-            else:
-                eff_pat = max(src_pat, it_pat) if (src_pat >= 2 or it_pat >= 2) else 1
             src_vt = _normalize_canonical_view(c.get("view_type"))
             cpk_sym_raw = str(c.get("cpk_symbol") or "").strip()
             cpk_mkr_raw = str(c.get("cpk_marker") or "").strip()
@@ -1738,7 +3017,7 @@ class V3EngineService:
             cpk_sym: str | None = cpk_sym_raw or None
             is_crit_cpk = bool(c.get("is_critical_cpk") or bool(cpk_sym))
 
-            # GAP-03: Route each matched feature to its DB source_view_type whenever valid on the intent!
+            # GAP-03 + V5-M4 Gate 4: Strict View Ownership — lock GT view whenever it is in recommended_views!
             it_avail_views = [
                 str(v).lower()
                 for v in (
@@ -1753,10 +3032,85 @@ class V3EngineService:
                 if src_vt in it_avail_views:
                     routed_view = src_vt
                 elif src_vt == "section" and (
-                    str(it.get("measurement_role") or "").upper() == "REVOLVED_ENVELOPE_OD"
+                    i_role_u == "REVOLVED_ENVELOPE_OD"
                     or any(sv in it_avail_views for sv in ("right", "left", "top", "bottom"))
                 ):
                     routed_view = "section"
+                elif src_vt in ("top", "bottom", "left", "right", "section") and src_vt in recommended_views_set:
+                    # Lock GT view ownership rather than dumping onto FRONT!
+                    routed_view = src_vt
+
+            gt_orient_c = _resolve_gt_orientation(c)
+            dim_kind_c = _case_dim_kind_family(i_dt_u, gt_orient_c)
+            cpk_scope = cpk_sym or ""
+
+            # FIX 4: Scoped dedup — NEVER dedup DIAMETER against LINEAR, NEVER dedup across different views,
+            # and NEVER collapse distinct GT cases with different cpk_symbol or pattern_count!
+            if i_dt_u == "DIAMETER":
+                d_scope = (routed_view, cpk_scope, src_pat)
+                if any(abs(i_nom_r - ud) <= 0.05 for ud in used_diam_scoped.get(d_scope, ())):
+                    return False
+            elif i_dt_u == "LINEAR" and ax_tup is not None:
+                l_scope = (routed_view, dim_kind_c, cpk_scope, src_pat)
+                for prev_ax, prev_nom in used_linear_scoped.get(l_scope, ()):
+                    if prev_ax is not None:
+                        dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
+                        if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= max(0.06, i_nom_r * 0.01):
+                            return False
+
+            used_cases.add(ci)
+            used_intents.add(ii)
+            if i_dt_u == "DIAMETER":
+                used_diam_nominals.add(i_nom_r)
+                used_diam_scoped.setdefault((routed_view, cpk_scope, src_pat), set()).add(i_nom_r)
+            elif i_dt_u == "LINEAR":
+                used_linear_axis_noms.append((ax_tup, i_nom_r))
+                used_linear_scoped.setdefault((routed_view, dim_kind_c, cpk_scope, src_pat), []).append((ax_tup, i_nom_r))
+
+            is_ref = _is_case_reference(c)
+            has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
+            if is_ref:
+                tol_cfg = {"mode": "REFERENCE"}
+                tol_str = "參考尺寸 ( )"
+            elif has_tol:
+                tol_cfg = _hist_row_to_tol_config(c)
+                tol_str = format_tolerance_value(tol_cfg, display_format=display_format)
+            else:
+                tol_cfg = {"mode": "NONE"}
+                tol_str = "一般公差"
+
+            # FIX 3 + Round-3 FIX 2: Strict pattern_count & prefix guard — kills '49-0.48' permanently!
+            if i_dt_u == "ANGULAR":
+                if src_pat >= 2 and it_pat >= 2:
+                    eff_pat = enforce_physical_pattern_count(
+                        it_pat if it_pat == src_pat else src_pat,
+                        float(it["nominal_value"]),
+                    )
+                elif src_pat >= 2 or it_pat >= 2:
+                    eff_pat = enforce_physical_pattern_count(
+                        src_pat if src_pat >= 2 else it_pat,
+                        float(it["nominal_value"]),
+                    )
+                else:
+                    eff_pat = 1
+            elif src_pat >= 2:
+                # GT explicitly specifies a pattern count (e.g. 3-Ø5.50, 8-3.20, 5-1.60)
+                if i_role_u in ("FIN_PITCH", "FIN_THICKNESS"):
+                    eff_pat = it_pat if it_pat >= 2 else src_pat
+                elif i_role_u in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER") and 2 <= it_pat <= 24:
+                    eff_pat = it_pat
+                elif i_role_u in ("SLOT_ARRAY_WIDTH", "SLOT_ARRAY_LENGTH") and 2 <= it_pat < 10:
+                    eff_pat = it_pat if abs(it_pat - src_pat) <= 2 else src_pat
+                else:
+                    eff_pat = src_pat
+            else:
+                # GT specifies a SINGLE dim (src_pat <= 1): NEVER attach artificial count > 1 onto linear steps/walls!
+                if i_dt_u == "DIAMETER" and i_role_u in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER") and 2 <= it_pat <= 24:
+                    eff_pat = it_pat
+                elif part_fam_cur == "FIN_STACK" and i_role_u == "FIN_PITCH" and it_pat >= 2:
+                    eff_pat = it_pat
+                else:
+                    eff_pat = 1
 
             # Phase G1/G2: Attach 2D placement_side & clock_angle_deg from DB historical case
             g2d_c = c.get("geometry_2d") if isinstance(c.get("geometry_2d"), dict) else {}
@@ -1776,19 +3130,30 @@ class V3EngineService:
                 if old_pat_tok in intent_name_eff:
                     intent_name_eff = intent_name_eff.replace(old_pat_tok, new_pat_tok, 1)
 
+            eff_prefix = str(it.get("default_prefix") or "")
+            if eff_pat <= 1 or eff_pat != it_pat:
+                eff_prefix = re.sub(r"^\d+\s*[-xX×]\s*", "", eff_prefix)
+
+            raw_dec_c = c.get("decimal_places")
+            dec_places_c = int(raw_dec_c) if raw_dec_c is not None else 2
+
             matched_items.append({
                 "intent_id": str(it["intent_id"]),
                 "intent_name": intent_name_eff,
-                "intent_role": str(it.get("measurement_role") or ""),
+                "intent_role": i_role_u,
                 "intent_nominal": float(it["nominal_value"]),
                 "dim_type": str(it.get("dim_type") or ""),
-                "prefix": str(it.get("default_prefix") or ""),
+                "prefix": eff_prefix,
                 "pattern_count": eff_pat,
                 "view": routed_view,
                 "source_view_type": src_vt,
                 "side": str(raw_it.get("default_side") or it.get("default_side") or "TOP"),
                 "placement_side": p_side_norm,
                 "clock_angle_deg": clk_deg_norm,
+                "decimal_places": dec_places_c,
+                "dim_orientation": gt_orient_c,
+                "from_feature": raw_it.get("from_feature") or it.get("from_feature"),
+                "to_feature": raw_it.get("to_feature") or it.get("to_feature"),
                 "source_case_id": str(c.get("case_id") or ""),
                 "source_role": str(c.get("feature_role") or ""),
                 "source_nominal": float(c.get("nominal_value") or 0.0),
@@ -1812,20 +3177,6 @@ class V3EngineService:
 
         # P0-4 & GAP-02: Determine whether this company drawing is a high-fidelity twin
         # (sim >= 0.85 OR exact normalized stem match OR >=8 exact nominal hits covering >=35%).
-        def _norm_stem_code(name: str) -> str:
-            s = Path(name).stem.upper()
-            s = re.sub(r"[-_]R\d{1,3}$", "", s)
-            if "-" in s:
-                segs = [seg for seg in s.split("-") if seg]
-                if len(segs) >= 2 and any(ch.isdigit() for ch in segs[-1]) and len(segs[-1]) >= 6:
-                    s = segs[-1]
-            return re.sub(r"[^A-Z0-9]", "", s)
-
-        step_code_norm = _norm_stem_code(str(step_path.name))
-        dwg_code_norm = _norm_stem_code(df_match)
-        is_exact_stem_twin = bool(
-            step_code_norm and dwg_code_norm and len(step_code_norm) >= 6 and step_code_norm == dwg_code_norm
-        )
         exact_hits_ab = len(matched_items)
         is_high_fidelity_twin = (
             drawing_sim >= 0.85
@@ -1837,10 +3188,18 @@ class V3EngineService:
         for nom_err, ref_nom, role_rank, neg_prio, ci, ii in tier_c_pool:
             if ci in used_cases or ii in used_intents:
                 continue
+            c_tc = dedup_cases[ci]
+            c_dt_tc = _cat_to_dim_type(str(c_tc.get("dimension_category") or c_tc.get("dim_type") or "LINEAR"))
+            i_nom_c = float(verified_intents[ii].get("nominal_value") or 1.0)
+            tc_cap = _tolerance_aware_nominal_cap(
+                c_tc, c_dt_tc, float(c_tc.get("nominal_value") or 0.0), i_nom_c,
+                is_high_sim_or_twin=is_high_fidelity_twin,
+            )
+            if tc_cap is not None and nom_err > tc_cap:
+                continue
             tier_c_rel_cap = _tier_c_relative_cap(ref_nom, drawing_sim, is_high_fidelity_twin)
             tier3_tol = max(0.04, ref_nom * tier_c_rel_cap)
             if nom_err <= tier3_tol:
-                i_nom_c = float(verified_intents[ii].get("nominal_value") or 1.0)
                 rel_c = nom_err / max(1.0, i_nom_c)
                 tier_c_candidates.append((rel_c + 0.02 * role_rank, role_rank, neg_prio, ci, ii))
         tier_c_candidates.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -1914,7 +3273,8 @@ class V3EngineService:
 
         def _donor_nominal_compatible(intent_nom: float, donor_row: dict[str, Any] | None) -> bool:
             """Strict cross-size guard: never transfer a tolerance across incompatible nominal sizes
-            (e.g., copying a 37.6 mm bore tolerance onto a 2.95 mm hole).
+            (e.g., copying a 37.6 mm bore tolerance onto a 2.95 mm hole, or a tight ±0.05 tolerance
+            from 17.70 onto 18.40 across a >3% nominal gap!).
             """
             if donor_row is None:
                 return False
@@ -1923,6 +3283,13 @@ class V3EngineService:
                 return False
             diff = abs(intent_nom - donor_nom)
             rel = diff / max(donor_nom, 1.0)
+            # Round-3 FIX 6C: Tight explicit tolerances (tol_band <= 0.15 mm, e.g. ±0.05) require <= 3% match!
+            u_d = donor_row.get("upper_dev")
+            l_d = donor_row.get("lower_dev")
+            if u_d is not None and l_d is not None:
+                tb_d = abs(float(u_d) - float(l_d))
+                if 1e-6 < tb_d <= 0.15 and diff > max(0.30, 0.03 * donor_nom):
+                    return False
             return rel <= 0.20 and diff <= 8.0
 
         def _pick_consensus_case(
@@ -2072,13 +3439,39 @@ class V3EngineService:
                     item["tolerance_str"] = format_tolerance_value(tc_ov, display_format=display_format)
                     item["has_explicit_tol"] = True
 
+        # FIX 7A: Track which views actually hold GT dimensions so fallback supplements
+        # NEVER dump an unrequested axial height (e.g. 18.40±0.05) onto a 0-dim RIGHT view!
+        gt_views_with_dims: set[str] = {
+            vt_g
+            for c_g in dedup_cases
+            for vt_g in [_normalize_canonical_view(c_g.get("view_type"))]
+            if vt_g
+        }
+        gt_active_views = gt_views_with_dims & recommended_views_set
+
+        # Round-3 FIX 6A: Collect GT reference nominals so core supplements NEVER attach explicit tol
+        # (e.g. ±0.20) onto a dimension that GT explicitly marks as a parenthesized reference dim (135.75)!
+        gt_ref_nominals: list[tuple[str, float]] = [
+            (
+                _cat_to_dim_type(str(c_r.get("dimension_category") or c_r.get("dim_type") or "LINEAR")),
+                float(c_r.get("nominal_value") or 0.0),
+            )
+            for c_r in dedup_cases
+            if _is_case_reference(c_r) and float(c_r.get("nominal_value") or 0.0) > 0.0
+        ]
+        _supp_oblique_frame = (
+            aligned_frame_plan
+            if (not _is_rot_family and part_fam_cur != "HEATPIPE_TUBE")
+            else None
+        )
+
         def _append_core_supplement(ii_idx: int, it_obj: dict[str, Any], tier_lbl: str = "核心包絡保底") -> bool:
             mr_s = str(it_obj.get("measurement_role") or "").upper()
             i_dt_s = str(it_obj.get("dim_type") or "LINEAR").upper()
             i_nom_s = round(float(it_obj.get("nominal_value") or 0.0), 2)
             raw_it_s = raw_intents_by_id.get(str(it_obj["intent_id"]), it_obj)
-            # P0-1 & P0-3 guards on core supplements
-            if _is_oblique_planar_span(it_obj, raw_it_s):
+            # P0-1 + P0-3 + Round-3 FIX 4 guards on core supplements
+            if _is_oblique_planar_span(it_obj, raw_it_s, aligned_frame=_supp_oblique_frame):
                 return False
             if _is_rot_family and part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
                 it_obj, raw_it_s, p_ax_vec
@@ -2093,54 +3486,109 @@ class V3EngineService:
                         dot_p = abs(ax_t[0] * prev_ax[0] + ax_t[1] * prev_ax[1] + ax_t[2] * prev_ax[2])
                         if dot_p >= 0.92 and abs(i_nom_s - prev_nom) <= max(0.25, i_nom_s * 0.025):
                             return False
-            target_roles_s = _target_hist_roles(i_dt_s, mr_s)
-            donor_case = _pick_sibling_exact_tol(i_dt_s, target_roles_s, i_nom_s)
-            if donor_case is None:
-                donor_case = _pick_consensus_case(
-                    i_dt_s, target_roles_s, i_nom_s, min_votes=2, min_share=0.50, allow_role_fallback=False
-                )
-            if donor_case is None:
-                donor_case = _pick_global_db_consensus(
-                    i_dt_s, target_roles_s, i_nom_s, min_votes=3, min_share=0.45
-                )
-            if donor_case is None:
-                donor_case = _pick_consensus_case(
-                    i_dt_s, target_roles_s, i_nom_s, min_votes=1, min_share=0.0, allow_role_fallback=True
-                )
-            # GAP-02 Cross-Size Donor Tolerance Guard: reject incompatible nominal transfers -> 一般公差
-            if donor_case is not None and not _donor_nominal_compatible(i_nom_s, donor_case):
-                donor_case = None
-            if donor_case is not None:
-                tol_cfg_s = _hist_row_to_tol_config(donor_case)
-                tol_str_s = format_tolerance_value(tol_cfg_s, display_format=display_format)
-                has_tol_s = True
-            else:
-                tol_cfg_s = {"mode": "NONE"}
-                tol_str_s = "一般公差"
+            # Round-3 FIX 6A: Preserve GT reference status (NEVER slap ±0.20 onto a reference dim like (135.75)!)
+            is_gt_ref_supp = any(
+                rdt == i_dt_s and abs(i_nom_s - rnom) <= max(0.35, rnom * 0.015)
+                for rdt, rnom in gt_ref_nominals
+            )
+            donor_case = None
+            if is_gt_ref_supp:
+                tol_cfg_s = {"mode": "REFERENCE"}
+                tol_str_s = "參考尺寸 ( )"
                 has_tol_s = False
-            it_pat_s = int(raw_it_s.get("pattern_count") or it_obj.get("pattern_count") or 1)
+            else:
+                target_roles_s = _target_hist_roles(i_dt_s, mr_s)
+                donor_case = _pick_sibling_exact_tol(i_dt_s, target_roles_s, i_nom_s)
+                if donor_case is None:
+                    donor_case = _pick_consensus_case(
+                        i_dt_s, target_roles_s, i_nom_s, min_votes=2, min_share=0.50, allow_role_fallback=False
+                    )
+                if donor_case is None:
+                    donor_case = _pick_global_db_consensus(
+                        i_dt_s, target_roles_s, i_nom_s, min_votes=3, min_share=0.45
+                    )
+                if donor_case is None:
+                    donor_case = _pick_consensus_case(
+                        i_dt_s, target_roles_s, i_nom_s, min_votes=1, min_share=0.0, allow_role_fallback=True
+                    )
+                # GAP-02 Cross-Size Donor Tolerance Guard: reject incompatible nominal transfers -> 一般公差
+                if donor_case is not None and not _donor_nominal_compatible(i_nom_s, donor_case):
+                    donor_case = None
+                if donor_case is not None:
+                    tol_cfg_s = _hist_row_to_tol_config(donor_case)
+                    tol_str_s = format_tolerance_value(tol_cfg_s, display_format=display_format)
+                    has_tol_s = True
+                else:
+                    tol_cfg_s = {"mode": "NONE"}
+                    tol_str_s = "一般公差"
+                    has_tol_s = False
+
+            # FIX 3 + Round-3 FIX 2: Never leak raw parallel-plane / >=10 slot face-pair count onto a core supplement
+            raw_pat_s = int(raw_it_s.get("pattern_count") or it_obj.get("pattern_count") or 1)
+            if part_fam_cur == "FIN_STACK" and mr_s in ("FIN_PITCH", "FIN_THICKNESS"):
+                it_pat_s = raw_pat_s if raw_pat_s >= 2 else 1
+            elif mr_s in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER", "HOLE_PATTERN_PITCH", "HOLE_PATTERN_PCD"):
+                it_pat_s = raw_pat_s if 2 <= raw_pat_s <= 24 else 1
+            elif mr_s in ("SLOT_ARRAY_WIDTH", "SLOT_ARRAY_LENGTH"):
+                it_pat_s = raw_pat_s if 2 <= raw_pat_s < 10 else 1
+            else:
+                it_pat_s = 1
+            eff_pref_s = str(it_obj.get("default_prefix") or "")
+            if it_pat_s <= 1 or it_pat_s != raw_pat_s:
+                eff_pref_s = re.sub(r"^\d+\s*[-xX×]\s*", "", eff_pref_s)
+
+            # FIX 7A: Route supplement strictly onto an enabled view (preferring views where GT actually
+            # places dimensions; for rotational axial heights, prefer 'section' rather than 0-dim 'right'!)
+            pref_v_s = str(raw_it_s.get("preferred_view") or it_obj.get("preferred_view") or "front").lower()
+            avail_v_s = [
+                str(v).lower()
+                for v in (
+                    raw_it_s.get("available_views")
+                    or it_obj.get("available_views")
+                    or list((raw_it_s.get("anchors_by_view") or it_obj.get("anchors_by_view") or {}).keys())
+                )
+            ]
+            is_rot_axial_s = (
+                part_fam_cur in ("IMPELLER_BLADE", "CASING_RING")
+                and mr_s in ("OVERALL_DEPTH_Z", "OVERALL_HEIGHT_Y", "OVERALL_WIDTH_X", "ANNULAR_OVERALL_HEIGHT")
+            )
+            allowed_supp_views = gt_active_views if gt_active_views else recommended_views_set
+            if is_rot_axial_s and "section" in allowed_supp_views:
+                supp_view = "section"
+            elif pref_v_s in allowed_supp_views:
+                supp_view = pref_v_s
+            else:
+                supp_view = next(
+                    (v for v in avail_v_s if v in allowed_supp_views),
+                    next((v for v in avail_v_s if v in recommended_views_set), (recommended_views[0] if recommended_views else pref_v_s)),
+                )
+
             matched_items.append({
                 "intent_id": str(it_obj["intent_id"]),
                 "intent_name": str(it_obj["name"]),
                 "intent_role": mr_s,
                 "intent_nominal": float(it_obj["nominal_value"]),
                 "dim_type": i_dt_s,
-                "prefix": str(it_obj.get("default_prefix") or ""),
+                "prefix": eff_pref_s,
                 "pattern_count": it_pat_s,
-                "view": str(raw_it_s.get("preferred_view") or it_obj.get("preferred_view") or "front"),
+                "view": supp_view,
                 "source_view_type": None,
                 "side": str(raw_it_s.get("default_side") or it_obj.get("default_side") or "TOP"),
                 "placement_side": None,
                 "clock_angle_deg": None,
+                "decimal_places": 2,
+                "dim_orientation": "",
+                "from_feature": raw_it_s.get("from_feature") or it_obj.get("from_feature"),
+                "to_feature": raw_it_s.get("to_feature") or it_obj.get("to_feature"),
                 "source_case_id": str(donor_case.get("case_id") or "") if donor_case else "",
                 "source_role": str(donor_case.get("feature_role") or mr_s) if donor_case else mr_s,
                 "source_nominal": float(donor_case.get("nominal_value") or it_obj["nominal_value"]) if donor_case else float(it_obj["nominal_value"]),
-                "source_prefix": str(it_obj.get("default_prefix") or ""),
+                "source_prefix": eff_pref_s,
                 "source_pattern_count": it_pat_s,
                 "match_tier": "TIER_S_SEMANTIC_CORE",
                 "match_label": tier_lbl,
                 "has_explicit_tol": has_tol_s,
-                "is_reference": False,
+                "is_reference": bool(is_gt_ref_supp),
                 "is_critical_cpk": False,
                 "cpk_marker": "",
                 "cpk_symbol": None,
@@ -2199,12 +3647,18 @@ class V3EngineService:
                 for m in matched_items
             )
 
+        def _has_matched_tube_spine() -> bool:
+            return any(
+                str(m.get("intent_role") or "").upper().startswith("TUBE_")
+                for m in matched_items
+            )
+
         def _has_matched_overall_lwh() -> bool:
             return any(
                 str(m.get("intent_role") or "").upper()
                 in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z")
                 for m in matched_items
-            ) or (_has_matched_od() and _has_matched_axial_height())
+            ) or (_has_matched_od() and _has_matched_axial_height()) or (part_fam_cur == "HEATPIPE_TUBE" and _has_matched_tube_spine())
 
         def _supplement_single_best_role(roles_priority: Sequence[str], tier_lbl: str) -> bool:
             for r_target in roles_priority:
@@ -2226,6 +3680,9 @@ class V3EngineService:
                             return True
             return False
 
+        # FIX 6B: On HEATPIPE_TUBE when TUBE_* spine dims matched, NEVER inject redundant full-bbox envelope dims!
+        _skip_heatpipe_bbox_supp = bool(part_fam_cur == "HEATPIPE_TUBE" and _has_matched_tube_spine())
+
         if is_high_fidelity_twin:
             # High-fidelity twin: ONLY emergency envelope fallback if completely missing from GT matches
             if part_fam_cur in ("IMPELLER_BLADE", "CASING_RING"):
@@ -2234,18 +3691,71 @@ class V3EngineService:
                         ("REVOLVED_ENVELOPE_OD", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底"
                     )
                 if not _has_matched_axial_height():
-                    _supplement_single_best_role(
-                        (axial_overall_role, "ANNULAR_OVERALL_HEIGHT"), tier_lbl="主包絡保底"
+                    # Round-3 FIX 6C: If a sub-part hub matched >= 1 GT axial step/wall on section against
+                    # an assembly GT drawing whose overall heights all differ by > 3.5% (e.g. 18.40 vs 17.70/19.10/22.40),
+                    # do NOT inject an unrequested mismatched overall height into SECTION!
+                    gt_ax_noms = [
+                        float(c_ax.get("nominal_value") or 0.0)
+                        for c_ax in dedup_cases
+                        if str(c_ax.get("feature_role") or "").lower() in ("overall_height", "step_height")
+                        and float(c_ax.get("nominal_value") or 0.0) > 5.0
+                    ]
+                    has_sec_axial_match = any(
+                        m.get("view") == "section" and m.get("dim_type") == "LINEAR"
+                        for m in matched_items
                     )
+                    skip_subpart_ax = False
+                    if gt_ax_noms and has_sec_axial_match:
+                        ax_cands = [
+                            float(it_ax.get("nominal_value") or 0.0)
+                            for ii_ax, it_ax in enumerate(verified_intents)
+                            if ii_ax not in used_intents
+                            and str(it_ax.get("measurement_role") or "").upper() in (axial_overall_role, "ANNULAR_OVERALL_HEIGHT")
+                        ]
+                        if ax_cands:
+                            top_ax_nom = max(ax_cands)
+                            if all(abs(top_ax_nom - gn) / max(gn, 1.0) > 0.035 for gn in gt_ax_noms):
+                                skip_subpart_ax = True
+                    if not skip_subpart_ax:
+                        _supplement_single_best_role(
+                            (axial_overall_role, "ANNULAR_OVERALL_HEIGHT"), tier_lbl="主包絡保底"
+                        )
             elif part_fam_cur == "SHAFT":
                 if not _has_matched_axial_height():
                     _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
                 if not _has_matched_od():
                     _supplement_single_best_role(("SHAFT_SEGMENT_DIAMETER", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底")
+            elif _skip_heatpipe_bbox_supp:
+                pass
             else:
                 if not _has_matched_overall_lwh():
                     for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
                         _supplement_single_best_role((r_env,), tier_lbl="主包絡保底")
+                else:
+                    # If GT explicitly contains unmatched overall_length/width/height cases (e.g. due to
+                    # a 90° front/top view permutation on multi-solid assemblies), supplement only the
+                    # exact matching orthogonal OVERALL_* axis intent on its native 3D view.
+                    unmatched_ov_noms = [
+                        float(dedup_cases[ci_ov].get("nominal_value") or 0.0)
+                        for ci_ov in range(len(dedup_cases))
+                        if ci_ov not in used_cases
+                        and str(dedup_cases[ci_ov].get("feature_role") or "").lower()
+                        in ("overall_length", "overall_width", "overall_height")
+                        and float(dedup_cases[ci_ov].get("nominal_value") or 0.0) > 5.0
+                    ]
+                    if unmatched_ov_noms:
+                        for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
+                            if any(str(m.get("intent_role") or "").upper() == r_env for m in matched_items):
+                                continue
+                            for ii_ov, it_ov in enumerate(verified_intents):
+                                if ii_ov in used_intents:
+                                    continue
+                                if str(it_ov.get("measurement_role") or "").upper() != r_env:
+                                    continue
+                                nom_ov = float(it_ov.get("nominal_value") or 0.0)
+                                if any(abs(nom_ov - gn) <= max(0.35, gn * 0.01) for gn in unmatched_ov_noms):
+                                    if _append_core_supplement(ii_ov, it_ov, tier_lbl="主包絡保底"):
+                                        break
         elif drawing_sim >= 0.50 and ref_dim_count >= 5:
             # Medium-similarity mode: primary envelope ONLY (overall_od, overall_height, single primary bore_id;
             # or L/W/H for housings/frames) — never dump arbitrary secondary stepped diameters!
@@ -2267,6 +3777,8 @@ class V3EngineService:
                     _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
                 if not _has_matched_od():
                     _supplement_single_best_role(("SHAFT_SEGMENT_DIAMETER", "ANNULAR_OUTER_DIAMETER"), tier_lbl="主包絡保底")
+            elif _skip_heatpipe_bbox_supp:
+                pass
             else:
                 for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
                     if not any(str(m.get("intent_role") or "").upper() == r_env for m in matched_items):
@@ -2290,6 +3802,8 @@ class V3EngineService:
             elif part_fam_cur == "SHAFT":
                 if not _has_matched_axial_height():
                     _supplement_single_best_role(("SHAFT_OVERALL_LENGTH", axial_overall_role), tier_lbl="主包絡保底")
+            elif _skip_heatpipe_bbox_supp:
+                pass
             else:
                 for r_env in ("OVERALL_WIDTH_X", "OVERALL_HEIGHT_Y", "OVERALL_DEPTH_Z"):
                     if not any(str(m.get("intent_role") or "").upper() == r_env for m in matched_items):
@@ -2303,7 +3817,7 @@ class V3EngineService:
             }
             supp_added = 0
             supp_wall_added = 0
-            supp_cap = 5
+            supp_cap = 0 if _skip_heatpipe_bbox_supp else 5
             for ii, it in enumerate(verified_intents):
                 if ii in used_intents or supp_added >= supp_cap:
                     continue
@@ -2311,7 +3825,7 @@ class V3EngineService:
                 if mr not in core_roles:
                     continue
                 raw_it_w = raw_intents_by_id.get(str(it["intent_id"]), it)
-                if _is_oblique_planar_span(it, raw_it_w):
+                if _is_oblique_planar_span(it, raw_it_w, aligned_frame=_supp_oblique_frame):
                     continue
                 if _is_rot_family and part_fam_cur in ("IMPELLER_BLADE", "SHAFT") and _is_rotational_redundant_rect_envelope(
                     it, raw_it_w, p_ax_vec
@@ -2408,78 +3922,55 @@ class V3EngineService:
                 "reason": hint_text,
             })
 
-        hist_mat = str(d_meta.get("material_process") or "UNKNOWN").upper()
-        ui_mat = _HIST_MAT_TO_UI_MAT.get(hist_mat, "")
-        df = str(d_meta.get("drawing_file") or drawing_ref)
-        stem = Path(df).stem
-        full_meta: dict[str, Any] = {}
-        try:
-            full_meta = hstore.get_drawing_metadata(df) or {}
-        except Exception:
-            full_meta = {}
-        ref_view_topology = full_meta.get("view_topology") or d_meta.get("view_topology") or {}
-        if not isinstance(ref_view_topology, dict):
-            ref_view_topology = {}
-        view_alignment_plan = align_3d_to_reference_views(
-            shape,
-            aag,
-            ref_view_topology,
-            classification=analysis.get("classification"),
-        )
-        _ref_dxf_path = full_meta.get("dxf_path") or d_meta.get("dxf_path")
-        try:
-            view_alignment_plan = refine_view_alignment_plan(
-                shape,
-                aag,
-                view_alignment_plan,
-                ref_view_topology=ref_view_topology,
-                ref_dxf_path=_ref_dxf_path,
-                classification=analysis.get("classification"),
-            )
-        except Exception:
-            pass
-        _sec_inf = str(ref_view_topology.get("section_inference") or "").strip()
-        if not _sec_inf:
-            for _rv in (ref_view_topology.get("views") or []):
-                if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
-                    _cand_inf = str(_rv.get("section_inference")).strip()
-                    if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf:
-                        _sec_inf = _cand_inf
-        if _sec_inf:
-            view_alignment_plan["section_inference"] = _sec_inf
-        recommended_views = list(
-            view_alignment_plan.get("recommended_views")
-            or _derive_recommended_views(ref_view_topology)
-        )
+        # Round-3 FIX 3: Append skipped UNMODELED_IN_3D view cases transparently to unmatched_cases
+        for c_unmod in unmodeled_view_cases:
+            c_dt_um = _cat_to_dim_type(str(c_unmod.get("dimension_category") or c_unmod.get("dim_type") or "LINEAR"))
+            c_nom_um = float(c_unmod.get("nominal_value") or 0.0)
+            unmatched_cases.append({
+                "source_case_id": str(c_unmod.get("case_id") or ""),
+                "source_role": str(c_unmod.get("feature_role") or ""),
+                "dimension_category": str(c_unmod.get("dimension_category") or ""),
+                "dim_type": c_dt_um,
+                "source_nominal": c_nom_um,
+                "source_prefix": str(c_unmod.get("prefix") or ""),
+                "has_explicit_tol": False,
+                "is_reference": _is_case_reference(c_unmod),
+                "tolerance_str": "UNMODELED_VIEW",
+                "is_critical_cpk": bool(c_unmod.get("is_critical_cpk")),
+                "reason_code": "UNMODELED_VIEW_SKIPPED",
+                "nearest_3d_nominal": None,
+                "hint_text": f"原圖尺寸屬於未繪製之輔助/詳圖視圖 ({c_unmod.get('view_type')})，略過跨視圖錯誤對應",
+                "reason": f"UNMODELED_VIEW_SKIPPED ({c_unmod.get('view_type')})",
+            })
+
         gen_tol_table = full_meta.get("general_tolerance_table") or d_meta.get("general_tolerance_table") or []
         if not isinstance(gen_tol_table, list):
             gen_tol_table = []
+
+        # V5-M4 + Round-2 FIX 6 Shared Renderer Contract: special views, spec tables, detail flag & ALL notes
+        stepped_section_spec = list(ref_view_topology.get("stepped_section_spec") or [])
+        auxiliary_views = list(ref_view_topology.get("auxiliary_views") or [])
+        spec_tables = _parse_spec_tables(full_meta, ref_view_topology, d_meta)
+        gt_has_detail = bool(
+            any(isinstance(v, dict) and v.get("is_detail") for v in (ref_view_topology.get("views") or []))
+            or ref_view_topology.get("has_detail")
+        )
+
+        # Round-3 FIX 3: Filter out callouts belonging to unrendered auxiliary/detail views
+        # (NEVER pass has_auxiliary_view=True just because GT metadata listed unmodeled auxiliary boxes!)
         raw_callouts = full_meta.get("process_callouts") or d_meta.get("process_callouts") or []
-        proc_callouts: list[dict[str, Any]] = []
-        if isinstance(raw_callouts, list):
-            for c_obj in raw_callouts:
-                if isinstance(c_obj, dict) and str(c_obj.get("text") or "").strip():
-                    proc_callouts.append({
-                        "text": str(c_obj.get("text") or "").strip(),
-                        "view_type": _normalize_canonical_view(c_obj.get("view_type")) or "front",
-                        "x": c_obj.get("x"),
-                        "y": c_obj.get("y"),
-                        "leader_tip": c_obj.get("leader_tip"),
-                        "rel_pos": c_obj.get("rel_pos"),
-                        "rel_tip": c_obj.get("rel_tip"),
-                        "layer": str(c_obj.get("layer") or "DIM"),
-                    })
-                elif isinstance(c_obj, str) and c_obj.strip():
-                    proc_callouts.append({
-                        "text": c_obj.strip(),
-                        "view_type": "front",
-                        "x": None,
-                        "y": None,
-                        "leader_tip": None,
-                        "rel_pos": None,
-                        "rel_tip": None,
-                        "layer": "DIM",
-                    })
+        proc_callouts = _filter_process_callouts(
+            raw_callouts, has_auxiliary_view=("auxiliary" in recommended_views_set)
+        )
+        if part_fam_cur == "SHAFT" and proc_callouts:
+            proc_callouts = _repair_shaft_callout_leader_tips(
+                proc_callouts, verified_intents, raw_intents_by_id, aag, aligned_frame_plan
+            )
+
+        # FIX 6D: Filter short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆') out of all_notes
+        all_notes_raw = _fetch_all_drawing_notes(hstore, df, full_meta or d_meta)
+        all_notes = _filter_callout_echoes_from_notes(all_notes_raw, proc_callouts)
+
         return {
             "drawing_file": df,
             "part_name": stem,
@@ -2489,9 +3980,16 @@ class V3EngineService:
             "material_raw": str(d_meta.get("material_raw") or ""),
             "material_process_ui": ui_mat,
             "drawn_by": str(d_meta.get("drawn_by") or ""),
+            "low_similarity_fallback": False,
+            "reference_similarity": round(float(drawing_sim), 4),
             "reference_view_topology": ref_view_topology,
             "view_alignment_plan": view_alignment_plan,
             "recommended_views": recommended_views,
+            "stepped_section_spec": stepped_section_spec,
+            "auxiliary_views": auxiliary_views,
+            "spec_tables": spec_tables,
+            "gt_has_detail": gt_has_detail,
+            "all_notes": all_notes,
             "general_tolerance_table": gen_tol_table,
             "process_callouts": proc_callouts,
             "matched_count": len(matched_items),
@@ -2521,6 +4019,10 @@ class V3EngineService:
         general_tolerance_table: Sequence[dict[str, Any]] | None = None,
         approved_process_callouts: Sequence[dict[str, Any]] | None = None,
         view_alignment_plan: dict[str, Any] | None = None,
+        spec_tables: Sequence[dict[str, Any]] | None = None,
+        stepped_section_spec: Any = None,
+        auxiliary_views: Sequence[Any] | None = None,
+        gt_has_detail: bool | None = None,
     ) -> dict[str, Any]:
         enriched_analysis = self.load_and_analyse(
             step_path, profile_id=profile_id, customer_id=customer_id
@@ -2530,76 +4032,179 @@ class V3EngineService:
         mat_label = mat_entry.get("dxf_label") or mat_entry.get("label") or material_process
         render_id = output_dir.name
 
-        # Auto-inherit metadata & view_alignment_plan from reference_drawing_file when omitted
+        # Auto-inherit metadata, all_notes & view_alignment_plan from reference_drawing_file when omitted
         eff_enabled_views = list(enabled_views) if enabled_views else None
         eff_gen_tol = list(general_tolerance_table) if general_tolerance_table else None
         eff_alignment_plan = dict(view_alignment_plan) if isinstance(view_alignment_plan, dict) else None
+        eff_drawing_notes = list(drawing_notes) if drawing_notes else []
+        eff_proc_callouts = list(approved_process_callouts) if approved_process_callouts is not None else None
+        eff_spec_tables: list[dict[str, Any]] | None = list(spec_tables) if spec_tables is not None else None
+        eff_stepped_spec: Any = stepped_section_spec
+        eff_aux_views: list[Any] | None = list(auxiliary_views) if auxiliary_views is not None else None
+        eff_gt_has_detail: bool | None = gt_has_detail
+        eff_ref_v5_meta: dict[str, Any] = {}
+
         if reference_drawing_file:
             hstore = self.tolerance._get_v3_hist_store()
             if hstore is not None:
                 try:
                     ref_meta = hstore.get_drawing_metadata(str(reference_drawing_file).strip()) or {}
+                    ref_cases_chk: list[dict[str, Any]] = []
+                    try:
+                        _, ref_cases_chk = hstore.get_drawing_cases(
+                            str(reference_drawing_file).strip(),
+                            only_eligible=False,
+                            include_general_tol=True,
+                            include_reference=True,
+                        )
+                    except Exception:
+                        ref_cases_chk = []
+                    verified_chk = [
+                        it for it in (enriched_analysis.get("intents") or [])
+                        if (it.get("verification") or {}).get("status") == "AUTO_VERIFIED"
+                        and float(it.get("nominal_value") or 0.0) > 0.0
+                    ]
+                    _, _, _, ref_is_low_sim = _compute_effective_similarity_and_circuit_breaker(
+                        step_path,
+                        ref_meta or {"drawing_file": str(reference_drawing_file).strip()},
+                        ref_cases_chk,
+                        enriched_analysis,
+                        verified_chk,
+                    )
                     if eff_gen_tol is None and ref_meta.get("general_tolerance_table"):
                         eff_gen_tol = list(ref_meta["general_tolerance_table"])
-                    ref_vt = ref_meta.get("view_topology")
-                    if eff_alignment_plan is None and isinstance(ref_vt, dict) and ref_vt:
-                        eff_alignment_plan = align_3d_to_reference_views(
-                            shape,
-                            aag,
-                            ref_vt,
-                            classification=enriched_analysis.get("classification"),
-                        )
-                    if eff_alignment_plan is not None and not eff_alignment_plan.get("phase_i1_refined"):
-                        try:
-                            eff_alignment_plan = refine_view_alignment_plan(
+
+                    if ref_is_low_sim:
+                        # FIX 2: Blind-holdout guard in render_and_optionally_archive — NEVER inherit donor notes/callouts/alignment!
+                        if not eff_drawing_notes:
+                            eff_drawing_notes = [_LOW_SIM_DISCLAIMER_NOTE]
+                        if eff_alignment_plan is None:
+                            eff_alignment_plan = align_3d_to_reference_views(
                                 shape,
                                 aag,
-                                eff_alignment_plan,
-                                ref_view_topology=ref_vt if isinstance(ref_vt, dict) else None,
-                                ref_dxf_path=ref_meta.get("dxf_path"),
+                                None,
                                 classification=enriched_analysis.get("classification"),
+                                tube_spine=_raw_analysis.get("tube_spine"),
                             )
-                        except Exception:
-                            pass
-                    if eff_alignment_plan is not None and isinstance(ref_vt, dict) and not eff_alignment_plan.get("section_inference"):
-                        _sec_inf_r = str(ref_vt.get("section_inference") or "").strip()
-                        if not _sec_inf_r:
-                            for _rv in (ref_vt.get("views") or []):
-                                if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
-                                    _cand_inf = str(_rv.get("section_inference")).strip()
-                                    if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf_r:
-                                        _sec_inf_r = _cand_inf
-                        if _sec_inf_r:
-                            eff_alignment_plan["section_inference"] = _sec_inf_r
-                    if eff_enabled_views is None:
-                        if eff_alignment_plan and eff_alignment_plan.get("recommended_views"):
-                            eff_enabled_views = list(eff_alignment_plan["recommended_views"])
-                        elif ref_vt:
-                            eff_enabled_views = _derive_recommended_views(ref_vt)
+                        eff_ref_v5_meta = {
+                            "stepped_section_spec": [],
+                            "auxiliary_views": [],
+                            "spec_tables": [],
+                            "gt_has_detail": False,
+                        }
+                    else:
+                        ref_vt = ref_meta.get("view_topology")
+                        ref_vt_d = ref_vt if isinstance(ref_vt, dict) else {}
+                        parsed_st = _parse_spec_tables(ref_meta, ref_vt_d)
+                        parsed_aux = list(ref_vt_d.get("auxiliary_views") or [])
+                        parsed_stepped = list(ref_vt_d.get("stepped_section_spec") or [])
+                        parsed_detail = bool(
+                            any(isinstance(v, dict) and v.get("is_detail") for v in (ref_vt_d.get("views") or []))
+                            or ref_vt_d.get("has_detail")
+                        )
+                        if eff_spec_tables is None:
+                            eff_spec_tables = parsed_st
+                        if eff_stepped_spec is None:
+                            eff_stepped_spec = parsed_stepped
+                        if eff_aux_views is None:
+                            eff_aux_views = parsed_aux
+                        if eff_gt_has_detail is None:
+                            eff_gt_has_detail = parsed_detail
+                        eff_ref_v5_meta = {
+                            "stepped_section_spec": eff_stepped_spec if eff_stepped_spec is not None else [],
+                            "auxiliary_views": eff_aux_views if eff_aux_views is not None else [],
+                            "spec_tables": eff_spec_tables if eff_spec_tables is not None else [],
+                            "gt_has_detail": bool(eff_gt_has_detail),
+                        }
+                        if not eff_drawing_notes:
+                            raw_n = _fetch_all_drawing_notes(
+                                hstore, str(ref_meta.get("drawing_file") or reference_drawing_file), ref_meta
+                            )
+                            ref_pc = _filter_process_callouts(
+                                ref_meta.get("process_callouts") or [],
+                                has_auxiliary_view=bool(eff_enabled_views and "auxiliary" in eff_enabled_views),
+                            )
+                            eff_drawing_notes = _filter_callout_echoes_from_notes(raw_n, ref_pc)
+                        if eff_alignment_plan is None and ref_vt_d:
+                            eff_alignment_plan = align_3d_to_reference_views(
+                                shape,
+                                aag,
+                                ref_vt_d,
+                                classification=enriched_analysis.get("classification"),
+                                tube_spine=_raw_analysis.get("tube_spine"),
+                            )
+                        if eff_alignment_plan is not None and not eff_alignment_plan.get("phase_i1_refined"):
+                            try:
+                                eff_alignment_plan = refine_view_alignment_plan(
+                                    shape,
+                                    aag,
+                                    eff_alignment_plan,
+                                    ref_view_topology=ref_vt_d or None,
+                                    ref_dxf_path=ref_meta.get("dxf_path"),
+                                    classification=enriched_analysis.get("classification"),
+                                )
+                            except Exception:
+                                pass
+                        if eff_alignment_plan is not None and ref_vt_d and not eff_alignment_plan.get("section_inference"):
+                            _sec_inf_r = str(ref_vt_d.get("section_inference") or "").strip()
+                            if not _sec_inf_r:
+                                for _rv in (ref_vt_d.get("views") or []):
+                                    if isinstance(_rv, dict) and str(_rv.get("section_inference") or "").strip():
+                                        _cand_inf = str(_rv.get("section_inference")).strip()
+                                        if _cand_inf == "unlabeled_rotor_internal_dims" or not _sec_inf_r:
+                                            _sec_inf_r = _cand_inf
+                            if _sec_inf_r:
+                                eff_alignment_plan["section_inference"] = _sec_inf_r
+                        if eff_enabled_views is None:
+                            if eff_alignment_plan and eff_alignment_plan.get("recommended_views"):
+                                eff_enabled_views = _strip_unrequested_section_view(
+                                    list(eff_alignment_plan["recommended_views"]),
+                                    ref_vt_d or None,
+                                )
+                            elif ref_vt_d:
+                                eff_enabled_views = _strip_unrequested_section_view(
+                                    _derive_recommended_views(ref_vt_d),
+                                    ref_vt_d,
+                                )
                 except Exception:
                     pass
 
-        render_analysis = (
-            {**enriched_analysis, "view_alignment_plan": eff_alignment_plan}
-            if eff_alignment_plan is not None
-            else enriched_analysis
-        )
+        # Also filter auxiliary/detail callouts from caller-provided approved_process_callouts when no aux view is rendered
+        if eff_proc_callouts is not None:
+            eff_proc_callouts = _filter_process_callouts(
+                eff_proc_callouts,
+                has_auxiliary_view=bool(eff_enabled_views and "auxiliary" in eff_enabled_views),
+            )
+
+        render_analysis = dict(enriched_analysis)
+        if eff_alignment_plan is not None:
+            render_analysis["view_alignment_plan"] = eff_alignment_plan
+        if eff_ref_v5_meta:
+            render_analysis.update(eff_ref_v5_meta)
         render_kwargs: dict[str, Any] = {
             "part_name": part_name,
             "material_note": mat_label,
-            "drawing_notes": drawing_notes,
+            "drawing_notes": eff_drawing_notes,
             "include_section": include_section,
             "simplified_views": simplified_views,
             "enabled_views": eff_enabled_views,
             "render_theme": render_theme,
             "general_tolerance_table": eff_gen_tol,
-            "approved_process_callouts": approved_process_callouts,
+            "approved_process_callouts": eff_proc_callouts,
         }
-        # Forward view_alignment_plan cleanly once render_v3_drawing accepts it (Phase G3 compatible)
+        # Forward view_alignment_plan & V5 renderer contract kwargs explicitly when accepted by render_v3_drawing
         _sig_params = inspect.signature(render_v3_drawing).parameters
-        if "view_alignment_plan" in _sig_params or any(
-            p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig_params.values()
+        _has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig_params.values())
+        for _kw_name, _kw_val in (
+            ("view_alignment_plan", eff_alignment_plan),
+            ("spec_tables", eff_spec_tables),
+            ("stepped_section_spec", eff_stepped_spec),
+            ("auxiliary_views", eff_aux_views),
+            ("gt_has_detail", eff_gt_has_detail),
         ):
+            if _kw_val is not None and (_kw_name in _sig_params or _has_var_kw):
+                render_kwargs[_kw_name] = _kw_val
+        if "view_alignment_plan" not in render_kwargs and ("view_alignment_plan" in _sig_params or _has_var_kw):
             render_kwargs["view_alignment_plan"] = eff_alignment_plan
 
         result = render_v3_drawing(

@@ -877,6 +877,25 @@ def _split_note_block_into_items(block_text: str) -> List[Tuple[str, str]]:
                 body = m.group(4).strip()
                 cur_label = lbl
                 cur_parts = [body] if body else []
+            elif cur_label.isdigit():
+                expected_next = str(int(cur_label) + 1)
+                m_seq = re.match(
+                    rf"^{re.escape(expected_next)}"
+                    r"(?!\s*(?:mm|cm|um|µm|μm|kg|kgf|gf|g\b|w\b|v\b|a\b|hz|pcs|sec|min|hr|°|℃|%|/|x|×|\*|\.\d|\d))"
+                    r"(?:\s+|(?=[\u4e00-\u9fff]))(.+)$",
+                    seg,
+                    re.IGNORECASE,
+                )
+                if m_seq:
+                    if cur_parts:
+                        items.append((cur_label, " ".join(cur_parts).strip()))
+                    cur_label = expected_next
+                    cur_parts = [m_seq.group(1).strip()]
+                elif cur_parts:
+                    cur_parts.append(seg)
+                else:
+                    cur_label = "1"
+                    cur_parts = [seg]
             else:
                 if cur_parts:
                     cur_parts.append(seg)

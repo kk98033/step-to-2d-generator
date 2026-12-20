@@ -86,6 +86,19 @@ def _surface_area(face: Any) -> float:
     return max(0.0, float(props.Mass()))
 
 
+def _shape_volume(shape: Any) -> float:
+    props = GProp_GProps()
+    try:
+        brepgprop.VolumeProperties(shape, props)
+    except AttributeError:
+        from OCC.Core.BRepGProp import brepgprop_VolumeProperties
+        brepgprop_VolumeProperties(shape, props)
+    except Exception:
+        return 0.0
+    vol = abs(float(props.Mass()))
+    return vol if math.isfinite(vol) else 0.0
+
+
 def _shape_bbox(shape: Any) -> tuple[Vec3, Vec3]:
     box = Bnd_Box()
     box.SetGap(0.0)
@@ -272,6 +285,9 @@ class BRepAAG:
         self.size: Vec3 = _sub(self.bbox_max, self.bbox_min)
         self.diagonal: float = max(_norm(self.size), 1e-6)
         self.solid_count: int = 0
+        self.solid_volumes: dict[int, float] = {}
+        self.volume: float = 0.0
+        self.volume_fill_ratio: float = 0.0
         self.faces: dict[str, FaceNode] = {}
         self.face_order: list[str] = []
         self.edges: list[AdjacencyEdge] = []
@@ -288,6 +304,7 @@ class BRepAAG:
         while solid_exp.More():
             solid_idx += 1
             solid = solid_exp.Current()
+            self.solid_volumes[solid_idx] = _shape_volume(solid)
             fexp = TopExp_Explorer(solid, TopAbs_FACE)
             while fexp.More():
                 idx = face_map.FindIndex(fexp.Current())
@@ -296,6 +313,15 @@ class BRepAAG:
                 fexp.Next()
             solid_exp.Next()
         self.solid_count = solid_idx
+        self.volume = (
+            sum(self.solid_volumes.values())
+            if self.solid_volumes
+            else _shape_volume(self.shape)
+        )
+        bbox_vol = float(self.size[0]) * float(self.size[1]) * float(self.size[2])
+        self.volume_fill_ratio = (
+            min(1.0, self.volume / bbox_vol) if bbox_vol > 1e-6 else 0.0
+        )
         return face_to_solid
 
     def _build_face_node(self, face_idx: int, solid_idx: int, face: Any, used_ids: set[str]) -> FaceNode:
@@ -674,6 +700,8 @@ class BRepAAG:
             "bbox_max": [round(v, 4) for v in self.bbox_max],
             "center": [round(v, 4) for v in self.center],
             "size": [round(v, 4) for v in self.size],
+            "volume": round(self.volume, 4),
+            "volume_fill_ratio": round(self.volume_fill_ratio, 5),
             "surface_types": type_counts,
             "cylinder_breakdown": {"concave_holes": concave_cyl, "convex_shafts": convex_cyl},
             "edge_concavity": edge_counts,

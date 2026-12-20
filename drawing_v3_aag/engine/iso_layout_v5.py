@@ -1,0 +1,1096 @@
+"""V5-M5: Strict ISO 3rd-Angle Cross Layout, View-Title Ownership Lock,
+Anti-Collinear Dimension Stacker, Full Multi-Column Notes, Spec Tables,
+Precision Formatting & Physical Callout Grounding Gate.
+
+100% universal mechanical drafting rules — zero model-specific hardcoding.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+from typing import Any, Mapping, Sequence
+
+from .cjk_dxf_font_fix import decode_autocad_mif
+
+APPID = "DRAWING_V3"
+
+# Regexes for view-title filtering (must NEVER be rendered as process callout leaders!)
+_VIEW_TITLE_PATTERNS = (
+    re.compile(r"^\s*(?:FRONT|BACK|TOP|BOTTOM|LEFT|RIGHT|ISO|ISOMETRIC)\s*(?:VIEW)?\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?:SECTION|SEC\.?)\s*[A-Z]\s*[-–—]\s*[A-Z]\b", re.IGNORECASE),
+    re.compile(r"^\s*DETAIL\s*[A-Z]\b", re.IGNORECASE),
+    re.compile(r"^\s*(?:AUXILIARY|AUX\.?)\s*VIEW\b", re.IGNORECASE),
+    re.compile(r"^\s*(?:輔助視圖|補助視圖|局部放大圖?|放大視圖|剖視圖|前視圖|後視圖|上視圖|下視圖|左視圖|右視圖|等角視圖)\s*$"),
+)
+
+
+# ---------------------------------------------------------------------------
+# 1. Text Hygiene, Precision Formatting & Caret Removal
+# ---------------------------------------------------------------------------
+
+
+def clean_engineering_text(raw_text: Any) -> str:
+    """Decode AutoCAD MIF/Unicode, strip raw DXF MTEXT formatting & caret syntax
+    (e.g. ``+0.10^-0.25`` or ``{\\H0.7x;\\S+0.10^ -0.25;}`` -> ``+0.10/-0.25``)."""
+    s = decode_autocad_mif(str(raw_text or ""))
+    s = s.replace("\u2205", "Ø").replace("\u2300", "Ø").replace("%%c", "Ø").replace("%%C", "Ø")
+    s = s.replace("%%p", "±").replace("%%P", "±").replace("%%d", "°").replace("%%D", "°")
+    s = s.replace("+/-", "±")
+
+    # Convert DXF stacked tolerance syntax {\H0.7x;\S+0.10^ -0.25;} -> +0.10/-0.25
+    def _repl_stack(m: re.Match[str]) -> str:
+        hi = m.group(1).strip()
+        lo = m.group(2).strip()
+        return f" {hi}/{lo}"
+
+    s = re.sub(r"\\S\s*([^;^/#]+?)\s*[\^/#]\s*([^;]+?)\s*;", _repl_stack, s)
+    # Strip MTEXT inline controls like \A1; \H0.72x; \W0.8; \fSimSun|...; \P
+    s = re.sub(r"\\P", " ", s)
+    s = re.sub(r"\\[A-Za-z][^;]*;", "", s)
+    s = s.replace("{", "").replace("}", "")
+    # Convert raw caret tolerance tokens like +0.10^-0.25 or 0^-0.25 -> +0.10/-0.25
+    s = re.sub(r"([+-]?\d+(?:\.\d+)?)\s*\^\s*([+-]?\d+(?:\.\d+)?)", r"\1/\2", s)
+    # Remove any stray caret characters left over from DXF encoding
+    s = s.replace("^", "/")
+    s = " ".join("".join(ch for ch in s if ord(ch) >= 32).split()).strip()
+    return s
+
+
+def is_non_callout_view_title(text: str) -> bool:
+    """True iff text is a CAD view/section/auxiliary title (must NOT become a process callout leader)."""
+    t = clean_engineering_text(text)
+    if not t:
+        return True
+    return any(pat.search(t) for pat in _VIEW_TITLE_PATTERNS)
+
+
+def resolve_dim_decimal_places(
+    sel: Mapping[str, Any] | None,
+    intent: Mapping[str, Any] | None,
+    *,
+    upper_dev: float | None = None,
+    lower_dev: float | None = None,
+    is_angular: bool = False,
+) -> int:
+    """Resolve exact decimal precision (``dimdec`` / ``dimadec``) honoring explicit
+    ``decimal_places`` metadata (e.g. 3 for ``Ø5.000 +0.012/-0.000``, 1 for ``153.2°±0.5°``)."""
+    ang_needs_1_dec = False
+    if is_angular:
+        for dev in (upper_dev, lower_dev):
+            if dev is not None and abs(float(dev) - round(float(dev))) > 1e-4:
+                ang_needs_1_dec = True
+        mr_i = str((intent or {}).get("measurement_role") or "").upper()
+        if mr_i == "TUBE_BEND_ANGLE":
+            ang_needs_1_dec = True
+
+    for src in (sel, intent):
+        if not isinstance(src, Mapping):
+            continue
+        dp = src.get("decimal_places")
+        if dp is not None:
+            try:
+                v = int(dp)
+                if 0 <= v <= 4:
+                    return max(v, 1) if (is_angular and ang_needs_1_dec) else v
+            except Exception:
+                pass
+        tc = src.get("tolerance_config")
+        if isinstance(tc, Mapping) and tc.get("decimal_places") is not None:
+            try:
+                v = int(tc["decimal_places"])
+                if 0 <= v <= 4:
+                    return max(v, 1) if (is_angular and ang_needs_1_dec) else v
+            except Exception:
+                pass
+
+    if is_angular:
+        return 1
+
+    # Check if tolerance values require 3 decimals (e.g. +0.012 / -0.006)
+    for dev in (upper_dev, lower_dev):
+        if dev is not None and abs(round(float(dev), 3) - round(float(dev), 2)) > 1e-4:
+            return 3
+    return 2
+
+
+# ---------------------------------------------------------------------------
+# 2. Strict ISO 3rd-Angle Cross Layout Engine
+# ---------------------------------------------------------------------------
+
+
+def _view_rect_with_title(
+    cx: float,
+    cy: float,
+    pw: float,
+    ph: float,
+    title_band_h: float = 6.2,
+) -> tuple[float, float, float, float]:
+    return (cx - 0.5 * pw, cy - 0.5 * ph - title_band_h, cx + 0.5 * pw, cy + 0.5 * ph)
+
+
+def _rects_overlap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+    pad: float = 0.0,
+) -> bool:
+    return (
+        min(a[2], b[2]) > max(a[0], b[0]) + pad
+        and min(a[3], b[3]) > max(a[1], b[1]) + pad
+    )
+
+
+def assign_iso_cross_slots(
+    view_names: Sequence[str],
+    *,
+    section_orientation: str = "HORIZONTAL",
+    section_view_direction: str = "+Y",
+) -> dict[str, tuple[int, int]]:
+    """Assign each canonical view to its strict ISO 3rd-Angle Cross Grid slot ``(col, row)``.
+
+    Grid coordinates (col increases left->right, row increases top->bottom):
+      - ``top``:    ``(1, 0)`` — strictly ABOVE ``front`` (shared X-center)
+      - ``left``:   ``(0, 1)`` — strictly LEFT of ``front`` (shared Y-center)
+      - ``front``:  ``(1, 1)`` — central anchor
+      - ``right``:  ``(2, 1)`` — strictly RIGHT of ``front`` (shared Y-center)
+      - ``back``:   ``(3, 1)`` if ``right`` present else ``(2, 1)`` (shared Y-center)
+      - ``bottom``: ``(1, 2)`` — strictly BELOW ``front`` (shared X-center)
+      - ``section``: placed strictly along its projection direction without colliding with
+        existing orthographic slots (below ``front`` at ``(1, 2)`` when horizontal & ``bottom``
+        absent, or right of ``front`` when vertical & ``right`` absent, else clean adjacent bay).
+    """
+    vset = [str(v).strip().lower() for v in view_names]
+    slots: dict[str, tuple[int, int]] = {}
+    used: set[tuple[int, int]] = set()
+
+    def _put(v: str, rc: tuple[int, int]) -> None:
+        slots[v] = rc
+        used.add(rc)
+
+    if "front" in vset:
+        _put("front", (1, 1))
+    if "top" in vset:
+        _put("top", (1, 0))
+    if "bottom" in vset:
+        _put("bottom", (1, 2))
+    if "left" in vset:
+        _put("left", (0, 1))
+    if "right" in vset:
+        _put("right", (2, 1))
+    if "back" in vset:
+        _put("back", (3, 1) if (2, 1) in used else (2, 1))
+
+    if "section" in vset:
+        sec_ori = str(section_orientation or "HORIZONTAL").strip().upper()
+        sec_vdir = str(section_view_direction or "+Y").strip().upper()
+        if sec_ori.startswith("V"):
+            cands = (
+                [(0, 1), (2, 1), (3, 1), (1, 2), (2, 2)]
+                if sec_vdir == "+X"
+                else [(2, 1), (3, 1), (0, 1), (1, 2), (2, 2)]
+            )
+        else:
+            # V5 Round-2: Prefer Col 1 ((1, 2) or (1, 3) below BOTTOM) so wide horizontal sections
+            # share Col 1 with TOP/FRONT/BOTTOM instead of inflating slim Col 2 (RIGHT) and
+            # collapsing 7-view drawings to 1:20!
+            cands = (
+                [(1, 0), (1, 2), (1, 3), (2, 2), (0, 2)]
+                if sec_vdir == "-Y" and "top" not in vset
+                else [(1, 2), (1, 3), (2, 2), (0, 2), (2, 0), (3, 2)]
+            )
+        for rc in cands:
+            if rc not in used:
+                _put("section", rc)
+                break
+
+    # Any extra/unrecognized view gets first open slot
+    for v in vset:
+        if v not in slots:
+            for r in range(4):
+                for c in range(4):
+                    if (c, r) not in used:
+                        _put(v, (c, r))
+                        break
+                if v in slots:
+                    break
+
+    return slots
+
+
+def layout_viewports_iso_cross_v5(
+    sizes: Sequence[tuple[float, float]],
+    view_names: Sequence[str],
+    *,
+    zone_x0: float = 12.0,
+    zone_y0: float = 52.0,
+    zone_x1: float = 408.0,
+    zone_y1: float = 285.0,
+    gap_x: float = 8.0,
+    gap_y: float = 11.5,
+    title_band_h: float = 6.2,
+    notes_box: tuple[float, float, float, float] | None = None,
+    avoid_boxes: Sequence[tuple[float, float, float, float]] = (),
+    section_orientation: str = "HORIZONTAL",
+    section_view_direction: str = "+Y",
+    part_center_offsets: Sequence[tuple[float, float]] | None = None,
+) -> tuple[str, list[tuple[float, float]]] | None:
+    """Place viewports in a STRICT ISO 3rd-Angle Cross Grid with exact shared X/Y projection axes.
+
+    When ``part_center_offsets`` ``[(part_cx - model_cx) * scale, (part_cy - model_cy) * scale]``
+    is provided, aligns views by their **TRUE 2D PART-BODY CENTER** (eliminating 15–20 mm
+    horizontal/vertical drift caused by asymmetric dimension margins on one side of a view!).
+    """
+    n = len(sizes)
+    if n == 0 or len(view_names) != n:
+        return None
+    vnames_l = [str(v).strip().lower() for v in view_names]
+    if "front" not in vnames_l:
+        return None
+
+    offsets = (
+        [(float(o[0]), float(o[1])) for o in part_center_offsets]
+        if (part_center_offsets is not None and len(part_center_offsets) == n)
+        else [(0.0, 0.0)] * n
+    )
+
+    all_avoid: list[tuple[float, float, float, float]] = list(avoid_boxes or ())
+    if notes_box is not None:
+        all_avoid.append(notes_box)
+
+    base_slots = assign_iso_cross_slots(
+        vnames_l,
+        section_orientation=section_orientation,
+        section_view_direction=section_view_direction,
+    )
+
+    # Build ordered candidate slot plans:
+    # 1) Primary strict ISO cross (keeps SECTION in Col 1 when it fits vertically)
+    # 2) Round-3 3-row ISO cross rescue: when TOP + FRONT + BOTTOM + SECTION creates a 4th vertical row
+    #    that overflows A3 height at 1:2, place SECTION in an open free quadrant of the 3-row cross
+    #    (preferring under/above BACK which shares FRONT's width so Col width NEVER inflates!)
+    slot_candidates: list[dict[str, tuple[int, int]]] = [base_slots]
+    base_rows = sorted({base_slots[v][1] for v in vnames_l})
+    if "section" in vnames_l and len(base_rows) >= 4:
+        used_no_sec = {base_slots[v] for v in vnames_l if v != "section"}
+        col_back = base_slots["back"][0] if "back" in base_slots else 3
+        quad_cands: list[tuple[int, int]] = [
+            (col_back, 2), (col_back, 0), (2, 2), (0, 2), (2, 0), (0, 0),
+        ]
+        seen_qc: set[tuple[int, int]] = set()
+        for qrc in quad_cands:
+            if qrc in seen_qc or qrc in used_no_sec:
+                continue
+            seen_qc.add(qrc)
+            alt_slots = dict(base_slots)
+            alt_slots["section"] = qrc
+            slot_candidates.append(alt_slots)
+
+    def _solve_for_slots(slots: dict[str, tuple[int, int]]) -> tuple[str, list[tuple[float, float]]] | None:
+        cols_used = sorted({slots[v][0] for v in vnames_l})
+        rows_used = sorted({slots[v][1] for v in vnames_l})
+
+        # Compact spacing cleanly when >= 6 views or 4 vertical rows are active!
+        is_dense = len(vnames_l) >= 6 or len(rows_used) >= 4
+        eff_title_h = 5.2 if is_dense else title_band_h
+        eff_gap_y = max(8.0 if is_dense else gap_y, eff_title_h + 2.8)
+        eff_gap_x = 5.5 if (len(vnames_l) >= 6 or len(cols_used) >= 4) else gap_x
+
+        # Compute exact asymmetric left/right & top/bottom extents around each column/row's shared PART center!
+        col_left: dict[int, float] = {}
+        col_right: dict[int, float] = {}
+        col_w: dict[int, float] = {}
+        for c in cols_used:
+            idxs = [i for i, v in enumerate(vnames_l) if slots[v][0] == c]
+            cl = max(0.5 * sizes[i][0] + offsets[i][0] for i in idxs)
+            cr = max(0.5 * sizes[i][0] - offsets[i][0] for i in idxs)
+            col_left[c] = cl
+            col_right[c] = cr
+            col_w[c] = cl + cr
+
+        row_top: dict[int, float] = {}
+        row_bot: dict[int, float] = {}
+        row_h: dict[int, float] = {}
+        for r in rows_used:
+            idxs = [i for i, v in enumerate(vnames_l) if slots[v][1] == r]
+            rt = max(0.5 * sizes[i][1] - offsets[i][1] for i in idxs)
+            rb = max(0.5 * sizes[i][1] + offsets[i][1] for i in idxs)
+            row_top[r] = rt
+            row_bot[r] = rb
+            row_h[r] = rt + rb
+
+        total_w = sum(col_w[c] for c in cols_used) + eff_gap_x * max(0, len(cols_used) - 1)
+        total_h = sum(row_h[r] for r in rows_used) + eff_gap_y * max(0, len(rows_used) - 1) + eff_title_h
+
+        if total_w > (zone_x1 - zone_x0) + 1e-4 or total_h > (zone_y1 - 12.0) + 1e-4:
+            return None
+
+        # Compute local column part-X centers and row part-Y centers
+        local_part_cx: dict[int, float] = {}
+        cur_x = 0.0
+        for c in cols_used:
+            local_part_cx[c] = cur_x + col_left[c]
+            cur_x += col_w[c] + eff_gap_x
+
+        local_part_cy: dict[int, float] = {}
+        cur_y = 0.0
+        for r in rows_used:
+            local_part_cy[r] = cur_y - row_top[r]
+            cur_y -= row_h[r] + eff_gap_y
+
+        def _build_centers(origin_x: float, top_y: float) -> list[tuple[float, float]]:
+            return [
+                (
+                    origin_x + local_part_cx[slots[v][0]] - offsets[i][0],
+                    top_y + local_part_cy[slots[v][1]] - offsets[i][1],
+                )
+                for i, v in enumerate(vnames_l)
+            ]
+
+        def _is_valid(centers: list[tuple[float, float]]) -> tuple[bool, float]:
+            rects: list[tuple[float, float, float, float]] = []
+            min_margin = 1e9
+            for idx, (cx, cy) in enumerate(centers):
+                pw, ph = sizes[idx]
+                r = _view_rect_with_title(cx, cy, pw, ph, title_band_h=eff_title_h)
+                if r[0] < zone_x0 - 0.1 or r[2] > zone_x1 + 0.1 or r[1] < 12.0 or r[3] > zone_y1 + 0.1:
+                    return False, -1.0
+                for ab in all_avoid:
+                    if _rects_overlap(r, ab, pad=0.4):
+                        return False, -1.0
+                for prev_r in rects:
+                    if _rects_overlap(r, prev_r, pad=0.4):
+                        return False, -1.0
+                rects.append(r)
+                min_margin = min(min_margin, r[0] - zone_x0, zone_x1 - r[2], r[1] - 12.0, zone_y1 - r[3])
+            return True, min_margin
+
+        # Generate clean candidate grid origins (centered, right of notes, below notes, below revisions, fine shift grid)
+        cand_ox: list[float] = [
+            zone_x0 + 0.5 * ((zone_x1 - zone_x0) - total_w),
+            zone_x0 + 1.5,
+            zone_x1 - total_w - 1.5,
+        ]
+        cand_ty: list[float] = [
+            zone_y0 + 0.5 * ((zone_y1 - zone_y0) + total_h),
+            zone_y1 - 1.5,
+            262.0,  # cleanly below REVISIONS
+            246.0,
+            zone_y0 + total_h + 1.0,
+        ]
+        if notes_box is not None:
+            nx0, ny0, nx1, ny1 = notes_box
+            cand_ox.append(nx1 + 4.5)
+            cand_ox.append(nx1 + 4.5 + 0.5 * max(0.0, (zone_x1 - (nx1 + 4.5)) - total_w))
+            cand_ty.append(ny0 - 4.0)
+
+        max_ox = max(zone_x0, zone_x1 - total_w)
+        min_ty = min(zone_y1, 12.5 + total_h)
+        for k in range(7):
+            frac = k / 6.0
+            cand_ox.append(zone_x0 + frac * (max_ox - zone_x0))
+            cand_ty.append(min_ty + frac * (zone_y1 - min_ty))
+
+        best_score = -1e18
+        best_centers: list[tuple[float, float]] | None = None
+        sheet_mid_x = 0.5 * (zone_x0 + zone_x1)
+        sheet_mid_y = 0.5 * (zone_y0 + zone_y1)
+
+        for ox in cand_ox:
+            if ox < zone_x0 - 0.1 or ox + total_w > zone_x1 + 0.1:
+                continue
+            for ty in cand_ty:
+                if ty > zone_y1 + 0.1 or ty - total_h < 12.0 - 0.1:
+                    continue
+                ctrs = _build_centers(ox, ty)
+                ok, min_m = _is_valid(ctrs)
+                if not ok:
+                    continue
+                grid_cx = ox + 0.5 * total_w
+                grid_cy = ty - 0.5 * total_h
+                center_pen = 0.12 * abs(grid_cx - sheet_mid_x) + 0.18 * abs(grid_cy - sheet_mid_y)
+                bay_pen = 6.0 if (ty - total_h) < zone_y0 - 1.0 else 0.0
+                sc = min_m - center_pen - bay_pen
+                if sc > best_score:
+                    best_score = sc
+                    best_centers = ctrs
+
+        if best_centers is None:
+            return None
+        return ("ISO_3RD_ANGLE_CROSS", best_centers)
+
+    for slots_c in slot_candidates:
+        solved = _solve_for_slots(slots_c)
+        if solved is not None:
+            return solved
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 3. View-Title Ownership Lock
+# ---------------------------------------------------------------------------
+
+
+def compute_locked_view_title_positions(
+    viewports: Sequence[Mapping[str, Any]],
+    *,
+    title_height: float = 2.35,
+    avoid_boxes: Sequence[tuple[float, float, float, float]] = (),
+) -> list[dict[str, Any]]:
+    """Anchor every view title strictly centered beneath its OWN viewport so it can NEVER
+    drift closer to or invade another viewport (e.g. ``BOTTOM VIEW`` sitting on ``SECTION A-A``)."""
+    vp_rects: list[tuple[float, float, float, float]] = []
+    for vp in viewports:
+        cx, cy = float(vp["paper_center"][0]), float(vp["paper_center"][1])
+        vw, vh = float(vp["paper_size"][0]), float(vp["paper_size"][1])
+        vp_rects.append((cx - 0.5 * vw, cy - 0.5 * vh, cx + 0.5 * vw, cy + 0.5 * vh))
+
+    results: list[dict[str, Any]] = []
+    for idx, vp in enumerate(viewports):
+        cx, cy = float(vp["paper_center"][0]), float(vp["paper_center"][1])
+        vw, vh = float(vp["paper_size"][0]), float(vp["paper_size"][1])
+        label = str(vp.get("label") or vp.get("view") or "VIEW").strip()
+        owner_view = str(vp.get("view") or "").strip().lower()
+        est_w = max(title_height * 2.5, len(label) * title_height * 0.68)
+
+        # Primary centered anchor directly beneath own viewport bottom edge
+        cand_ys = (
+            cy - 0.5 * vh - 4.0,
+            cy - 0.5 * vh - 3.2,
+            cy - 0.5 * vh - 4.8,
+            cy + 0.5 * vh + 1.4,  # emergency above-own-view fallback only if bottom blocked
+        )
+        tx = cx - 0.5 * est_w
+        # Keep title horizontally anchored within own viewport horizontal span when wide enough
+        if vw >= est_w + 1.0:
+            tx = max(cx - 0.5 * vw + 0.5, min(cx + 0.5 * vw - est_w - 0.5, tx))
+
+        best_choice: tuple[float, float, float] | None = None
+        for y_idx, ty in enumerate(cand_ys):
+            tbox = (tx, ty, tx + est_w, ty + title_height)
+            ov_other = sum(
+                1 for j, vr in enumerate(vp_rects)
+                if j != idx and _rects_overlap(tbox, vr, pad=0.2)
+            )
+            ov_avoid = sum(1 for ab in avoid_boxes if _rects_overlap(tbox, ab, pad=0.1))
+            # Ownership check: title center MUST be strictly closer to own viewport than any other
+            tcx, tcy = tx + 0.5 * est_w, ty + 0.5 * title_height
+
+            def _pt_rect_d(px: float, py: float, r: tuple[float, float, float, float]) -> float:
+                return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
+
+            d_own = _pt_rect_d(tcx, tcy, vp_rects[idx])
+            closer_other = any(
+                _pt_rect_d(tcx, tcy, vr) <= d_own + 0.2
+                for j, vr in enumerate(vp_rects)
+                if j != idx
+            )
+            pen = ov_other * 1e6 + ov_avoid * 5e5 + (2e5 if closer_other else 0.0) + y_idx * 10.0
+            if best_choice is None or pen < best_choice[0]:
+                best_choice = (pen, tx, ty)
+            if ov_other == 0 and ov_avoid == 0 and not closer_other:
+                break
+
+        _, fx, fy = best_choice if best_choice is not None else (0.0, tx, cand_ys[0])
+        results.append({
+            "view": owner_view,
+            "label": label,
+            "insert": (fx, fy),
+            "height": title_height,
+            "bbox": (fx, fy, fx + est_w, fy + title_height),
+            "xdata": json.dumps({"entity_role": "VIEW_TITLE", "owner_view": owner_view}, ensure_ascii=False),
+        })
+    return results
+
+
+# ---------------------------------------------------------------------------
+# 4. Anti-Collinear Dimension Line Stacker
+# ---------------------------------------------------------------------------
+
+
+def plan_non_collinear_tracks(
+    dims_on_side: Sequence[Mapping[str, Any]],
+    *,
+    text_height: float,
+    interval_pad_mult: float = 2.0,
+) -> dict[Any, int]:
+    """Assign non-overlapping integer track levels ``0, 1, 2, ...`` to parallel linear
+    dimensions sharing the same side of a view.
+
+    Sorts shortest span innermost -> overall outermost (ISO drafting standard) and separates
+    any two dimensions whose ``[u_min, u_max]`` intervals overlap or come within
+    ``interval_pad_mult * text_height`` onto distinct track tiers!
+    """
+    pad = max(0.0, float(interval_pad_mult) * float(text_height))
+    ordered = sorted(
+        dims_on_side,
+        key=lambda d: (abs(float(d["u_max"]) - float(d["u_min"])), float(d["u_min"])),
+    )
+    tracks: list[list[tuple[float, float]]] = []
+    assigned: dict[Any, int] = {}
+    for d in ordered:
+        u0 = min(float(d["u_min"]), float(d["u_max"]))
+        u1 = max(float(d["u_min"]), float(d["u_max"]))
+        key = d["id"]
+        placed_lvl = -1
+        for lvl, intervals in enumerate(tracks):
+            conflict = any(
+                min(u1 + pad, ex1) > max(u0 - pad, ex0) + 1e-4
+                for ex0, ex1 in intervals
+            )
+            if not conflict:
+                intervals.append((u0, u1))
+                placed_lvl = lvl
+                break
+        if placed_lvl < 0:
+            placed_lvl = len(tracks)
+            tracks.append([(u0, u1)])
+        assigned[key] = placed_lvl
+    return assigned
+
+
+def has_collinear_track_conflict(
+    side: str,
+    track_coord: float,
+    u_min: float,
+    u_max: float,
+    occupied_tracks: Mapping[str, Sequence[tuple[float, float, float]]] | None,
+    text_height: float,
+    *,
+    min_track_mult: float = 2.6,
+    interval_pad_mult: float = 2.0,
+) -> bool:
+    """True iff placing a dimension line at ``track_coord`` spanning ``[u_min, u_max]`` on ``side``
+    would run collinearly into an existing dimension track within ``min_track_mult * text_height``."""
+    if not occupied_tracks:
+        return False
+    existing = occupied_tracks.get(str(side).upper()) or ()
+    if not existing:
+        return False
+    min_sep = float(min_track_mult) * float(text_height)
+    pad = float(interval_pad_mult) * float(text_height)
+    lo = min(float(u_min), float(u_max))
+    hi = max(float(u_min), float(u_max))
+    for ex_coord, ex_lo, ex_hi in existing:
+        if abs(float(track_coord) - float(ex_coord)) < min_sep - 1e-4:
+            if min(hi + pad, float(ex_hi)) > max(lo - pad, float(ex_lo)) + 1e-4:
+                return True
+    return False
+
+
+def record_dim_track(
+    side: str,
+    track_coord: float,
+    u_min: float,
+    u_max: float,
+    occupied_tracks: dict[str, list[tuple[float, float, float]]] | None,
+) -> None:
+    if occupied_tracks is None:
+        return
+    lo = min(float(u_min), float(u_max))
+    hi = max(float(u_min), float(u_max))
+    occupied_tracks.setdefault(str(side).upper(), []).append((float(track_coord), lo, hi))
+
+
+# ---------------------------------------------------------------------------
+# 5. Full Multi-Column Engineering Notes Flow + UNMODELED_IN_3D Disclosure
+# ---------------------------------------------------------------------------
+
+
+def _display_cols(text: str) -> float:
+    return sum(1.85 if ord(ch) > 0x2E7F else 1.0 for ch in text)
+
+
+def wrap_cjk_lines(text: str, max_cols: float = 56.0) -> list[str]:
+    """Wrap an engineering note line cleanly at CJK/word boundaries without truncating content."""
+    s = text.strip()
+    if not s:
+        return []
+    if _display_cols(s) <= max_cols:
+        return [s]
+    lines: list[str] = []
+    cur: list[str] = []
+    cols = 0.0
+    for ch in s:
+        w = 1.85 if ord(ch) > 0x2E7F else 1.0
+        if cols + w > max_cols and cur:
+            # Prefer breaking at the last space if within last 14 chars (ASCII word wrap)
+            joined = "".join(cur)
+            if ch != " " and " " in joined[-14:] and ord(ch) <= 126:
+                sp_idx = joined.rfind(" ")
+                if sp_idx > 4:
+                    lines.append(joined[:sp_idx].rstrip())
+                    rem = joined[sp_idx + 1 :] + ch
+                    cur = list(rem)
+                    cols = _display_cols(rem)
+                    continue
+            lines.append(joined.rstrip())
+            cur = [] if ch == " " else [ch]
+            cols = 0.0 if ch == " " else w
+        else:
+            cur.append(ch)
+            cols += w
+    if cur:
+        tail = "".join(cur).strip()
+        if tail:
+            lines.append(tail)
+    return lines
+
+
+def prepare_full_notes_v5(
+    drawing_notes: Sequence[str],
+    *,
+    unmodeled_views: Sequence[str] = (),
+    max_notes: int = 30,
+) -> list[str]:
+    """Clean & preserve up to ``max_notes`` full engineering notes (ZERO ``[:6]`` truncation!),
+    stripping raw DXF caret syntax and optionally appending ``UNMODELED_IN_3D`` disclosure."""
+    clean: list[str] = []
+    seen_norm: set[str] = set()
+    for raw in (drawing_notes or ()):
+        s = clean_engineering_text(raw)
+        if not s:
+            continue
+        # Strip ALL leading/duplicate numbering ("1. 1. xxx", "註: 1. xxx", "1．xxx", "2) xxx")
+        s = re.sub(r"^\s*(?:註\s*[:：]?\s*)?(?:\d+\s*[\.、．\)\]]\s*)+", "", s).strip()
+        # Also strip bare duplicated index prefix like "1 材質..." or "12 RoHS..." when preceded by digit+space+non-digit
+        s = re.sub(r"^\s*\d{1,2}\s+(?=[^\d%°±/.,+\-*×x])", "", s).strip()
+        if not s:
+            continue
+        key = s.lower()
+        if key in seen_norm:
+            continue
+        seen_norm.add(key)
+        clean.append(s)
+        if len(clean) >= max_notes:
+            break
+
+    if unmodeled_views:
+        uv_clean = [clean_engineering_text(u) for u in unmodeled_views if clean_engineering_text(u)]
+        if uv_clean:
+            note_uv = f"UNMODELED_IN_3D: Reference auxiliary/pre-process view(s) [{', '.join(uv_clean[:4])}] not present in 3D STEP."
+            if note_uv.lower() not in seen_norm and len(clean) < max_notes:
+                clean.append(note_uv)
+
+    return clean
+
+
+def layout_full_notes_v5(
+    clean_notes: Sequence[str],
+    *,
+    tx0: float = 10.0,
+    sheet_h: float = 297.0,
+    margin: float = 10.0,
+    tol_table_top: float = 48.0,
+    max_cols_per_line: float = 54.0,
+    max_total_width: float = 165.0,
+) -> dict[str, Any]:
+    """Flow ALL numbered engineering notes cleanly across 1 or 2 columns in the top-left A3 zone,
+    wrapping long lines and returning exact entity coordinates and tight ``avoid_box``."""
+    if not clean_notes:
+        return {
+            "entries": [],
+            "font_h": 2.0,
+            "line_h": 3.5,
+            "column_count": 0,
+            "rendered_note_count": 0,
+            "avoid_box": None,
+        }
+
+    n = len(clean_notes)
+    if n <= 10:
+        font_h, line_h = 1.95, 3.45
+    elif n <= 18:
+        font_h, line_h = 1.75, 2.95
+    else:
+        font_h, line_h = 1.60, 2.65
+
+    y_start = sheet_h - margin - 4.2  # 282.8
+    y_floor = tol_table_top + 4.5     # 52.5
+
+    # Wrap every note into numbered visual lines
+    wrapped_items: list[tuple[int, list[str]]] = []
+    for idx, note in enumerate(clean_notes, start=1):
+        first_prefix = f"{idx}. "
+        sub_lines = wrap_cjk_lines(f"{first_prefix}{note}", max_cols=max_cols_per_line)
+        if not sub_lines:
+            continue
+        formatted = [sub_lines[0]] + [f"   {ln}" for ln in sub_lines[1:]]
+        wrapped_items.append((idx, formatted))
+
+    # Measure column widths & pack into columns cleanly without splitting an item if avoidable
+    entries: list[dict[str, Any]] = []
+    col_x = tx0 + 2.5
+    col_idx = 0
+    col_max_cols = 10.0
+    col_used_widths: list[float] = []
+    min_y_used = y_start
+    rendered_notes = 0
+
+    # Header in Column 0
+    entries.append({
+        "x": col_x,
+        "y": y_start,
+        "text": "NOTES:",
+        "height": font_h + 0.30,
+        "is_header": True,
+        "col": 0,
+    })
+    ny_cur = y_start - line_h * 1.15
+
+    for note_idx, lines in wrapped_items:
+        needed_h = len(lines) * line_h
+        if ny_cur - needed_h < y_floor and col_idx < 2:
+            # Finish current column & start next column to the right!
+            col_w_mm = max(50.0, min(84.0, col_max_cols * (font_h * 0.64) + 5.0))
+            col_used_widths.append(col_w_mm)
+            next_col_x = col_x + col_w_mm + 4.0
+            if (next_col_x - tx0) + 46.0 > max_total_width:
+                # Reached maximum top-left budget; shrink line_h slightly to keep remaining lines visible
+                pass
+            else:
+                col_x = next_col_x
+                col_idx += 1
+                col_max_cols = 10.0
+                ny_cur = y_start - line_h * 1.15
+
+        if ny_cur < y_floor:
+            break
+
+        for ln in lines:
+            if ny_cur < y_floor:
+                break
+            entries.append({
+                "x": col_x + 0.5,
+                "y": ny_cur,
+                "text": ln,
+                "height": font_h,
+                "is_header": False,
+                "col": col_idx,
+            })
+            col_max_cols = max(col_max_cols, _display_cols(ln))
+            min_y_used = min(min_y_used, ny_cur)
+            ny_cur -= line_h
+        rendered_notes += 1
+
+    last_col_w = max(50.0, min(86.0, col_max_cols * (font_h * 0.64) + 5.0))
+    total_x1 = col_x + last_col_w + 2.0
+    avoid_box = (tx0, max(y_floor - 2.0, min_y_used - 2.5), min(tx0 + max_total_width + 6.0, total_x1), sheet_h - margin)
+
+    return {
+        "entries": entries,
+        "font_h": font_h,
+        "line_h": line_h,
+        "column_count": col_idx + 1,
+        "rendered_note_count": rendered_notes,
+        "avoid_box": avoid_box,
+    }
+
+
+def draw_full_notes_v5(
+    sheet: Any,
+    notes_layout: Mapping[str, Any],
+    *,
+    cjk_style: str = "Standard",
+) -> int:
+    """Render all entries planned by ``layout_full_notes_v5`` onto Paper Space."""
+    entries = notes_layout.get("entries") or ()
+    drawn = 0
+    for ent in entries:
+        sheet.add_text(
+            str(ent["text"]),
+            dxfattribs={
+                "insert": (float(ent["x"]), float(ent["y"])),
+                "height": float(ent["height"]),
+                "layer": "NOTES",
+                "style": cjk_style,
+            },
+        )
+        drawn += 1
+    return drawn
+
+
+# ---------------------------------------------------------------------------
+# 6. Optional Spec Table Renderer (e.g. Performance Test Condition)
+# ---------------------------------------------------------------------------
+
+
+def plan_and_draw_spec_tables_v5(
+    sheet: Any | None,
+    spec_tables: Sequence[Mapping[str, Any]] | None,
+    *,
+    width: float = 420.0,
+    height: float = 297.0,
+    margin: float = 10.0,
+    revisions_bottom_y: float = 267.0,
+    cjk_style: str = "Standard",
+) -> tuple[float, float, float, float] | None:
+    """Plan (and optionally draw when ``sheet is not None``) clean bordered specification
+    tables (e.g., ``Performance Test Condition``) in the top-right free zone below ``REVISIONS``.
+
+    Returns the combined paper-space ``avoid_box`` or ``None`` if no tables exist.
+    """
+    if not spec_tables:
+        return None
+    valid_tables = [t for t in spec_tables if isinstance(t, Mapping)]
+    if not valid_tables:
+        return None
+
+    x1 = width - margin
+    cur_y_top = revisions_bottom_y - 3.0
+    min_x0 = x1
+    min_y0 = cur_y_top
+    max_y1 = cur_y_top
+    drawn_any = False
+
+    for tbl in valid_tables[:2]:
+        title = clean_engineering_text(tbl.get("title") or tbl.get("name") or "SPECIFICATION TABLE")
+        headers = [clean_engineering_text(h) for h in (tbl.get("headers") or ())]
+        raw_rows = tbl.get("rows") or []
+        rows: list[list[str]] = []
+        for r in raw_rows[:8]:
+            if isinstance(r, (list, tuple)):
+                rows.append([clean_engineering_text(c) for c in r])
+            elif isinstance(r, Mapping):
+                rows.append([clean_engineering_text(v) for v in r.values()])
+            elif isinstance(r, str):
+                rows.append([clean_engineering_text(r)])
+        if not rows and tbl.get("lines"):
+            for ln in list(tbl.get("lines") or ())[:10]:
+                t_ln = clean_engineering_text(ln)
+                if t_ln:
+                    rows.append([t_ln])
+        if not rows and tbl.get("texts"):
+            # V5-M1 geometry_2d_infer_v3 schema: {"title": ..., "texts": [...], "col_count": ..., "row_count": ...}
+            raw_toks = [clean_engineering_text(t) for t in (tbl.get("texts") or ()) if clean_engineering_text(t)]
+            # Drop duplicate title token
+            toks = [t for t in raw_toks if t.lower() != title.lower()]
+            # Group cleanly into 2-column (Parameter | Specification) or 3-column rows
+            cur_row: list[str] = []
+            for tok in toks:
+                if re.fullmatch(r"\d{1,2}", tok) and cur_row:
+                    rows.append(cur_row[:3])
+                    cur_row = [tok]
+                elif tok.lower() in ("test criteria", "test condition", "specifications") and cur_row:
+                    rows.append(cur_row[:3])
+                    rows.append([tok])
+                    cur_row = []
+                else:
+                    cur_row.append(tok)
+                    if len(cur_row) >= 3:
+                        rows.append(cur_row[:3])
+                        cur_row = []
+            if cur_row:
+                rows.append(cur_row[:3])
+            rows = rows[:10]
+        if not rows and not headers:
+            continue
+
+        n_cols = max(len(headers), max((len(r) for r in rows), default=1), 1)
+        row_h = 4.2 if len(rows) > 6 else 4.6
+        n_rows_tot = 1 + (1 if headers else 0) + len(rows)
+        all_grid_rows: list[tuple[bool, list[str]]] = []
+        if headers:
+            all_grid_rows.append((True, headers))
+        for r in rows:
+            all_grid_rows.append((False, r))
+        col_max_dc = [6.0] * n_cols
+        for _ih, cells in all_grid_rows:
+            for c_i in range(min(len(cells), n_cols)):
+                col_max_dc[c_i] = max(col_max_dc[c_i], min(44.0, _display_cols(cells[c_i])))
+        tot_dc = max(sum(col_max_dc), 1.0)
+        tbl_w = min(124.0, max(88.0, tot_dc * 1.15 + n_cols * 4.5))
+        col_ws = [max(16.0, tbl_w * (dc / tot_dc)) for dc in col_max_dc]
+        # Normalize col_ws to sum to exact tbl_w
+        cw_sum = max(sum(col_ws), 1.0)
+        col_ws = [w_c * (tbl_w / cw_sum) for w_c in col_ws]
+        tbl_h = n_rows_tot * row_h
+        x0 = x1 - tbl_w
+        y0 = cur_y_top - tbl_h
+        if y0 < 56.0:
+            break
+
+        if sheet is not None:
+            sheet.add_lwpolyline(
+                [(x0, y0), (x1, y0), (x1, cur_y_top), (x0, cur_y_top)],
+                close=True,
+                dxfattribs={"layer": "BORDER"},
+            )
+            r_idx = 0
+            # Title row
+            ry = cur_y_top - row_h
+            sheet.add_line((x0, ry), (x1, ry), dxfattribs={"layer": "TITLE"})
+            t_style = cjk_style if any(ord(ch) > 126 for ch in title) else "Standard"
+            sheet.add_text(
+                title[:48],
+                dxfattribs={"insert": (x0 + 2.0, ry + 1.2), "height": 1.85, "layer": "BORDER", "style": t_style},
+            )
+            r_idx += 1
+
+            data_top_y = cur_y_top - row_h
+            col_xs = [x0]
+            for c_i in range(n_cols - 1):
+                cx = col_xs[-1] + col_ws[c_i]
+                col_xs.append(cx)
+                sheet.add_line((cx, y0), (cx, data_top_y), dxfattribs={"layer": "TITLE"})
+
+            for is_hdr, cells in all_grid_rows:
+                ry = cur_y_top - (r_idx + 1) * row_h
+                if r_idx > 1:
+                    sheet.add_line((x0, ry + row_h), (x1, ry + row_h), dxfattribs={"layer": "TITLE"})
+                for c_i in range(min(len(cells), n_cols)):
+                    ct = cells[c_i][:46]
+                    cw_i = col_ws[c_i]
+                    base_h = 1.60 if is_hdr else 1.50
+                    est_dc = max(_display_cols(ct), 1.0)
+                    fit_h = min(base_h, max(1.05, (cw_i - 2.4) / (est_dc * 0.64)))
+                    c_style = cjk_style if any(ord(ch) > 126 for ch in ct) else "Standard"
+                    sheet.add_text(
+                        ct,
+                        dxfattribs={
+                            "insert": (col_xs[c_i] + 1.2, ry + 1.2),
+                            "height": round(fit_h, 2),
+                            "layer": "BORDER" if is_hdr else "TITLE",
+                            "style": c_style,
+                        },
+                    )
+                r_idx += 1
+
+        min_x0 = min(min_x0, x0)
+        min_y0 = min(min_y0, y0)
+        cur_y_top = y0 - 3.0
+        drawn_any = True
+
+    if not drawn_any:
+        return None
+    return (min_x0 - 2.0, min_y0 - 2.0, x1 + 2.0, max_y1 + 2.0)
+
+
+# ---------------------------------------------------------------------------
+# 7. Callout Physical Grounding Gate
+# ---------------------------------------------------------------------------
+
+
+def _closest_point_on_segment(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> tuple[tuple[float, float], float]:
+    dx, dy = bx - ax, by - ay
+    l2 = dx * dx + dy * dy
+    if l2 <= 1e-12:
+        return (ax, ay), math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / l2))
+    qx, qy = ax + t * dx, ay + t * dy
+    return (qx, qy), math.hypot(px - qx, py - qy)
+
+
+def _closest_point_on_silhouette(
+    pt: tuple[float, float],
+    sil_geom: Mapping[str, Any] | None,
+) -> tuple[tuple[float, float] | None, float]:
+    """Find exact closest point on real projected visible geometry (segments, circles, points)."""
+    if not isinstance(sil_geom, Mapping):
+        return None, 1e9
+    px, py = float(pt[0]), float(pt[1])
+    best_q: tuple[float, float] | None = None
+    best_d = 1e9
+
+    segs = sil_geom.get("segments") or sil_geom.get("segs") or ()
+    for seg in segs:
+        if len(seg) < 2:
+            continue
+        p_a, p_b = seg[0], seg[1]
+        q, d = _closest_point_on_segment(px, py, float(p_a[0]), float(p_a[1]), float(p_b[0]), float(p_b[1]))
+        if d < best_d:
+            best_d = d
+            best_q = q
+
+    circles = sil_geom.get("circles") or ()
+    for circ in circles:
+        if len(circ) < 3:
+            continue
+        cx, cy, r = float(circ[0]), float(circ[1]), float(circ[2])
+        dc = math.hypot(px - cx, py - cy)
+        if dc > 1e-6 and r > 1e-4:
+            q_rim = (cx + (px - cx) * (r / dc), cy + (py - cy) * (r / dc))
+            d_rim = abs(dc - r)
+            if d_rim < best_d:
+                best_d = d_rim
+                best_q = q_rim
+        if r <= 25.0 and dc < best_d:
+            # Allow hole center anchor for circular holes/features
+            best_d = dc
+            best_q = (cx, cy)
+
+    pts = sil_geom.get("points") or sil_geom.get("pts") or ()
+    for p_v in pts:
+        if len(p_v) < 2:
+            continue
+        d = math.hypot(px - float(p_v[0]), py - float(p_v[1]))
+        if d < best_d:
+            best_d = d
+            best_q = (float(p_v[0]), float(p_v[1]))
+
+    return best_q, best_d
+
+
+def ground_process_callout_v5(
+    raw_hit: tuple[float, float],
+    sil_geom: Mapping[str, Any] | None,
+    used_tips: Sequence[tuple[float, float]] = (),
+    *,
+    max_snap_radius_mm: float = 8.0,
+    max_grounded_dist_mm: float = 2.0,
+    min_tip_sep_mm: float = 3.0,
+) -> tuple[float, float] | None:
+    """Physically ground a process callout arrow tip onto a real projected silhouette edge /
+    circle / feature point within ``<= max_grounded_dist_mm`` (2.0 mm).
+
+    - If ``raw_hit`` is within ``max_snap_radius_mm`` of real projected geometry, snaps directly
+      onto that edge/circle (avoiding already-used tips by selecting another real silhouette point!).
+    - If NO valid physical geometry exists within ``max_snap_radius_mm`` (e.g. pointing into
+      empty black void), returns ``None`` so the caller cleanly drops the floating leader!
+    """
+    best_q, best_d = _closest_point_on_silhouette(raw_hit, sil_geom)
+    if best_q is None or best_d > max_snap_radius_mm:
+        return None
+
+    # Check tip de-duplication ONLY against other REAL silhouette points (never arbitrary void!)
+    if all(math.hypot(best_q[0] - ut[0], best_q[1] - ut[1]) >= min_tip_sep_mm for ut in used_tips):
+        # Verify snapped tip is genuinely within max_grounded_dist_mm of visible geometry
+        _vq, vd = _closest_point_on_silhouette(best_q, sil_geom)
+        return best_q if vd <= max_grounded_dist_mm else None
+
+    # Collect nearby real silhouette sample points and pick closest non-duplicate point
+    cand_pts: list[tuple[float, float]] = []
+    segs = (sil_geom or {}).get("segments") or (sil_geom or {}).get("segs") or ()
+    for seg in segs:
+        if len(seg) < 2:
+            continue
+        p_a, p_b = seg[0], seg[1]
+        ax, ay, bx, by = float(p_a[0]), float(p_a[1]), float(p_b[0]), float(p_b[1])
+        cand_pts.append((0.5 * (ax + bx), 0.5 * (ay + by)))
+        cand_pts.append((ax, ay))
+        cand_pts.append((bx, by))
+    for circ in ((sil_geom or {}).get("circles") or ()):
+        if len(circ) >= 3:
+            cx, cy, r = float(circ[0]), float(circ[1]), float(circ[2])
+            for ang in (0.0, 90.0, 180.0, 270.0):
+                cand_pts.append((cx + r * math.cos(math.radians(ang)), cy + r * math.sin(math.radians(ang))))
+
+    cand_pts.sort(key=lambda pt: math.hypot(pt[0] - raw_hit[0], pt[1] - raw_hit[1]))
+    for pt in cand_pts:
+        if math.hypot(pt[0] - raw_hit[0], pt[1] - raw_hit[1]) > max(max_snap_radius_mm * 1.5, min_tip_sep_mm * 3.0):
+            break
+        if all(math.hypot(pt[0] - ut[0], pt[1] - ut[1]) >= min_tip_sep_mm for ut in used_tips):
+            _vq, vd = _closest_point_on_silhouette(pt, sil_geom)
+            if vd <= max_grounded_dist_mm:
+                return pt
+
+    # If all nearby edge points are already used, reuse best_q (still grounded on real edge!)
+    _vq, vd = _closest_point_on_silhouette(best_q, sil_geom)
+    return best_q if vd <= max_grounded_dist_mm else None

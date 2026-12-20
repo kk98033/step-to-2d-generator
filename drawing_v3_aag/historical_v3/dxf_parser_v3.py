@@ -64,6 +64,7 @@ class DrawingContextV3:
     drawn_by: str = ""
     has_cpk_notes: bool = False
     notes_excerpt: str = ""
+    notes_items: List[Dict[str, Any]] = field(default_factory=list)
     section_labels: List[Dict[str, Any]] = field(default_factory=list)
     detail_labels: List[Dict[str, Any]] = field(default_factory=list)
     process_callouts: List[Dict[str, Any]] = field(default_factory=list)
@@ -107,47 +108,60 @@ class ParsedDimensionV3:
     dim_text_height: float = 0.0
     placement_side: Optional[str] = None
     clock_angle_deg: Optional[float] = None
+    dim_orientation: str = ""        # LINEAR-H, LINEAR-V, ALIGNED, ANGULAR, DIAMETER, RADIUS, ORDINATE
+    decimal_places: int = 2
 
 
 # =============================================================================
 # Rules for Part Family & Material Classification
 # =============================================================================
 
-# 4-tier Drawing Domain Gate (prevents labels, foams, wires, screws, PCBs, and final
+# 4-tier Drawing Domain Gate (prevents labels, foams, wires, screws, PCBs, stators, and final
 # assembly envelopes from polluting single-part mechanical CAD tolerance recommendations).
 _DOMAIN_NON_MECHANICAL_TOKENS: Tuple[str, ...] = (
-    "泡棉", "棉貼片", "膠帶", "胶带", "背膠", "導熱膠", "矽膠片", "標籤", "标签", "貼紙", "贴纸", "條碼", "条码",
-    "薄膜", "麥拉", "麦拉", "mylar", "導線", "导线", "線材", "线材", "端子", "連接器",
-    "connector", "wire", "harness", "pcb", "pcba", "電路板", "格盤", "吸塑", "紙箱",
-    "外箱", "內箱", "包裝", "包材", "說明書", "磁石", "磁鐵", "磁铁", "磁環", "magnet",
-    "label", "tape", "foam", "film", "tray", "packing", "carton", "box", "絕緣片",
+    "導電泡棉", "导电泡棉", "泡棉", "棉貼片", "膠帶", "胶带", "背膠", "導熱膠",
+    "導熱墊", "导热垫", "導熱墊片", "导热垫片", "散熱墊", "散热垫", "矽膠片", "硅胶片",
+    "散熱膏", "散热膏", "導熱膏", "导热膏", "矽脂", "硅脂", "thermal pad", "thermal grease", "grease",
+    "外箱條碼", "外箱条码", "標籤", "标签", "貼紙", "贴纸", "條碼", "条码",
+    "薄膜", "麥拉", "麦拉", "mylar", "導線", "导线", "線材", "线材", "線束", "线束",
+    "端子", "連接器", "connector", "wire", "harness",
+    "pcb", "pcba", "fpc", "電路板", "电路板", "定子", "stator",
+    "托盤", "托盘", "格盤", "格盘", "吸塑", "吸塑盤", "紙箱", "纸箱",
+    "外箱", "內箱", "包裝", "包装", "包材", "說明書", "说明书",
+    "磁石", "磁鐵", "磁铁", "磁環", "magnet",
+    "label", "tape", "foam", "film", "tray", "packing", "carton", "box",
+    "絕緣片", "绝缘片",
 )
 
 _DOMAIN_STANDARD_HARDWARE_TOKENS: Tuple[str, ...] = (
-    "螺絲", "螺丝", "螺釘", "螺帽", "螺母", "螺栓", "screw", "bolt", "nut",
+    "螺絲", "螺丝", "螺釘", "螺钉", "螺帽", "螺母", "螺栓", "screw", "bolt", "nut",
     "扣環", "扣环", "e環", "c環", "卡簧", "circlip", "e-ring", "c-ring",
     "彈簧", "弹簧", "spring", "墊片", "垫片", "華司", "华司", "軸受片",
     "washer", "gasket", "o-ring", "o環", "滾珠軸承", "滚珠轴承", "ball bearing",
-    "鉚釘", "rivet", "銷釘",
+    "鉚釘", "铆钉", "rivet", "銷釘", "销钉",
 )
 
 _DOMAIN_ASSEMBLY_MODULE_TOKENS: Tuple[str, ...] = (
-    "風扇成品", "风扇成品", "成品", "半成品", "風扇組合", "風扇總成", "定子組合", "定子",
-    "磁鐵組合", "貼件組合", "錫銲組合", "錫焊組合", "烤漆組合", "鉚合組合", "線圈", "繞線",
-    "馬達組合", "散熱器", "模組",
-    "stator", "coil", "module", "fan assy",
+    "風扇成品", "风扇成品", "成品", "半成品", "風扇組合", "風扇總成",
+    "磁鐵組合", "貼件組合", "錫銲組合", "錫焊組合", "烤漆組合", "鉚合組合",
+    "線圈", "繞線", "馬達組合", "散熱器", "散熱模組", "散热模组",
+    "水冷模組", "熱管模組", "模組", "模组", "總成", "总成",
+    "coil", "module", "fan assy", "thermal module", "assembly",
 )
 
 _TITLE_FAMILY_RULES: List[Tuple[str, Tuple[str, ...], float]] = [
-    ("SHAFT", ("軸心", "转轴", "轉軸", "主軸", "心軸", "shaft", "spindle"), 0.96),
+    ("SHAFT", ("軸心", "轴心", "转轴", "轉軸", "主軸", "心軸", "shaft", "spindle"), 0.96),
     ("BUSHING", ("套筒", "壓環", "压环", "襯套", "軸套", "銅套", "bushing", "sleeve", "collar", "spacer"), 0.95),
-    ("BEARING", ("含油軸承", "燒結軸承", "sintered bearing", "oilite", "含油"), 0.95),
+    ("BEARING", ("動壓軸承", "动压轴承", "含油軸承", "燒結軸承", "液壓軸承", "流體軸承", "sintered bearing", "oilite", "fluid bearing", "hydro bearing", "fdb", "含油"), 0.95),
     ("BLADE_IMPELLER", ("葉輪", "叶轮", "葉片", "叶片", "扇葉", "扇叶", "風葉", "impeller", "blade", "rotor", "轉子", "hub"), 0.95),
+    ("HEATPIPE", ("導熱管", "导热管", "熱導管", "热导管", "熱管", "热管", "燒結管", "烧结管", "heatpipe", "heat pipe", "heat_pipe"), 0.95),
+    ("VAPOR_CHAMBER", ("均溫板", "均温板", "均熱板", "均热板", "vc板", "vapor chamber", "vapor_chamber"), 0.95),
+    ("COLDPLATE", ("水冷板", "液冷板", "冷板", "銅塊", "铜块", "鋁塊", "铝块", "均熱塊", "導熱塊", "coldplate", "cold plate", "cold_plate", "liquid plate", "copper block", "heat spreader"), 0.94),
+    ("FIN_STACK", ("鋁鰭片", "铝鳍片", "銅鰭片", "铜鳍片", "散熱鰭片", "散热鳍片", "鰭片", "鳍片", "散熱片", "散热片", "fin stack", "fin_stack", "heatsink", "heat sink", "fin"), 0.94),
     ("COVER", ("上蓋", "上盖", "下蓋", "蓋板", "底蓋", "頂蓋", "鐵蓋", "鋁蓋", "背蓋", "蓋子", "cover", "lid", "cap", "plate", "dish"), 0.93),
     ("CASING", ("外殼", "外壳", "底殼", "下殼", "上殼", "底座", "馬達外殼", "馬達殼", "鐵殼", "鋁殼", "風扇殼", "框體", "風扇框", "casing", "frame", "housing", "shell", "case", "base"), 0.93),
     ("LAMINATION", ("矽鋼片", "硅钢片", "鐵芯", "铁芯", "lamination"), 0.94),
-    ("BRACKET", ("支架", "固定座", "扣具", "彈片", "背板", "bracket", "clip", "holder", "retainer", "mount"), 0.90),
-    ("HEATSINK", ("散熱片", "鰭片", "熱管", "導熱", "均溫板", "銅塊", "fin", "heatsink", "heatpipe", "heat pipe", "vapor", "thermal"), 0.92),
+    ("BRACKET", ("支架", "固定座", "扣具", "彈片", "背板", "固定架", "支撐架", "bracket", "clip", "holder", "retainer", "mount"), 0.90),
     ("ASSEMBLY", ("風扇成品", "成品", "組合", "組裝", "總成", "模組", "散熱器", "assy", "assembly", "module", "fan"), 0.82),
 ]
 
@@ -207,6 +221,123 @@ def _clean_mtext(text: str) -> str:
     return s
 
 
+def _clean_mtext_preserve_newlines(text: str) -> str:
+    """Clean AutoCAD MTEXT formatting while preserving explicit \\P / newline line breaks."""
+    if not text:
+        return ""
+    s = decode_autocad_mif(str(text))
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    s = s.replace("\\P", "\n").replace("\\p", "\n")
+    s = re.sub(r"\\[fFHCAWQT][^;]*;", "", s)
+    s = s.replace("\\~", " ")
+    s = re.sub(r"\\[LlOoKk]", "", s)
+    s = re.sub(r"\\S([^;]+);", r" \1 ", s)
+    s = s.replace("{", "").replace("}", "")
+    lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in s.split("\n")]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _extract_material_from_raw(raw_text: str) -> str:
+    """Extract clean material specification stopping strictly before subsequent numbered notes or clauses."""
+    if not raw_text:
+        return ""
+    preserved = _clean_mtext_preserve_newlines(raw_text)
+    if not preserved:
+        return ""
+    # Priority 1: explicit colon separator (e.g. "6.材料: C1020", "6.射出材質: PBT+30%GF(BK)(無鹵)")
+    re_explicit = re.compile(
+        r"(?:射出|壓鑄|沖壓|本體|主體|外殼|管材|鰭片)?(?:材料|材質|MATERIAL)\s*[:：]\s*(.+)",
+        re.IGNORECASE,
+    )
+    # Priority 2: space-separated material token (excluding prose sentences like "材料必須符合UL")
+    re_loose = re.compile(
+        r"(?:射出|壓鑄|沖壓)?(?:材料|材質|MATERIAL)\s+(?!(?:必須|需|須|應|不可|證明|規範|要求|符合|為))([A-Za-z0-9\u4e00-\u9fff][^\n;。]{1,48})",
+        re.IGNORECASE,
+    )
+    for rx in (re_explicit, re_loose):
+        for ln in preserved.split("\n"):
+            m = rx.search(ln)
+            if not m:
+                continue
+            val = m.group(1).strip()
+            # Stop strictly before any subsequent numbered note item (e.g. " 7.加註...", " 6.表面處理...")
+            val = re.split(r"\s+\d{1,2}\s*[\.、\)）]", val, maxsplit=1)[0]
+            # Stop strictly before trailing compliance / shipping clauses
+            val = re.split(
+                r"(?:[;；。]|[,，]\s*(?:並|并|且|需|須|附|符合|要求|不可|應|使用|請|依))",
+                val,
+                maxsplit=1,
+            )[0]
+            # Remove trailing dangling separators (including dangling '/')
+            val = val.strip().rstrip(" /\\,;:.，；：、-")
+            if len(val) < 2:
+                continue
+            if re.fullmatch(r"(?:NONE|N/A|NA|MATERIAL|材料|材質|TBD|待定)", val, re.IGNORECASE):
+                continue
+            return val[:64].strip().rstrip(" /\\,;:.，；：、-")
+    return ""
+
+
+def _parse_rendered_numeric(
+    raw_or_block_text: str,
+    *,
+    category: str = "LINEAR",
+    is_critical_cpk: bool = False,
+) -> Tuple[Optional[float], Optional[int]]:
+    """Extract displayed nominal float and decimal-place count from rendered DXF dimension text."""
+    if not raw_or_block_text or not raw_or_block_text.strip():
+        return None, None
+    # Strip stacked/symmetric/dual tolerance suffixes BEFORE reading the base nominal number
+    s = re.sub(r"\{\s*\\H[^;]*;\s*\\S[^;]*;?\s*\}", " ", raw_or_block_text)
+    s = _RE_STACK.sub(" ", s)
+    s = re.sub(r"\{\s*\\H[^;]*;\s*(?:%%[pP]|±|\+/-)[^}]*\}", " ", s)
+    s = _RE_SYM.sub(" ", s)
+    s = _RE_DUAL.sub(" ", s)
+    s = _clean_mtext(s)
+    if not s:
+        return None, None
+    if is_critical_cpk:
+        s = _RE_CPK_MARKER.sub("", s).strip()
+    # Unwrap reference parentheses around the numeric expression (e.g. "(108.37)", "6*(60°)")
+    # First strip leading pattern count prefix like "3-%%C5.50", "2-1.20", "8-1.20", "4*%%c8.20", "6*(60°)"
+    s = re.sub(
+        r"^\s*\d{1,2}\s*[-xX×*]\s*(?=(?:%%[cC]|Φ|Ø|∅|S?R|M|C|\(|\d))",
+        "",
+        s,
+    )
+    # Strip leading label/prefix tokens (e.g. "T=", "Pitch=", "%%C", "Ø", "SR", "R", "M", "C")
+    s = re.sub(r"^\s*(?:[A-Za-z_]{1,8}\s*=\s*)", "", s)
+    s = s.strip("()[] ")
+    if category == "CHAMFER":
+        mc = _RE_CHAMFER.search(s)
+        if mc:
+            num_s = mc.group(1) or mc.group(2)
+            if num_s:
+                dec = len(num_s.split(".")[1]) if "." in num_s else 0
+                return float(num_s), dec
+    if category == "THREAD":
+        mt = _RE_THREAD.search(s)
+        if mt:
+            num_s = mt.group(1)
+            dec = len(num_s.split(".")[1]) if "." in num_s else 0
+            return float(num_s), dec
+    # Strip symbol prefixes right before the numeric literal
+    s = re.sub(r"^(?:%%[cC]|Φ|Ø|∅|S?R|C|M)\s*", "", s)
+    s = s.strip("()[] ")
+    # Support both period '.' and ISO European decimal comma ',' (e.g. ezdxf ISO-25 '21,4')
+    m_num = re.search(r"(\d+(?:[.,](\d+))?)", s)
+    if not m_num:
+        return None, None
+    try:
+        val = float(m_num.group(1).replace(",", "."))
+        dec = len(m_num.group(2)) if m_num.group(2) is not None else 0
+        if val > 0.0 and math.isfinite(val):
+            return val, dec
+    except Exception:
+        pass
+    return None, None
+
+
 def _bbox_contains_pt(bbox: Optional[Tuple[float, float, float, float]], x: float, y: float, pad: float = 0.0) -> bool:
     if bbox is None:
         return False
@@ -256,6 +387,12 @@ class DxfParserV3:
         callout_dims = self._extract_text_callouts(msp, ctx, texts, dims)
         if callout_dims:
             dims.extend(callout_dims)
+        try:
+            from drawing_v3_aag.historical_v3.bom_store import extract_dxf_notes_items
+
+            ctx.notes_items = extract_dxf_notes_items(doc=doc)
+        except Exception:
+            ctx.notes_items = []
         return doc, ctx, dims
 
     # ------------------------------------------------------------------
@@ -449,10 +586,11 @@ class DxfParserV3:
             if "CPK" in su or "關鍵尺寸" in s or "主要尺寸" in s or "FAI" in su:
                 ctx.has_cpk_notes = True
 
-            # Extract explicit material snippet
-            m_mat = re.search(r"(?:材料|材質|MATERIAL)\s*[:：]?\s*([^\n;。]{2,40})", s, re.IGNORECASE)
-            if m_mat and not ctx.material_raw:
-                ctx.material_raw = m_mat.group(1).strip()
+            # Extract explicit material snippet strictly bounded to its own note line / clause
+            if not ctx.material_raw:
+                mat_cand = _extract_material_from_raw(t.raw_text or s)
+                if mat_cand:
+                    ctx.material_raw = mat_cand
 
             # Section / Detail labels with coordinates
             m_sec = _RE_SECTION.search(s)
@@ -462,7 +600,7 @@ class DxfParserV3:
             if m_det and len(s) < 35:
                 ctx.detail_labels.append({"label": m_det.group(0).strip(), "x": t.x, "y": t.y})
 
-        ctx.notes_excerpt = " | ".join(notes_chunks[:4])[:500]
+        ctx.notes_excerpt = " | ".join(notes_chunks[:8])[:4000]
 
         # 3. Classify material_process from material_raw -> notes -> full text
         search_mat_texts = [ctx.material_raw, ctx.notes_excerpt, " ".join(all_corpus_text)]
@@ -501,9 +639,14 @@ class DxfParserV3:
         texts: List[TextAnnotation2D],
         ctx: DrawingContextV3,
     ) -> List[Dict[str, Any]]:
-        """Collect view-area paint/coating callouts (excluding Notes/Title/Rev/Legend tables)."""
+        """Collect view-area paint/coating/grease/test-die/cosmetic-zone callouts
+        (excluding Notes/Title/Rev/Legend tables) for hatch disambiguation.
+        """
         re_coat = re.compile(
-            r"(?:烤漆|噴塗|喷涂|不烤漆|塗裝|涂装|溢漆|PAINT|COAT)",
+            r"(?:烤漆|噴塗|喷涂|不烤漆|塗裝|涂装|溢漆|PAINT|COAT"
+            r"|GREASE|散熱膏|散热膏|導熱膏|导热膏|矽脂|硅脂|導熱墊|导热垫|THERMAL\s*PAD|THERMAL\s*GREASE"
+            r"|測試\s*DIE|测试\s*DIE|TEST\s*DIE|\bDIE\b|HEATER|加熱塊|加热块|加熱區|加热区|散熱區|散热区|加熱瓦數|加热瓦数"
+            r"|不銲接|不焊接|不焊|條碼|条码|BARCODE|貼紙|贴纸|標籤|标签|泡棉|麥拉|麦拉|MYLAR|膠帶|胶带|背膠)",
             re.IGNORECASE,
         )
         frame_layers = set(ctx.frame_layers or [])
@@ -1008,7 +1151,8 @@ class DxfParserV3:
         # Check 4: Core mechanical single-part / molded-housing-subpart families
         if ctx.part_family in {
             "SHAFT", "BUSHING", "BEARING", "BLADE_IMPELLER",
-            "COVER", "CASING", "LAMINATION", "BRACKET", "HEATSINK",
+            "COVER", "CASING", "LAMINATION", "BRACKET",
+            "HEATPIPE", "VAPOR_CHAMBER", "FIN_STACK", "COLDPLATE", "HEATSINK",
         }:
             ctx.drawing_domain = "CORE_MECHANICAL"
             ctx.drawing_domain_reason = f"核心機構零件族群 {ctx.part_family} (TITLE='{ctx.title_raw}')"
@@ -1029,6 +1173,11 @@ class DxfParserV3:
             if tok in file_l:
                 ctx.drawing_domain = "STANDARD_HARDWARE"
                 ctx.drawing_domain_reason = f"檔名命中標準小五金 ({tok})"
+                return
+        for tok in _DOMAIN_ASSEMBLY_MODULE_TOKENS:
+            if tok in file_l:
+                ctx.drawing_domain = "ASSEMBLY_MODULE"
+                ctx.drawing_domain_reason = f"檔名命中總成/模組類 ({tok})"
                 return
 
         # Unknown / unclassified titles are conservatively kept out of CORE_MECHANICAL
@@ -1077,6 +1226,11 @@ class DxfParserV3:
         joined = " ".join(all_corpus_text).lower()
         cue_rules = [
             ("BLADE_IMPELLER", ("葉尖", "補土槽", "動平衡", "平衡轉速", "拔出強度", "葉片", "葉輪"), 0.88),
+            ("HEATPIPE", ("導熱管", "熱導管", "燒結管", "加熱區", "熱阻值", "heatpipe", "heat pipe"), 0.88),
+            ("VAPOR_CHAMBER", ("均溫板", "均熱板", "vapor chamber"), 0.88),
+            ("COLDPLATE", ("水冷板", "液冷板", "冷板", "流道", "氣密測試", "coldplate", "cold plate"), 0.86),
+            ("FIN_STACK", ("鋁鰭片", "銅鰭片", "散熱鰭片", "鰭片", "散熱片", "fin stack"), 0.86),
+            ("BEARING", ("動壓軸承", "含油軸承", "燒結軸承", "流體軸承", "oilite"), 0.86),
             ("SHAFT", ("斜壓花", "卡簧槽", "扣環槽", "軸心", "軸頸", "倒角", "同軸度"), 0.80),
             ("BUSHING", ("套筒", "襯套", "含油軸承", "銅套"), 0.84),
             ("CASING", ("風扇框", "馬達殼", "下殼", "外殼", "底殼"), 0.82),
@@ -1207,43 +1361,54 @@ class DxfParserV3:
         }
         dim_type = dim_type_map.get(dimtype_code, "LINEAR")
 
-        # Measurement:
-        # CRITICAL: For ANGULAR dimensions, ezdxf's entity.get_measurement() recomputes an undirected/
-        # opposite-quadrant angle (e.g. 160° instead of 20°, 350° instead of 10°, 315° instead of 45°),
-        # whereas AutoCAD/Creo writes the exact true angle (in radians) into entity.dxf.actual_measurement!
-        measured = 0.0
-        if dim_type == "ANGULAR":
-            am = getattr(entity.dxf, "actual_measurement", None)
-            if am is not None:
-                try:
-                    am_f = float(am)
-                    if math.isfinite(am_f) and 1e-6 < abs(am_f) <= 2.0 * math.pi + 0.02:
-                        measured = math.degrees(abs(am_f))
-                except Exception:
-                    measured = 0.0
-            if measured <= 1e-4:
-                try:
-                    measured = float(entity.get_measurement())
-                except Exception:
-                    measured = 0.0
-        else:
-            try:
-                measured = float(entity.get_measurement())
-            except Exception:
-                measured = float(getattr(entity.dxf, "actual_measurement", 0.0) or 0.0)
-        if not math.isfinite(measured):
-            measured = 0.0
+        # Extract geometry points early so measurement fallback, span, and dim_orientation can use them cleanly
+        pts: Dict[str, List[float]] = {}
+        for attr in ("defpoint", "defpoint2", "defpoint3", "defpoint4", "defpoint5", "text_midpoint"):
+            xy = _pt_xy(getattr(entity.dxf, attr, None))
+            if xy is not None:
+                pts[attr] = [round(xy[0], 4), round(xy[1], 4)]
 
-        # Read dimstyle overrides cleanly (NO `or` bug on 0.0!)
+        # Read dimstyle overrides cleanly FIRST (NO `or` bug on 0.0!), with dimstyle table fallback
         dimpost = ""
         dimlfac = 1.0
+        dimdec_val: Optional[int] = None
+        dimadec_val: Optional[int] = None
         dimstyle_tol: Optional[Tuple[str, float, float, str]] = None
         try:
             ov = entity.override()
             dimpost = str(ov.get("dimpost", "") or "")
-            lf = ov.get("dimlfac", 1.0)
+            lf = ov.get("dimlfac", None)
+            raw_dec = ov.get("dimdec", None)
+            raw_adec = ov.get("dimadec", None)
+            # Fall back to named dimstyle table when XDATA override omits these attributes
+            if doc is not None and (lf is None or raw_dec is None or raw_adec is None or not dimpost):
+                ds_name = str(getattr(entity.dxf, "dimstyle", "") or "")
+                if ds_name and ds_name in doc.dimstyles:
+                    ds_ent = doc.dimstyles.get(ds_name)
+                    if lf is None:
+                        lf = getattr(ds_ent.dxf, "dimlfac", None)
+                    if raw_dec is None:
+                        raw_dec = getattr(ds_ent.dxf, "dimdec", None)
+                    if raw_adec is None:
+                        raw_adec = getattr(ds_ent.dxf, "dimadec", None)
+                    if not dimpost:
+                        dimpost = str(getattr(ds_ent.dxf, "dimpost", "") or "")
             if lf is not None and float(lf) != 0.0:
                 dimlfac = abs(float(lf))
+            if raw_dec is not None:
+                try:
+                    d_i = int(raw_dec)
+                    if 0 <= d_i <= 6:
+                        dimdec_val = d_i
+                except Exception:
+                    pass
+            if raw_adec is not None:
+                try:
+                    da_i = int(raw_adec)
+                    if 0 <= da_i <= 6:
+                        dimadec_val = da_i
+                except Exception:
+                    pass
 
             dimtol = bool(ov.get("dimtol", 0))
             dimlim = bool(ov.get("dimlim", 0))
@@ -1278,6 +1443,64 @@ class DxfParserV3:
         except Exception:
             pass
 
+        # Compute exact geometric 2D span, angle, and universal dim_orientation
+        dim_angle_deg: Optional[float] = None
+        dim_span_2d = 0.0
+        dim_orientation = dim_type
+        if dim_type == "ANGULAR":
+            dim_orientation = "ANGULAR"
+        elif dim_type == "DIAMETER":
+            dim_orientation = "DIAMETER"
+        elif dim_type == "RADIUS":
+            dim_orientation = "RADIUS"
+        elif dim_type == "ORDINATE":
+            dim_orientation = "ORDINATE"
+
+        if "defpoint2" in pts and "defpoint3" in pts and dim_type in ("LINEAR", "ALIGNED"):
+            dx = pts["defpoint3"][0] - pts["defpoint2"][0]
+            dy = pts["defpoint3"][1] - pts["defpoint2"][1]
+            rot = float(getattr(entity.dxf, "angle", 0.0) or 0.0) % 180.0
+            if dim_type == "LINEAR":
+                rad = math.radians(rot)
+                ux, uy = math.cos(rad), math.sin(rad)
+                dim_span_2d = abs(dx * ux + dy * uy)
+                dim_angle_deg = round(rot, 1)
+                if rot <= 5.0 or rot >= 175.0:
+                    dim_orientation = "LINEAR-H"
+                elif 85.0 <= rot <= 95.0:
+                    dim_orientation = "LINEAR-V"
+                else:
+                    dim_orientation = "ALIGNED"
+            else:
+                dim_span_2d = math.hypot(dx, dy)
+                if dim_span_2d > 1e-5:
+                    ang_mod = math.degrees(math.atan2(dy, dx)) % 180.0
+                    dim_angle_deg = round(ang_mod, 1)
+                    ang_acute = math.degrees(math.atan2(abs(dy), abs(dx)))
+                    if ang_acute <= 2.0:
+                        dim_orientation = "LINEAR-H"
+                    elif ang_acute >= 88.0:
+                        dim_orientation = "LINEAR-V"
+                    else:
+                        dim_orientation = "ALIGNED"
+                else:
+                    dim_orientation = "ALIGNED"
+        elif "defpoint" in pts and "defpoint4" in pts and dim_type in ("DIAMETER", "RADIUS"):
+            dx = pts["defpoint4"][0] - pts["defpoint"][0]
+            dy = pts["defpoint4"][1] - pts["defpoint"][1]
+            dim_span_2d = math.hypot(dx, dy)
+            if dim_type == "RADIUS":
+                dim_span_2d *= 2.0
+        elif dim_type == "LINEAR":
+            rot = float(getattr(entity.dxf, "angle", 0.0) or 0.0) % 180.0
+            dim_angle_deg = round(rot, 1)
+            if rot <= 5.0 or rot >= 175.0:
+                dim_orientation = "LINEAR-H"
+            elif 85.0 <= rot <= 95.0:
+                dim_orientation = "LINEAR-V"
+            else:
+                dim_orientation = "ALIGNED"
+
         # CPK marker & Reference dimension detection (check both raw_text and rendered block text)
         cpk_marker = ""
         cpk_symbol = ""
@@ -1308,9 +1531,9 @@ class DxfParserV3:
             or re.search(r"\bREF\.?\b|參考", f"{clean_text} {block_clean_text}", re.IGNORECASE)
         )
 
-        # Pattern count (e.g. "4-%%C3.2", "4x Ø3.2", "9-40°", "6*(60°)", "2-M3")
+        # Pattern count (e.g. "2-1.20", "3-Ø5.50", "8-<>", "4x Ø3.2", "9-40°", "6*(60°)", "2-M3")
         pattern_count = 1
-        for pat_src in (stripped_no_cpk, block_no_cpk):
+        for pat_src in (stripped_no_cpk, block_no_cpk, dimpost):
             if not pat_src:
                 continue
             m_pat = _RE_PATTERN_PREFIX.search(pat_src) or _RE_PATTERN_SUFFIX.search(pat_src)
@@ -1326,7 +1549,7 @@ class DxfParserV3:
         # Prefix & Category
         prefix = ""
         category = dim_type if dim_type in ("DIAMETER", "RADIUS", "ANGULAR") else "LINEAR"
-        text_plus_post = f"{stripped_no_cpk} {dimpost}"
+        text_plus_post = f"{stripped_no_cpk} {block_no_cpk} {dimpost}"
 
         if _RE_THREAD.search(stripped_no_cpk):
             prefix = "M"
@@ -1342,11 +1565,106 @@ class DxfParserV3:
             category = "RADIUS"
         elif dim_type == "ANGULAR" or "%%D" in stripped_no_cpk.upper() or "°" in stripped_no_cpk:
             category = "ANGULAR"
+            if dim_orientation not in ("ANGULAR",):
+                dim_orientation = "ANGULAR"
 
-        # Parse nominal value (override number ONLY if raw_text explicitly replaced <>; else use exact measured)
+        # Parse pre-rendered CAD block numeric text & displayed decimal precision
+        block_num, block_dec = _parse_rendered_numeric(
+            block_raw_text,
+            category=category,
+            is_critical_cpk=is_critical_cpk,
+        )
+
+        # Universal Measurement Extraction:
+        # CRITICAL: ezdxf's entity.get_measurement() projects ALIGNED dims onto entity.dxf.angle (0°),
+        # causing cosine/zeroing errors (e.g. 28.31->25.27, 104.40->0.0021, 0.30->0.16), ignores DIMLFAC,
+        # and returns opposite-quadrant angles for ANGULAR dims!
+        # AutoCAD/Creo/SolidWorks/ODA write the exact true engineering measurement into DXF Group 42
+        # (`entity.dxf.actual_measurement`, in radians for ANGULAR and already DIMLFAC-scaled for linear).
+        measured = 0.0
+        am_raw = getattr(entity.dxf, "actual_measurement", None)
+        if dim_type == "ANGULAR":
+            if am_raw is not None:
+                try:
+                    am_f = float(am_raw)
+                    if math.isfinite(am_f) and 1e-6 < abs(am_f) <= 2.0 * math.pi + 0.02:
+                        measured = math.degrees(abs(am_f))
+                except Exception:
+                    measured = 0.0
+            if measured <= 1e-4:
+                try:
+                    measured = abs(float(entity.get_measurement()))
+                except Exception:
+                    measured = 0.0
+        else:
+            if am_raw is not None:
+                try:
+                    am_f = float(am_raw)
+                    if math.isfinite(am_f) and abs(am_f) > 1e-6:
+                        measured = abs(am_f)
+                        # Guard 3rd-party exporters that store unscaled group 42 alongside DIMLFAC
+                        if abs(dimlfac - 1.0) > 1e-3 and block_num is not None and block_num > 1e-4:
+                            scaled_am = measured * dimlfac
+                            if (
+                                abs(scaled_am - block_num) < abs(measured - block_num)
+                                and abs(scaled_am - block_num) <= max(0.02, 0.02 * block_num)
+                            ):
+                                measured = scaled_am
+                except Exception:
+                    measured = 0.0
+
+            if measured <= 1e-6:
+                # Geometric defpoint fallback (NEVER call buggy get_measurement() on ALIGNED!)
+                geom_meas = 0.0
+                if dim_type == "ALIGNED" and dim_span_2d > 1e-6:
+                    geom_meas = dim_span_2d
+                elif dim_type == "LINEAR" and dim_span_2d > 1e-6:
+                    geom_meas = dim_span_2d
+                elif dim_type == "DIAMETER" and dim_span_2d > 1e-6:
+                    geom_meas = dim_span_2d
+                elif dim_type == "RADIUS" and dim_span_2d > 1e-6:
+                    geom_meas = dim_span_2d * 0.5
+                else:
+                    try:
+                        geom_meas = abs(float(entity.get_measurement()))
+                    except Exception:
+                        geom_meas = 0.0
+                if math.isfinite(geom_meas) and geom_meas > 1e-6:
+                    measured = geom_meas * dimlfac
+
+        if not math.isfinite(measured):
+            measured = 0.0
+
+        # Determine exact displayed decimal_places (override text -> block text -> dimadec/dimdec -> default)
+        has_explicit_override = bool(raw_text.strip() and "<>" not in raw_text)
+        override_num: Optional[float] = None
+        override_dec: Optional[int] = None
+        if has_explicit_override:
+            override_num, override_dec = _parse_rendered_numeric(
+                raw_text,
+                category=category,
+                is_critical_cpk=is_critical_cpk,
+            )
+
+        if has_explicit_override and override_dec is not None:
+            decimal_places = override_dec
+        elif block_dec is not None:
+            decimal_places = block_dec
+        elif category == "ANGULAR" and dimadec_val is not None:
+            decimal_places = dimadec_val
+        elif dimdec_val is not None:
+            decimal_places = dimdec_val
+        else:
+            decimal_places = 1 if category == "ANGULAR" else 2
+        decimal_places = max(0, min(6, int(decimal_places)))
+
+        # Parse exact true engineering nominal:
+        # - Explicit override text (no <>): trust parsed override value.
+        # - Associative dim (empty raw_text or contains <>): combine actual_measurement + dimlfac + block text.
         nominal = abs(measured)
-        if ((raw_text.strip() and "<>" not in raw_text) or nominal <= 1e-4) and stripped_no_cpk:
-            # Look for explicit numeric value in text (e.g. "C0.3", "M3", "Ø3.00 h6")
+        if has_explicit_override and override_num is not None and override_num > 1e-4:
+            nominal = override_num
+        elif has_explicit_override and stripped_no_cpk:
             if category == "CHAMFER":
                 mc = _RE_CHAMFER.search(stripped_no_cpk)
                 if mc:
@@ -1357,23 +1675,38 @@ class DxfParserV3:
                 mt = _RE_THREAD.search(stripped_no_cpk)
                 if mt:
                     nominal = float(mt.group(1))
+        elif block_num is not None and block_num > 1e-4:
+            round_tol = max(0.55 * (10.0 ** (-decimal_places)), 0.0055)
+            if nominal <= 1e-4:
+                nominal = block_num
+                if measured <= 1e-4:
+                    measured = block_num
+            elif abs(block_num - nominal) <= round_tol:
+                # Exact rounding match between actual_measurement and CAD-rendered block text
+                # (e.g. 28.3061 -> 28.31, 5.00029 -> 5.000, 104.4023 -> 104.40, 0.3003 -> 0.30)
+                nominal = block_num
+            elif abs(dimlfac - 1.0) > 1e-3 and abs(block_num - nominal * dimlfac) <= max(round_tol, 0.015 * block_num):
+                nominal = block_num
+                measured = block_num
             else:
-                # Strip tolerance substrings first so we don't grab tolerance as nominal
-                base_str = _RE_STACK.sub(" ", effective_raw)
-                base_str = _RE_SYM.sub(" ", base_str)
-                base_str = _RE_DUAL.sub(" ", base_str)
-                base_str = _clean_mtext(base_str)
-                if is_critical_cpk and m_cpk:
-                    base_str = _RE_CPK_MARKER.sub("", base_str).strip()
-                base_str = re.sub(r"^\d{1,2}\s*[-xX×*]\s*", "", base_str)
-                m_num = re.search(r"(\d+(?:\.\d+)?)", base_str)
-                if m_num:
-                    try:
-                        cand = float(m_num.group(1))
-                        if cand > 0:
-                            nominal = cand
-                    except Exception:
-                        pass
+                # Check standard CAD detail/viewport scale ratios (e.g. 2:1 detail view where
+                # raw modelspace span is 2x the CAD-rendered engineering nominal in *Dxxx)
+                ratio = nominal / block_num
+                for std_scale in (0.1, 0.125, 0.2, 0.25, 0.4, 0.5, 2.0, 2.5, 3.0, 4.0, 5.0, 8.0, 10.0):
+                    if abs(ratio - std_scale) <= 0.015 * std_scale:
+                        nominal = block_num
+                        measured = block_num
+                        break
+        elif nominal <= 1e-4 and stripped_no_cpk:
+            fallback_num, fallback_dec = _parse_rendered_numeric(
+                effective_raw,
+                category=category,
+                is_critical_cpk=is_critical_cpk,
+            )
+            if fallback_num is not None and fallback_num > 1e-4:
+                nominal = fallback_num
+                if fallback_dec is not None:
+                    decimal_places = max(0, min(6, int(fallback_dec)))
 
         if nominal <= 1e-4 or nominal > 50000.0:
             return None
@@ -1457,36 +1790,6 @@ class DxfParserV3:
             if tol_span > max(5.0, nominal * 0.5) and category != "ANGULAR":
                 return None
 
-        # Geometry points & 2D span
-        pts: Dict[str, List[float]] = {}
-        for attr in ("defpoint", "defpoint2", "defpoint3", "defpoint4", "defpoint5", "text_midpoint"):
-            xy = _pt_xy(getattr(entity.dxf, attr, None))
-            if xy is not None:
-                pts[attr] = [round(xy[0], 4), round(xy[1], 4)]
-
-        dim_angle_deg: Optional[float] = None
-        dim_span_2d = 0.0
-        if "defpoint2" in pts and "defpoint3" in pts and dim_type in ("LINEAR", "ALIGNED"):
-            dx = pts["defpoint3"][0] - pts["defpoint2"][0]
-            dy = pts["defpoint3"][1] - pts["defpoint2"][1]
-            # Respect dimension rotation angle if LINEAR (horizontal/vertical projection)
-            rot = float(getattr(entity.dxf, "angle", 0.0) or 0.0) % 180.0
-            if dim_type == "LINEAR":
-                rad = math.radians(rot)
-                ux, uy = math.cos(rad), math.sin(rad)
-                dim_span_2d = abs(dx * ux + dy * uy)
-                dim_angle_deg = round(rot, 1)
-            else:
-                dim_span_2d = math.hypot(dx, dy)
-                if dim_span_2d > 1e-5:
-                    dim_angle_deg = round(math.degrees(math.atan2(dy, dx)) % 180.0, 1)
-        elif "defpoint" in pts and "defpoint4" in pts and dim_type in ("DIAMETER", "RADIUS"):
-            dx = pts["defpoint4"][0] - pts["defpoint"][0]
-            dy = pts["defpoint4"][1] - pts["defpoint"][1]
-            dim_span_2d = math.hypot(dx, dy)
-            if dim_type == "RADIUS":
-                dim_span_2d *= 2.0
-
         # If dim_span_2d couldn't be computed cleanly, approximate with nominal / dimlfac
         if dim_span_2d < 1e-4:
             dim_span_2d = nominal / max(1e-4, dimlfac)
@@ -1557,6 +1860,8 @@ class DxfParserV3:
             cpk_symbol=cpk_symbol,
             text_bbox=text_bbox,
             dim_text_height=round(dim_text_h, 4),
+            dim_orientation=dim_orientation,
+            decimal_places=decimal_places,
         )
 
     # ------------------------------------------------------------------
@@ -1787,8 +2092,11 @@ class DxfParserV3:
                 if pt is not None:
                     gdt_pts.append(pt)
 
-        # Build candidate (distance, marker_idx, dim_idx) pairs and greedily assign 1-to-1
-        candidate_pairs: List[Tuple[float, int, int]] = []
+        # Build candidate (cost, marker_idx, dim_idx) pairs with text-axis alignment
+        # and solve globally optimal 1-to-1 bipartite matching (Hungarian) per connected component
+        # so tightly stacked parallel/columnar dimensions never swap CPK numbers.
+        adj_edges: Dict[Tuple[int, int], float] = {}
+        marker_max_cost: Dict[int, float] = {}
         for mi, (mx, my, kind, lbl, sym_sz) in enumerate(dedup_markers):
             gdt_min_d = min((math.hypot(mx - gx, my - gy) for gx, gy in gdt_pts), default=1e9)
             for di, dim in enumerate(dims):
@@ -1819,18 +2127,133 @@ class DxfParserV3:
                     # Skip if a GD&T frame sits much closer to this symbol than the dimension text box
                     if gdt_min_d < max(12.0, 3.0 * sym_sz) and gdt_min_d * 1.15 < d_box:
                         continue
-                    # Score combines distance to text box edge (primary) + small tie-break on text midpoint
-                    score = d_box + 0.15 * d_mid
-                    candidate_pairs.append((score, mi, di))
+                    # Text-axis perpendicular alignment penalty:
+                    # Horizontal dim text expects balloons on the same Y row; vertical dim text on the same X column.
+                    perp_pen = 0.0
+                    if dim.text_bbox is not None:
+                        bx0, by0, bx1, by1 = dim.text_bbox
+                        bw = max(1e-4, bx1 - bx0)
+                        bh = max(1e-4, by1 - by0)
+                        if bw >= 1.35 * bh:
+                            perp_pen = 0.65 * abs(my - (by0 + by1) * 0.5)
+                        elif bh >= 1.35 * bw:
+                            perp_pen = 0.65 * abs(mx - (bx0 + bx1) * 0.5)
+                    cost = d_box + 0.12 * d_mid + perp_pen
+                    adj_edges[(mi, di)] = cost
+                    lim_c = max_box_r + 0.12 * max_mid_r + 0.65 * max_mid_r + 10.0
+                    if lim_c > marker_max_cost.get(mi, 0.0):
+                        marker_max_cost[mi] = lim_c
 
-        candidate_pairs.sort(key=lambda item: item[0])
-        used_markers: set[int] = set()
-        used_dims: set[int] = set()
-        for _, mi, di in candidate_pairs:
-            if mi in used_markers or di in used_dims:
+        if not adj_edges:
+            return
+
+        # Connected-component decomposition of the bipartite graph
+        m_to_d: Dict[int, List[int]] = {}
+        d_to_m: Dict[int, List[int]] = {}
+        for mi, di in adj_edges:
+            m_to_d.setdefault(mi, []).append(di)
+            d_to_m.setdefault(di, []).append(mi)
+
+        def _hungarian_min_assign(cost_mat: List[List[float]]) -> List[int]:
+            """Exact O(n^3) Kuhn-Munkres assignment for rectangular matrix (rows <= cols).
+            Returns col_for_row[r] for each row r in 0..n_rows-1.
+            """
+            n_r = len(cost_mat)
+            n_c = len(cost_mat[0])
+            u = [0.0] * (n_r + 1)
+            v = [0.0] * (n_c + 1)
+            p = [0] * (n_c + 1)
+            way = [0] * (n_c + 1)
+            for i in range(1, n_r + 1):
+                p[0] = i
+                j0 = 0
+                minv = [float("inf")] * (n_c + 1)
+                used = [False] * (n_c + 1)
+                while True:
+                    used[j0] = True
+                    i0 = p[j0]
+                    delta = float("inf")
+                    j1 = 0
+                    row_i0 = cost_mat[i0 - 1]
+                    for j in range(1, n_c + 1):
+                        if not used[j]:
+                            cur = row_i0[j - 1] - u[i0] - v[j]
+                            if cur < minv[j]:
+                                minv[j] = cur
+                                way[j] = j0
+                            if minv[j] < delta:
+                                delta = minv[j]
+                                j1 = j
+                    for j in range(n_c + 1):
+                        if used[j]:
+                            u[p[j]] += delta
+                            v[j] -= delta
+                        else:
+                            minv[j] -= delta
+                    j0 = j1
+                    if p[j0] == 0:
+                        break
+                while True:
+                    j1 = way[j0]
+                    p[j0] = p[j1]
+                    j0 = j1
+                    if j0 == 0:
+                        break
+            ans = [-1] * n_r
+            for j in range(1, n_c + 1):
+                if p[j] > 0:
+                    ans[p[j] - 1] = j - 1
+            return ans
+
+        visited_m: set[int] = set()
+        matched_pairs: List[Tuple[int, int]] = []
+        for start_m in sorted(m_to_d.keys()):
+            if start_m in visited_m:
                 continue
-            used_markers.add(mi)
-            used_dims.add(di)
+            comp_m: List[int] = []
+            comp_d_set: set[int] = set()
+            queue_m = [start_m]
+            visited_m.add(start_m)
+            while queue_m:
+                cm = queue_m.pop()
+                comp_m.append(cm)
+                for cd in m_to_d.get(cm, ()):
+                    if cd not in comp_d_set:
+                        comp_d_set.add(cd)
+                        for nm in d_to_m.get(cd, ()):
+                            if nm not in visited_m:
+                                visited_m.add(nm)
+                                queue_m.append(nm)
+            comp_m.sort()
+            comp_d = sorted(comp_d_set)
+            # Fast path for singleton component
+            if len(comp_m) == 1:
+                mi0 = comp_m[0]
+                best_di = min(comp_d, key=lambda d_i: adj_edges[(mi0, d_i)])
+                matched_pairs.append((mi0, best_di))
+                continue
+            # Build matrix with n_m rows and (n_d + n_m) cols so any marker can remain
+            # unmatched at cost = unmatched_sentinel instead of forcing an invalid far match.
+            n_m = len(comp_m)
+            n_d = len(comp_d)
+            sentinel = max(marker_max_cost.get(m_i, 100.0) for m_i in comp_m) * 2.0
+            forbid = sentinel * 10.0
+            mat: List[List[float]] = []
+            for r_i, mi_v in enumerate(comp_m):
+                row = [adj_edges.get((mi_v, di_v), forbid) for di_v in comp_d]
+                # Dummy unmatched columns (only own dummy column costs sentinel)
+                dummy = [forbid] * n_m
+                dummy[r_i] = sentinel
+                mat.append(row + dummy)
+            assign = _hungarian_min_assign(mat)
+            for r_i, col_i in enumerate(assign):
+                if 0 <= col_i < n_d:
+                    mi_v = comp_m[r_i]
+                    di_v = comp_d[col_i]
+                    if (mi_v, di_v) in adj_edges:
+                        matched_pairs.append((mi_v, di_v))
+
+        for mi, di in matched_pairs:
             _, _, kind, lbl, _ = dedup_markers[mi]
             dim = dims[di]
             dim.is_critical_cpk = True
@@ -2044,7 +2467,9 @@ class DxfParserV3:
             m_ch = re_chamfer_txt.match(txt)
             if m_ch:
                 pat_cnt = int(m_ch.group(1)) if m_ch.group(1) else 1
-                val = float(m_ch.group(2) or m_ch.group(3))
+                ch_str = str(m_ch.group(2) or m_ch.group(3))
+                val = float(ch_str)
+                ch_dec = len(ch_str.split(".")[1]) if "." in ch_str else 0
                 if 0.03 <= val <= 15.0 and round(val, 2) not in existing_chamfers and ("CHAMFER", round(val, 2)) not in seen_local:
                     seen_local.add(("CHAMFER", round(val, 2)))
                     out.append(
@@ -2072,6 +2497,8 @@ class DxfParserV3:
                             points={"text_midpoint": [round(t.x, 4), round(t.y, 4)]},
                             dim_angle_deg=None,
                             dim_span_2d=round(val, 4),
+                            dim_orientation="ALIGNED",
+                            decimal_places=max(0, min(6, ch_dec)),
                         )
                     )
                 continue
@@ -2082,7 +2509,9 @@ class DxfParserV3:
             m_rad = re_radius_txt.match(txt)
             if m_rad:
                 pat_cnt = int(m_rad.group(1)) if m_rad.group(1) else 1
-                val = float(m_rad.group(2))
+                rad_str = str(m_rad.group(2))
+                val = float(rad_str)
+                rad_dec = len(rad_str.split(".")[1]) if "." in rad_str else 0
                 if 0.03 <= val <= 50.0 and round(val, 2) not in existing_radii and ("RADIUS", round(val, 2)) not in seen_local:
                     seen_local.add(("RADIUS", round(val, 2)))
                     out.append(
@@ -2110,6 +2539,8 @@ class DxfParserV3:
                             points={"text_midpoint": [round(t.x, 4), round(t.y, 4)]},
                             dim_angle_deg=None,
                             dim_span_2d=round(val * 2.0, 4),
+                            dim_orientation="RADIUS",
+                            decimal_places=max(0, min(6, rad_dec)),
                         )
                     )
                 continue

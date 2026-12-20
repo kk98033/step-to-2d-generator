@@ -397,6 +397,14 @@ export interface V3RenderResult {
     centerline_count: number;
     dashed_hidden_linetype: boolean;
     circle_arc_entity_count: number;
+    gates_passed_count?: number;
+    gates_total?: number;
+    unanchored_extline_count?: number;
+    void_leader_count?: number;
+    collinear_dim_overlap_count?: number;
+    dim_text_overlap_count?: number;
+    orphan_detail_count?: number;
+    scale_collapse_detected?: boolean;
   };
 }
 
@@ -703,6 +711,9 @@ export async function renderV3Drawing(
 
 export interface V4LabInfoResponse {
   engine_edition: string;
+  v5_engine_active?: boolean;
+  engine_version?: string;
+  audit_gates_total?: number;
   sandbox_isolated: boolean;
   db_name: string;
   db_drawings_count: number;

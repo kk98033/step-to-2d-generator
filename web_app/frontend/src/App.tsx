@@ -5087,9 +5087,9 @@ function App() {
           <ShieldCheck size={15} color="#60a5fa" />
           <span className="system-session-label" style={{ color: '#737373' }}>工程師工作階段</span>
           <span style={{ border: '1px solid #3a3a3a', background: '#1f1f1f', padding: '2px 6px', color: user.role === 'ADMIN' ? '#93c5fd' : '#cbd5e1' }}>{user.role}</span>
-          {v4LabInfo?.engine_edition === 'V4_LAB' && (
+          {(v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
             <span
-              title={`V4 實驗沙盒 · 隔離=${v4LabInfo.sandbox_isolated ? '是' : '否'} · 圖庫=${v4LabInfo.db_drawings_count} · BOM=${v4LabInfo.bom_non_blind_count}`}
+              title={`${v4LabInfo.v5_engine_active ? 'V5.0 通用工程圖引擎實驗沙盒' : 'V4 實驗沙盒'} · 隔離=${v4LabInfo.sandbox_isolated ? '是' : '否'} · DB=${v4LabInfo.db_name} · 圖庫=${v4LabInfo.db_drawings_count} · BOM=${v4LabInfo.bom_non_blind_count}`}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -5106,7 +5106,7 @@ function App() {
               }}
             >
               <FlaskConical size={12} />
-              <span>V4 LAB</span>
+              <span>{v4LabInfo.v5_engine_active ? 'V5 LAB' : 'V4 LAB'}</span>
               {v4LabInfo.sandbox_isolated && (
                 <span
                   style={{

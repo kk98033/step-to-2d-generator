@@ -2,6 +2,7 @@ param(
     [int]$Port = 8004,
     [string]$WorkspaceName = "exp_v4_sandbox",
     [string]$ReferenceDxfDir = "",
+    [string]$HistDbName = "",
     [switch]$ResetRuntime
 )
 
@@ -20,7 +21,13 @@ $OutputDir = Join-Path $SandboxRoot "output"
 $IdentityDbPath = Join-Path $SandboxRoot "v4_lab_identity.db"
 $IdentityDbUri = $IdentityDbPath.Replace("\", "/")
 $PersonalDb = Join-Path $SandboxRoot "v4_personal_memory.db"
-$HistDb = Join-Path $SandboxRoot "v4_historical_tolerances.db"
+if (-not [string]::IsNullOrWhiteSpace($HistDbName)) {
+    $HistDb = Join-Path $SandboxRoot $HistDbName
+} elseif (Test-Path (Join-Path $SandboxRoot "v5_historical_tolerances.db")) {
+    $HistDb = Join-Path $SandboxRoot "v5_historical_tolerances.db"
+} else {
+    $HistDb = Join-Path $SandboxRoot "v4_historical_tolerances.db"
+}
 $NotesStats = Join-Path $SandboxRoot "notes_corpus_stats.json"
 
 if ($ResetRuntime) {

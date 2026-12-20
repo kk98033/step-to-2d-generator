@@ -16,6 +16,7 @@ hard-locked retrieval_eligible=False), this module:
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from drawing_v3_aag.historical_v3.dxf_parser_v3 import (
     DrawingContextV3,
     ParsedDimensionV3,
+    _clean_mtext,
 )
 
 Point2D = Tuple[float, float]
@@ -65,8 +67,13 @@ class View2D:
     has_section_label: bool = False
     section_inference: str = ""
     is_detail: bool = False
+    is_auxiliary: bool = False
+    is_iso: bool = False
+    oblique_ratio: float = 0.0
+    aux_label: str = ""
+    aux_frame_bbox: Optional[BBox2D] = None
     is_end_view: bool = False
-    view_type: str = "front"  # front | back | top | bottom | left | right | section | detail
+    view_type: str = "front"  # front | back | top | bottom | left | right | section | detail | auxiliary | iso
     dominant_circle_r: float = 0.0
     dominant_circle_center: Optional[Point2D] = None
     silhouette_profile: Dict[str, Any] = field(default_factory=dict)
@@ -130,9 +137,38 @@ class Geometry2DInferV3:
     )
     COSMETIC_HATCH_LAYER_TOKENS = (
         "dim", "標註", "标注", "尺寸", "note", "notes", "paint", "coat", "烤漆", "塗裝", "涂装",
+        "ecn", "rev",
     )
     COATING_CALLOUT_TOKENS = (
+        # Paint / coating / plating
         "烤漆", "噴塗", "喷涂", "無鹵", "无卤", "不烤漆", "塗裝", "涂装", "溢漆", "paint", "coat",
+        # Thermal grease / TIM / pad / adhesive
+        "grease", "散熱膏", "散热膏", "導熱膏", "导热膏", "矽脂", "硅脂",
+        "導熱墊", "导热垫", "thermal pad", "thermal grease",
+        # Test DIE / heater / heat zone / cooling zone
+        "測試die", "测试die", "test die", "heater", "加熱塊", "加热块",
+        "加熱區", "加热区", "散熱區", "散热区", "加熱瓦數", "加热瓦数", "發熱源", "熱源",
+        # Non-weld / label / barcode / tape / foam / mylar cosmetic regions
+        "不銲接", "不焊接", "不焊", "條碼", "条码", "barcode",
+        "標籤", "标签", "貼紙", "贴纸", "泡棉", "麥拉", "麦拉", "mylar", "膠帶", "胶带", "背膠",
+    )
+    _RE_COSMETIC_WORD = re.compile(r"\b(?:die|tim|grease|heater|paint|coat|mylar|barcode|foam|tape)\b", re.IGNORECASE)
+    SPEC_TABLE_KEYWORDS = (
+        "performance test", "test condition", "test criteria", "heater",
+        "cooling length", "test time", "test room", "heat area", "working temperature",
+        "wopking temperature",  # common typo in company spec tables
+        "parts list", "bill of material", "bom", "item no", "part no", "part name",
+        "specification", "thermal resistance", "spec table", "inspection table",
+        "規格表", "測試條件", "測試標準", "零件表", "材料表", "性能測試", "性能表",
+        "檢測項目", "檢驗項目", "電氣規格", "風扇規格", "特性表", "熱阻",
+    )
+    _RE_AUX_LABEL = re.compile(
+        r"(?:輔助視圖|辅助视图|斜向(?:輔助)?視圖|斜向(?:辅助)?视图|參考視圖|参考视图|AUXILIARY(?:\s+VIEW)?|AUX\.?\s*VIEW)",
+        re.IGNORECASE,
+    )
+    _RE_BOXED_DETAIL_LABEL = re.compile(
+        r"(?:扣[點点]位置|測試\s*DIE|测试\s*DIE|DIE\s*尺寸|局部放大|放大[圖图]|局部視圖|局部视图|局部詳圖|局部详图|詳圖|详图|位置[圖图]|DETAIL(?:\s+[A-Z0-9]{1,2})?)",
+        re.IGNORECASE,
     )
     MAX_INSERT_DEPTH = 4
     MAX_ENTITIES_PER_BLOCK = 4000
@@ -150,6 +186,12 @@ class Geometry2DInferV3:
         self.hatches: List[Hatch2D] = []
         self.hatch_bboxes: List[BBox2D] = []
         self.views: List[View2D] = []
+        self.auxiliary_views: List[View2D] = []
+        self.spec_tables: List[Dict[str, Any]] = []
+        self.stepped_section_specs: List[Dict[str, Any]] = []
+        self._sheet_texts: List[Tuple[str, float, float, str]] = []
+        self._sheet_leaders: List[List[Point2D]] = []
+        self._closed_rect_boxes: List[Tuple[BBox2D, int, str]] = []
         self._dim_records: List[Dict[str, Any]] = self._collect_dim_records(msp, dims)
         self._dim_anchor_groups: List[List[Point2D]] = [
             rec["anchors"] for rec in self._dim_records if rec["anchors"]
@@ -164,8 +206,13 @@ class Geometry2DInferV3:
             "has_left": False,
             "has_right": False,
             "has_section": False,
+            "has_auxiliary": False,
+            "has_stepped_section": False,
             "is_all_faces_housing": False,
             "view_bboxes": [],
+            "spec_tables": [],
+            "auxiliary_views": [],
+            "stepped_section_spec": [],
         }
         self._grid: Dict[Tuple[int, int], List[int]] = defaultdict(list)
         self._cell_size: float = 10.0
@@ -175,6 +222,7 @@ class Geometry2DInferV3:
         self._build_spatial_index()
         self._cluster_views()
         self._classify_view_topology()
+        self._extract_stepped_section_specs(msp)
         self._tag_process_callouts_with_views()
 
     @classmethod
@@ -842,11 +890,79 @@ class Geometry2DInferV3:
                 sheet_xs.extend([bb[0], bb[2]])
                 sheet_ys.extend([bb[1], bb[3]])
 
+        excl_text_boxes = [
+            bb for bb in (
+                self.ctx.title_block_bbox,
+                getattr(self.ctx, "revision_table_bbox", None),
+                getattr(self.ctx, "notes_bbox", None),
+                getattr(self.ctx, "general_tol_bbox", None),
+                getattr(self.ctx, "legend_table_bbox", None),
+            )
+            if bb is not None
+        ]
+
         for e in msp:
             t = e.dxftype()
             if t == "INSERT":
                 inserts.append(e)
                 continue
+            if t in ("MTEXT", "TEXT"):
+                try:
+                    t_lay = str(getattr(e.dxf, "layer", "") or "")
+                    if t_lay not in excluded_layers:
+                        pt = getattr(e.dxf, "insert", None)
+                        raw_s = str(e.text if (t == "MTEXT" and hasattr(e, "text")) else getattr(e.dxf, "text", "") or "")
+                        clean_s = _clean_mtext(raw_s)
+                        if pt is not None and clean_s:
+                            tx, ty = float(pt.x), float(pt.y)
+                            if not any(_bbox_contains(eb, tx, ty, pad=0.5) for eb in excl_text_boxes):
+                                self._sheet_texts.append((clean_s, tx, ty, t_lay))
+                except Exception:
+                    pass
+            elif t == "LEADER":
+                try:
+                    verts = [(float(v[0]), float(v[1])) for v in e.vertices]
+                    if len(verts) >= 2:
+                        self._sheet_leaders.append(verts)
+                except Exception:
+                    pass
+            elif t in ("LWPOLYLINE", "POLYLINE"):
+                try:
+                    is_cl = bool(getattr(e, "closed", False) if t == "LWPOLYLINE" else getattr(e, "is_closed", False))
+                    pts_p = (
+                        [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
+                        if t == "LWPOLYLINE"
+                        else [(float(p[0]), float(p[1])) for p in e.points()]
+                    )
+                    # De-duplicate consecutive identical points (and closing duplicate)
+                    uniq_p: List[Point2D] = []
+                    for pt_c in pts_p:
+                        if not uniq_p or math.hypot(pt_c[0] - uniq_p[-1][0], pt_c[1] - uniq_p[-1][1]) > 1e-3:
+                            uniq_p.append(pt_c)
+                    if len(uniq_p) >= 2 and math.hypot(uniq_p[0][0] - uniq_p[-1][0], uniq_p[0][1] - uniq_p[-1][1]) <= 1e-3:
+                        uniq_p.pop()
+                        is_cl = True
+                    if is_cl and len(uniq_p) == 4:
+                        xs_r = [p[0] for p in uniq_p]
+                        ys_r = [p[1] for p in uniq_p]
+                        rw = max(xs_r) - min(xs_r)
+                        rh = max(ys_r) - min(ys_r)
+                        if rw >= 10.0 and rh >= 10.0:
+                            all_ortho = True
+                            for ia in range(4):
+                                pa = uniq_p[ia]
+                                pb = uniq_p[(ia + 1) % 4]
+                                ddx = abs(pb[0] - pa[0])
+                                ddy = abs(pb[1] - pa[1])
+                                if min(ddx, ddy) > max(0.5, 0.02 * max(ddx, ddy)):
+                                    all_ortho = False
+                                    break
+                            if all_ortho:
+                                r_col = int(getattr(e.dxf, "color", 256) or 256)
+                                r_lay = str(getattr(e.dxf, "layer", "") or "")
+                                self._closed_rect_boxes.append(((min(xs_r), min(ys_r), max(xs_r), max(ys_r)), r_col, r_lay))
+                except Exception:
+                    pass
             rb = self._entity_raw_bbox(e)
             if rb is not None:
                 sheet_xs.extend([rb[0], rb[2]])
@@ -1259,15 +1375,544 @@ class Geometry2DInferV3:
         return out
 
     # ------------------------------------------------------------------
-    # 2. Fast View Clustering
+    # 2. Fast View Clustering (with Auxiliary Box & Spec Table Guards)
     # ------------------------------------------------------------------
+
+    @classmethod
+    def _is_cosmetic_callout_text(cls, txt: str) -> bool:
+        if not txt:
+            return False
+        low = txt.lower()
+        if any(tok in low for tok in cls.COATING_CALLOUT_TOKENS):
+            return True
+        return bool(cls._RE_COSMETIC_WORD.search(txt))
+
+    def _find_4line_enclosing_rect(
+        self,
+        lx: float,
+        ly: float,
+        part_w: float,
+        part_h: float,
+    ) -> Optional[BBox2D]:
+        """Fallback detector for an auxiliary framing box drawn as 4 separate orthogonal LINEs."""
+        h_lines: List[Tuple[float, float, float]] = []  # (y, x0, x1)
+        v_lines: List[Tuple[float, float, float]] = []  # (x, y0, y1)
+        for g in self.geoms:
+            if g.is_center or g.kind != "LINE" or g.p1 is None or g.p2 is None:
+                continue
+            dx = abs(g.p2[0] - g.p1[0])
+            dy = abs(g.p2[1] - g.p1[1])
+            if dy <= max(0.5, 0.015 * g.length) and dx >= 15.0:
+                h_lines.append(((g.p1[1] + g.p2[1]) * 0.5, g.bbox[0], g.bbox[2]))
+            elif dx <= max(0.5, 0.015 * g.length) and dy >= 15.0:
+                v_lines.append(((g.p1[0] + g.p2[0]) * 0.5, g.bbox[1], g.bbox[3]))
+
+        # Candidate horizontal edges spanning lx above and below ly
+        h_below = [h for h in h_lines if h[0] < ly and h[1] - 2.0 <= lx <= h[2] + 2.0]
+        h_above = [h for h in h_lines if h[0] > ly and h[1] - 2.0 <= lx <= h[2] + 2.0]
+        best_bb: Optional[BBox2D] = None
+        best_area = 1e18
+        for yb, xb0, xb1 in h_below:
+            for yt, xt0, xt1 in h_above:
+                if abs(xb0 - xt0) > 3.0 or abs(xb1 - xt1) > 3.0:
+                    continue
+                bx0, bx1 = min(xb0, xt0), max(xb1, xt1)
+                bw, bh = bx1 - bx0, yt - yb
+                if bw < 15.0 or bh < 15.0:
+                    continue
+                if bw > 0.78 * part_w and bh > 0.78 * part_h:
+                    continue
+                has_left = any(
+                    abs(vx - bx0) <= 3.0 and vy0 <= yb + 3.0 and vy1 >= yt - 3.0
+                    for vx, vy0, vy1 in v_lines
+                )
+                has_right = any(
+                    abs(vx - bx1) <= 3.0 and vy0 <= yb + 3.0 and vy1 >= yt - 3.0
+                    for vx, vy0, vy1 in v_lines
+                )
+                if has_left and has_right:
+                    area = bw * bh
+                    if area < best_area:
+                        best_area = area
+                        best_bb = (bx0, yb, bx1, yt)
+        return best_bb
+
+    def _detect_auxiliary_boxes(
+        self,
+        part_w: float,
+        part_h: float,
+    ) -> Tuple[List[Dict[str, Any]], set[int]]:
+        """Detect boxed auxiliary views AND boxed special details (e.g. '輔助視圖', 'AUXILIARY',
+        '扣点位置', '測試DIE尺寸與備註', 'DETAIL', '局部放大', '參考視圖').
+
+        Returns (aux_boxes_meta, frame_edge_geom_indices) so framing edges can be excluded
+        before clustering and internal disconnected clusters split cleanly into auxiliary_views
+        without contaminating standard orthographic left/right/top/bottom views.
+        """
+        aux_labels: List[Tuple[str, float, float, str, str]] = []
+        for txt, tx, ty, lay in self._sheet_texts:
+            if self._RE_AUX_LABEL.search(txt):
+                aux_labels.append((txt, tx, ty, lay, "auxiliary"))
+            elif self._RE_BOXED_DETAIL_LABEL.search(txt):
+                aux_labels.append((txt, tx, ty, lay, "detail"))
+        if not aux_labels:
+            return [], set()
+
+        aux_boxes: List[Dict[str, Any]] = []
+        frame_geom_idxs: set[int] = set()
+        used_boxes: List[BBox2D] = []
+        part_area = max(1e-4, part_w * part_h)
+
+        for txt, lx, ly, _lay, box_kind in aux_labels:
+            # Prefer tightest closed 4-vertex orthogonal LWPOLYLINE/POLYLINE enclosing the label
+            best_bb: Optional[BBox2D] = None
+            best_col = 256
+            best_area = 1e18
+            for pad_try in (4.0, 10.0):
+                for bb, col, _blay in self._closed_rect_boxes:
+                    bw = bb[2] - bb[0]
+                    bh = bb[3] - bb[1]
+                    if bw > 0.78 * part_w and bh > 0.78 * part_h:
+                        continue
+                    area = bw * bh
+                    if area > 0.55 * part_area or area < 120.0:
+                        continue
+                    if _bbox_contains(bb, lx, ly, pad=pad_try):
+                        if area < best_area:
+                            best_area = area
+                            best_bb = bb
+                            best_col = col
+                if best_bb is not None:
+                    break
+
+            if best_bb is None:
+                best_bb = self._find_4line_enclosing_rect(lx, ly, part_w, part_h)
+                best_col = 256
+                if best_bb is not None:
+                    bw0 = best_bb[2] - best_bb[0]
+                    bh0 = best_bb[3] - best_bb[1]
+                    if (bw0 * bh0) > 0.55 * part_area or (bw0 * bh0) < 120.0:
+                        best_bb = None
+
+            if best_bb is None:
+                continue
+
+            if any(
+                abs(best_bb[0] - ub[0]) < 2.0 and abs(best_bb[1] - ub[1]) < 2.0
+                and abs(best_bb[2] - ub[2]) < 2.0 and abs(best_bb[3] - ub[3]) < 2.0
+                for ub in used_boxes
+            ):
+                continue
+
+            bx0, by0, bx1, by1 = best_bb
+            bw = max(1e-4, bx1 - bx0)
+            bh = max(1e-4, by1 - by0)
+            edge_tol = max(0.6, 0.006 * max(bw, bh))
+            inner_pad = max(1.0, min(4.0, 0.015 * min(bw, bh)))
+
+            # Identify framing edge geoms and confirm distinct internal geometry exists inside
+            box_edge_idxs: set[int] = set()
+            inner_count = 0
+            for gi, g in enumerate(self.geoms):
+                if g.is_center:
+                    continue
+                if g.kind == "LINE" and g.p1 is not None and g.p2 is not None:
+                    dx = abs(g.p2[0] - g.p1[0])
+                    dy = abs(g.p2[1] - g.p1[1])
+                    on_h_edge = (
+                        dy <= edge_tol
+                        and dx >= 0.40 * bw
+                        and (abs(g.bbox[1] - by0) <= edge_tol or abs(g.bbox[1] - by1) <= edge_tol)
+                        and g.bbox[0] >= bx0 - edge_tol
+                        and g.bbox[2] <= bx1 + edge_tol
+                    )
+                    on_v_edge = (
+                        dx <= edge_tol
+                        and dy >= 0.40 * bh
+                        and (abs(g.bbox[0] - bx0) <= edge_tol or abs(g.bbox[0] - bx1) <= edge_tol)
+                        and g.bbox[1] >= by0 - edge_tol
+                        and g.bbox[3] <= by1 + edge_tol
+                    )
+                    if on_h_edge or on_v_edge:
+                        box_edge_idxs.add(gi)
+                        continue
+                gcx = (g.bbox[0] + g.bbox[2]) * 0.5
+                gcy = (g.bbox[1] + g.bbox[3]) * 0.5
+                if (
+                    (bx0 + inner_pad) <= gcx <= (bx1 - inner_pad)
+                    and (by0 + inner_pad) <= gcy <= (by1 - inner_pad)
+                ):
+                    inner_count += 1
+
+            if inner_count < 4:
+                continue
+
+            used_boxes.append(best_bb)
+            frame_geom_idxs |= box_edge_idxs
+            aux_boxes.append(
+                {
+                    "bbox": best_bb,
+                    "label": txt.strip(),
+                    "box_kind": box_kind,
+                    "label_pos": [round(lx, 2), round(ly, 2)],
+                    "color": best_col,
+                }
+            )
+
+        return aux_boxes, frame_geom_idxs
+
+    def _cluster_auxiliary_box(
+        self,
+        aux_box: Dict[str, Any],
+        inside_idxs: List[int],
+    ) -> List[View2D]:
+        """Split disconnected internal geometry clusters inside a boxed auxiliary view."""
+        if not inside_idxs:
+            return []
+        bx0, by0, bx1, by1 = aux_box["bbox"]
+        aux_span = max(10.0, max(bx1 - bx0, by1 - by0))
+        aux_vc = max(0.6, min(1.8, aux_span * 0.008))
+
+        cell_to_geoms: Dict[Tuple[int, int], List[int]] = defaultdict(list)
+        for idx in inside_idxs:
+            g = self.geoms[idx]
+            if g.is_center:
+                continue
+            if g.kind == "LINE" and g.p1 is not None and g.p2 is not None:
+                # Rasterize along true segment ink (not full diagonal bbox) so bent projections don't bridge
+                n_steps = max(1, min(128, int(math.ceil(g.length / max(aux_vc * 0.5, 0.25)))))
+                x1, y1 = g.p1
+                x2, y2 = g.p2
+                seen_cells: set[Tuple[int, int]] = set()
+                for k in range(n_steps + 1):
+                    t = k / n_steps
+                    cx_p = x1 + (x2 - x1) * t
+                    cy_p = y1 + (y2 - y1) * t
+                    cell = (int(math.floor(cx_p / aux_vc)), int(math.floor(cy_p / aux_vc)))
+                    if cell not in seen_cells:
+                        seen_cells.add(cell)
+                        cell_to_geoms[cell].append(idx)
+            elif g.kind == "CIRCLE" and g.center is not None and g.radius > 0.0:
+                n_perim = max(12, min(64, int(math.ceil((2.0 * math.pi * g.radius) / max(aux_vc * 0.75, 0.25)))))
+                cx_g, cy_g = g.center
+                r_g = g.radius
+                seen_cells = set()
+                for k in range(n_perim):
+                    ang = (2.0 * math.pi * k) / n_perim
+                    cell = (
+                        int(math.floor((cx_g + r_g * math.cos(ang)) / aux_vc)),
+                        int(math.floor((cy_g + r_g * math.sin(ang)) / aux_vc)),
+                    )
+                    if cell not in seen_cells:
+                        seen_cells.add(cell)
+                        cell_to_geoms[cell].append(idx)
+            else:
+                x0, y0, x1, y1 = g.bbox
+                gx0, gy0 = int(math.floor(x0 / aux_vc)), int(math.floor(y0 / aux_vc))
+                gx1, gy1 = int(math.floor(x1 / aux_vc)), int(math.floor(y1 / aux_vc))
+                if (gx1 - gx0 + 1) * (gy1 - gy0 + 1) <= 800:
+                    for gx in range(gx0, gx1 + 1):
+                        for gy in range(gy0, gy1 + 1):
+                            cell_to_geoms[(gx, gy)].append(idx)
+
+        visited: set[Tuple[int, int]] = set()
+        raw_aux: List[View2D] = []
+        for cell in list(cell_to_geoms.keys()):
+            if cell in visited:
+                continue
+            stack = [cell]
+            visited.add(cell)
+            comp: set[int] = set()
+            while stack:
+                cx, cy = stack.pop()
+                comp.update(cell_to_geoms[(cx, cy)])
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        nb = (cx + dx, cy + dy)
+                        if nb not in visited and nb in cell_to_geoms:
+                            visited.add(nb)
+                            stack.append(nb)
+            if len(comp) < 3:
+                continue
+            idxs = sorted(comp)
+            ax0 = min(self.geoms[i].bbox[0] for i in idxs)
+            ay0 = min(self.geoms[i].bbox[1] for i in idxs)
+            ax1 = max(self.geoms[i].bbox[2] for i in idxs)
+            ay1 = max(self.geoms[i].bbox[3] for i in idxs)
+            if max(ax1 - ax0, ay1 - ay0) < max(3.0, aux_span * 0.04):
+                continue
+            is_det_box = str(aux_box.get("box_kind") or "auxiliary") == "detail"
+            raw_aux.append(
+                View2D(
+                    view_id="",
+                    bbox=(ax0, ay0, ax1, ay1),
+                    geom_indices=idxs,
+                    is_auxiliary=True,
+                    is_detail=is_det_box,
+                    aux_label=str(aux_box.get("label") or ""),
+                    aux_frame_bbox=aux_box["bbox"],
+                    view_type="detail" if is_det_box else "auxiliary",
+                )
+            )
+
+        # Merge ONLY genuinely contained internal features (overlap >= 45% of smaller bbox area),
+        # never two disconnected auxiliary projections whose bboxes merely graze at a corner!
+        raw_aux.sort(key=lambda v: -(v.width * v.height))
+        merged_aux: List[View2D] = list(raw_aux)
+        changed = True
+        while changed and len(merged_aux) > 1:
+            changed = False
+            next_list: List[View2D] = []
+            for rv in merged_aux:
+                absorbed = False
+                for mv in next_list:
+                    ox = max(0.0, min(mv.bbox[2], rv.bbox[2]) - max(mv.bbox[0], rv.bbox[0]))
+                    oy = max(0.0, min(mv.bbox[3], rv.bbox[3]) - max(mv.bbox[1], rv.bbox[1]))
+                    ov_area = ox * oy
+                    min_area = max(1e-4, min(mv.width * mv.height, rv.width * rv.height))
+                    if ov_area >= 0.45 * min_area:
+                        mv.geom_indices.extend(rv.geom_indices)
+                        mv.bbox = (
+                            min(mv.bbox[0], rv.bbox[0]),
+                            min(mv.bbox[1], rv.bbox[1]),
+                            max(mv.bbox[2], rv.bbox[2]),
+                            max(mv.bbox[3], rv.bbox[3]),
+                        )
+                        absorbed = True
+                        changed = True
+                        break
+                if not absorbed:
+                    next_list.append(rv)
+            merged_aux = next_list
+
+        # Sort top-to-bottom, left-to-right for deterministic aux_id assignment
+        merged_aux.sort(key=lambda v: (-round(v.center[1], 1), round(v.center[0], 1)))
+        for av in merged_aux:
+            av.circle_indices = [
+                gi for gi in av.geom_indices if self.geoms[gi].kind in ("CIRCLE", "ARC")
+            ]
+            av.silhouette_profile = self._compute_silhouette_profile(av)
+        return merged_aux
+
+    def _detect_spec_table(
+        self,
+        v: View2D,
+        attached_dim_count: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Detect rectangular specification / performance test / BOM grid tables so they
+        never masquerade as orthographic views (e.g. fake 'right' view).
+        """
+        if attached_dim_count > 0 or v.has_section_label or v.is_detail or v.is_auxiliary:
+            return None
+        geoms = [self.geoms[i] for i in v.geom_indices if not self.geoms[i].is_center]
+        n_total = len(geoms)
+        if n_total < 6:
+            return None
+
+        n_curves = 0
+        h_segs: List[Tuple[float, float, float]] = []
+        v_segs: List[Tuple[float, float, float]] = []
+        for g in geoms:
+            if g.kind in ("CIRCLE", "ARC"):
+                n_curves += 1
+                continue
+            if g.kind == "LINE" and g.p1 is not None and g.p2 is not None:
+                dx = abs(g.p2[0] - g.p1[0])
+                dy = abs(g.p2[1] - g.p1[1])
+                if dy <= max(0.6, 0.025 * g.length) and dx >= max(2.0, 0.06 * v.width):
+                    h_segs.append(((g.p1[1] + g.p2[1]) * 0.5, g.bbox[0], g.bbox[2]))
+                elif dx <= max(0.6, 0.025 * g.length) and dy >= max(2.0, 0.06 * v.height):
+                    v_segs.append(((g.p1[0] + g.p2[0]) * 0.5, g.bbox[1], g.bbox[3]))
+
+        if n_curves > 1 or (n_curves / max(1, n_total)) > 0.05:
+            return None
+        ortho_ratio = (len(h_segs) + len(v_segs)) / max(1, n_total)
+        if ortho_ratio < 0.85:
+            return None
+
+        # Cluster distinct horizontal row Y-levels and vertical column X-levels
+        def _extract_grid_levels(segs: List[Tuple[float, float, float]], tol: float, min_span: float) -> List[float]:
+            if not segs:
+                return []
+            segs_s = sorted(segs, key=lambda it: it[0])
+            levels: List[float] = []
+            i = 0
+            n = len(segs_s)
+            while i < n:
+                j = i + 1
+                c0 = segs_s[i][0]
+                while j < n and (segs_s[j][0] - c0) <= tol:
+                    j += 1
+                span = max(it[2] for it in segs_s[i:j]) - min(it[1] for it in segs_s[i:j])
+                if span >= min_span:
+                    avg_c = sum(it[0] for it in segs_s[i:j]) / (j - i)
+                    levels.append(avg_c)
+                i = j
+            return levels
+
+        h_tol = max(0.8, 0.015 * v.height)
+        v_tol = max(0.8, 0.015 * v.width)
+        h_levels_all = _extract_grid_levels(h_segs, h_tol, 0.35 * v.width)
+        h_levels_full = _extract_grid_levels(h_segs, h_tol, 0.72 * v.width)
+        v_levels = _extract_grid_levels(v_segs, v_tol, 0.08 * v.height)
+        h_rows = len(h_levels_all)
+        v_cols = len(v_levels)
+        if not ((h_rows >= 3 and v_cols >= 2) or (h_rows >= 2 and v_cols >= 3)):
+            return None
+
+        def _clean_cell_text(raw: str) -> str:
+            s = str(raw or "").strip()
+            s = re.sub(r"%%[Dd]", "°", s)
+            s = re.sub(r"%%[Pp]", "±", s)
+            s = re.sub(r"%%[Cc]", "Ø", s)
+            s = re.sub(r"\s+", " ", s).strip()
+            return s
+
+        pad = max(2.0, 0.02 * max(v.width, v.height))
+        inside_texts = [
+            (_clean_cell_text(txt), tx, ty)
+            for txt, tx, ty, _lay in self._sheet_texts
+            if _bbox_contains(v.bbox, tx, ty, pad=pad) and _clean_cell_text(txt)
+        ]
+        if not inside_texts:
+            return None
+
+        inside_texts.sort(key=lambda it: (-round(it[2], 1), round(it[1], 1)))
+        joined_l = " ".join(it[0].lower() for it in inside_texts)
+        matched_kw = [kw for kw in self.SPEC_TABLE_KEYWORDS if kw in joined_l]
+        text_cnt = len(inside_texts)
+        text_ratio = text_cnt / max(1, n_total)
+
+        is_table = bool(
+            (len(matched_kw) >= 1 and text_cnt >= 3)
+            or (text_cnt >= 6 and text_ratio >= 0.35 and h_rows >= 4 and v_cols >= 3)
+        )
+        if not is_table:
+            return None
+
+        # Bin texts into ordered horizontal table row bands using full-width grid dividers
+        row_dividers = sorted(h_levels_full if len(h_levels_full) >= 3 else h_levels_all, reverse=True)
+        # Ensure outer table top & bottom bounds are present
+        if not row_dividers or abs(row_dividers[0] - v.bbox[3]) > h_tol * 2.0:
+            row_dividers.insert(0, v.bbox[3])
+        if abs(row_dividers[-1] - v.bbox[1]) > h_tol * 2.0:
+            row_dividers.append(v.bbox[1])
+
+        raw_bands: List[List[Tuple[str, float, float]]] = [[] for _ in range(max(1, len(row_dividers) - 1))]
+        band_pad = max(0.8, 0.01 * v.height)
+        for txt, tx, ty in inside_texts:
+            placed = False
+            for bi in range(len(row_dividers) - 1):
+                y_hi, y_lo = row_dividers[bi], row_dividers[bi + 1]
+                if (y_lo - band_pad) <= ty <= (y_hi + band_pad):
+                    raw_bands[bi].append((txt, tx, ty))
+                    placed = True
+                    break
+            if not placed:
+                # Assign to nearest band midpoint
+                best_bi = min(
+                    range(len(raw_bands)),
+                    key=lambda bi: abs(ty - 0.5 * (row_dividers[bi] + row_dividers[bi + 1])),
+                )
+                raw_bands[best_bi].append((txt, tx, ty))
+
+        # Format each non-empty band into clean left-to-right cells
+        structured_bands: List[List[str]] = []
+        for band in raw_bands:
+            if not band:
+                continue
+            band.sort(key=lambda it: (round(it[1], 1), -round(it[2], 1)))
+            cells = [it[0] for it in band]
+            # Merge leading row-index token ("1", "2", ...) with its parameter label for compact display
+            if len(cells) >= 2 and re.fullmatch(r"\d{1,2}\.?", cells[0]):
+                idx_tok = cells[0].rstrip(".")
+                cells = [f"{idx_tok}. {cells[1]}"] + cells[2:]
+            # Compact rows with >3 cells by joining trailing value cells so 2-3 col render never clips
+            if len(cells) > 3:
+                cells = [cells[0], " / ".join(cells[1:])]
+            structured_bands.append(cells)
+
+        # Extract title from top band (if single non-numeric header) or first non-numeric text
+        title = ""
+        headers: List[str] = []
+        data_rows: List[List[str]] = []
+        if structured_bands:
+            first_band = structured_bands[0]
+            if len(first_band) == 1 and len(first_band[0]) >= 3 and not re.fullmatch(r"[\d.\s:/+\-*×x%]+", first_band[0]):
+                title = first_band[0]
+                rem_bands = structured_bands[1:]
+            else:
+                for txt, _tx, _ty in inside_texts:
+                    if len(txt) >= 3 and not re.fullmatch(r"[\d.\s:/+\-*×x%]+", txt):
+                        title = txt
+                        break
+                rem_bands = structured_bands
+
+            # Check if first remaining band is a pure column header row (no digits in any cell, >=2 cells)
+            if rem_bands:
+                b0 = rem_bands[0]
+                if len(b0) >= 2 and all(not re.search(r"\d", c) for c in b0):
+                    # If subsequent data rows have an index+label prefix (e.g. "1. Heater"), keep concise
+                    # sub-header labels aligned cleanly or merge into a 2-col ["Parameter", "Spec"] layout.
+                    if len(rem_bands) >= 2 and len(b0) == len(rem_bands[1]):
+                        headers = b0
+                        rem_bands = rem_bands[1:]
+                    elif len(b0) == 2 and len(rem_bands) >= 2 and len(rem_bands[1]) == 3:
+                        # Sub-column labels (e.g. ["Power", "Heat area"]) over row 1 values -> combine into row 1
+                        r1 = rem_bands[1]
+                        rem_bands[1] = [r1[0], f"{b0[0]}:{r1[1]} | {b0[1]}:{r1[2]}"]
+                        rem_bands = rem_bands[1:]
+            data_rows = rem_bands
+
+        if not data_rows and inside_texts:
+            data_rows = [[t] for t, _tx, _ty in inside_texts if t != title][:10]
+
+        return {
+            "bbox": [round(c, 2) for c in v.bbox],
+            "width": round(v.width, 2),
+            "height": round(v.height, 2),
+            "title": title,
+            "headers": headers,
+            "rows": data_rows[:12],
+            "row_count": max(1, h_rows - 1),
+            "col_count": max(1, v_cols - 1),
+            "geom_count": n_total,
+            "text_count": text_cnt,
+            "keywords": matched_kw[:8],
+            "texts": [it[0] for it in inside_texts[:40]],
+        }
 
     def _cluster_views(self) -> None:
         if not self.geoms:
             return
         xs = [g.bbox[0] for g in self.geoms] + [g.bbox[2] for g in self.geoms]
         ys = [g.bbox[1] for g in self.geoms] + [g.bbox[3] for g in self.geoms]
-        part_span = max(10.0, max(max(xs) - min(xs), max(ys) - min(ys)))
+        part_w = max(10.0, max(xs) - min(xs))
+        part_h = max(10.0, max(ys) - min(ys))
+        part_span = max(part_w, part_h)
+
+        # Detect boxed auxiliary views (e.g. red box enclosing '輔助視圖' / 'AUXILIARY') BEFORE clustering
+        aux_boxes, aux_frame_idxs = self._detect_auxiliary_boxes(part_w, part_h)
+        aux_inner_idxs: set[int] = set()
+        if aux_boxes:
+            self.auxiliary_views = []
+            for ab in aux_boxes:
+                bb = ab["bbox"]
+                inner_list: List[int] = []
+                for idx_g, g in enumerate(self.geoms):
+                    if idx_g in aux_frame_idxs or g.is_center:
+                        continue
+                    gcx = (g.bbox[0] + g.bbox[2]) * 0.5
+                    gcy = (g.bbox[1] + g.bbox[3]) * 0.5
+                    if _bbox_contains(bb, gcx, gcy, pad=0.0):
+                        inner_list.append(idx_g)
+                        aux_inner_idxs.add(idx_g)
+                split_views = self._cluster_auxiliary_box(ab, inner_list)
+                for av in split_views:
+                    av.view_id = f"aux_{len(self.auxiliary_views)}"
+                    self.auxiliary_views.append(av)
+
+        aux_excluded_idxs = aux_frame_idxs | aux_inner_idxs
 
         # Tighter scale-adaptive cell size prevents adjacent orthographic views from bridging into 1 blob
         vc_size = max(0.8, min(5.0, part_span * 0.010))
@@ -1450,6 +2095,9 @@ class Geometry2DInferV3:
         for idx, g in enumerate(self.geoms):
             if g.is_center:
                 continue
+            # Skip framing box & internal geometries already routed into boxed auxiliary views
+            if idx in aux_excluded_idxs:
+                continue
             # Skip isolated giant bridge/cutting-plane lines that span >55% of overall part area
             if idx in skip_bridge_lines:
                 continue
@@ -1619,21 +2267,74 @@ class Geometry2DInferV3:
             if _bbox_dist_pt(best_v.bbox, dx_, dy_) <= max_lbl_d:
                 best_v.is_detail = True
 
-        # Universal Paint/Coating Hatch vs Real Section Disambiguation:
-        # Gather view-area coating/paint callout coordinates (text positions + leader tips).
+        # Rectangular Spec / Test / BOM Table Guard (Fix E):
+        # Compute attached dimension counts before stripping tables so dimensioned views are never touched.
+        if len(merged) > 1:
+            pre_attached = [0] * len(merged)
+            for grp in self._dim_anchor_groups:
+                best_idx = -1
+                best_sc = -1e18
+                for vi, v in enumerate(merged):
+                    pad = max(v.width, v.height) * 0.15 + 2.5
+                    hits = sum(1 for px, py in grp if _bbox_contains(v.bbox, px, py, pad=pad))
+                    if hits <= 0:
+                        continue
+                    d_edge_avg = sum(_bbox_dist_pt(v.bbox, px, py) for px, py in grp) / len(grp)
+                    sc = hits * 10000.0 - d_edge_avg * 40.0 - math.sqrt(v.width * v.height) * 0.05
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_idx = vi
+                if best_idx >= 0:
+                    pre_attached[best_idx] += 1
+
+            non_table_views: List[View2D] = []
+            for vi, v in enumerate(merged):
+                tbl = self._detect_spec_table(v, pre_attached[vi])
+                if tbl is not None:
+                    self.spec_tables.append(tbl)
+                else:
+                    non_table_views.append(v)
+            if non_table_views:
+                merged = non_table_views
+                section_labeled_views = {i for i, v in enumerate(merged) if v.has_section_label}
+
+        # Universal Cosmetic / Material / Grease / Test-DIE / Paint Hatch vs Real Section Disambiguation (Fix D):
+        # Gather view-area cosmetic callout coordinates (text positions + leader tips), excluding spec tables.
+        spec_table_bboxes: List[BBox2D] = [
+            (float(t["bbox"][0]), float(t["bbox"][1]), float(t["bbox"][2]), float(t["bbox"][3]))
+            for t in self.spec_tables
+            if isinstance(t.get("bbox"), list) and len(t["bbox"]) == 4
+        ]
         coating_pts: List[Point2D] = []
         for item in list(getattr(self.ctx, "coating_callouts", []) or []) + list(
             getattr(self.ctx, "process_callouts", []) or []
         ):
             if not isinstance(item, dict):
                 continue
-            txt_l = str(item.get("text", "") or "").lower()
-            if any(tok in txt_l for tok in self.COATING_CALLOUT_TOKENS):
+            txt_s = str(item.get("text", "") or "")
+            if self._is_cosmetic_callout_text(txt_s):
                 if "x" in item and "y" in item:
-                    coating_pts.append((float(item["x"]), float(item["y"])))
+                    ix, iy = float(item["x"]), float(item["y"])
+                    if not any(_bbox_contains(sb, ix, iy, pad=2.0) for sb in spec_table_bboxes):
+                        coating_pts.append((ix, iy))
                 tip = item.get("leader_tip")
                 if isinstance(tip, (list, tuple)) and len(tip) >= 2:
-                    coating_pts.append((float(tip[0]), float(tip[1])))
+                    tx_, ty_ = float(tip[0]), float(tip[1])
+                    if not any(_bbox_contains(sb, tx_, ty_, pad=2.0) for sb in spec_table_bboxes):
+                        coating_pts.append((tx_, ty_))
+
+        for txt_s, tx_, ty_, _lay in self._sheet_texts:
+            if not self._is_cosmetic_callout_text(txt_s):
+                continue
+            if any(_bbox_contains(sb, tx_, ty_, pad=2.0) for sb in spec_table_bboxes):
+                continue
+            coating_pts.append((tx_, ty_))
+            # Also attach nearby leader tip if a leader tail originates near this cosmetic text
+            for verts in self._sheet_leaders:
+                tail = verts[-1]
+                tip = verts[0]
+                if math.hypot(tail[0] - tx_, tail[1] - ty_) <= 25.0:
+                    coating_pts.append(tip)
 
         largest_view_span = max((max(v.width, v.height) for v in merged), default=1.0)
         sheet_has_section_label = any(v.has_section_label for v in merged)
@@ -1645,14 +2346,26 @@ class Geometry2DInferV3:
                 v.is_section = True
                 continue
 
-            # Rule (a): Nearby or overlapping coating/paint callout pointing to this view
+            # Ignore purely ECN/REV revision-marker hatches when evaluating real cross-sections
+            mech_hatches = [
+                h for h in v.hatches
+                if not any(tok in h.layer.lower() for tok in ("ecn", "rev"))
+            ]
+            if not mech_hatches:
+                for h in v.hatches:
+                    h.is_cosmetic_paint = True
+                v.is_section = False
+                v.section_inference = ""
+                continue
+
+            # Rule (a): Nearby or overlapping cosmetic/grease/paint/test-die callout pointing to this view
             near_coating = False
             if coating_pts:
-                coat_thresh = max(v.width, v.height) * 0.30 + 15.0
+                coat_thresh = max(v.width, v.height) * 0.65 + 25.0
                 for cpx, cpy in coating_pts:
                     dv = _bbox_dist_pt(v.bbox, cpx, cpy)
                     if dv <= coat_thresh:
-                        # Confirm this view is the nearest (or nearly tied nearest) view to the coating callout
+                        # Confirm this view is the nearest (or nearly tied nearest) view to the callout
                         min_all = min(_bbox_dist_pt(u.bbox, cpx, cpy) for u in merged)
                         if dv <= min_all + 2.0 or _bbox_contains(v.bbox, cpx, cpy, pad=12.0):
                             near_coating = True
@@ -1681,7 +2394,7 @@ class Geometry2DInferV3:
             # while another view on the same sheet carries an explicit SECTION label
             all_cosmetic_layer = all(
                 any(tok in h.layer.lower() for tok in self.COSMETIC_HATCH_LAYER_TOKENS) or h.color == 3
-                for h in v.hatches
+                for h in mech_hatches
             )
             cosmetic_vs_labeled_section = sheet_has_section_label and all_cosmetic_layer
 
@@ -1694,9 +2407,9 @@ class Geometry2DInferV3:
 
             v_area = max(1e-4, v.width * v.height)
             hatch_area = sum(
-                max(0.0, (h.bbox[2] - h.bbox[0])) * max(0.0, (h.bbox[3] - h.bbox[1])) for h in v.hatches
+                max(0.0, (h.bbox[2] - h.bbox[0])) * max(0.0, (h.bbox[3] - h.bbox[1])) for h in mech_hatches
             )
-            if len(v.hatches) >= 2 or (len(v.hatches) == 1 and hatch_area >= 0.004 * v_area):
+            if len(mech_hatches) >= 2 or (len(mech_hatches) == 1 and hatch_area >= 0.004 * v_area):
                 v.is_section = True
                 if not v.section_inference:
                     v.section_inference = "hatch"
@@ -2019,6 +2732,47 @@ class Geometry2DInferV3:
             hr = u.height / max(1e-4, v.height)
             return (0.68 <= wr <= 1.48) and (0.68 <= hr <= 1.48)
 
+        # Compute oblique-edge ratio & attached-dim counts for universal 3D ISO & oblique auxiliary detection
+        seg_counts: Dict[str, int] = {}
+        for v in self.views:
+            n_seg = 0
+            n_oblique = 0
+            for gi in v.geom_indices:
+                g = self.geoms[gi]
+                if g.is_center:
+                    continue
+                if g.kind == "LINE" and g.p1 is not None and g.p2 is not None and g.length >= 0.5:
+                    n_seg += 1
+                    ang = abs(math.degrees(math.atan2(g.p2[1] - g.p1[1], g.p2[0] - g.p1[0]))) % 180.0
+                    if min(ang, abs(ang - 90.0), abs(ang - 180.0)) > 6.0:
+                        n_oblique += 1
+            seg_counts[v.view_id] = n_seg
+            v.oblique_ratio = (n_oblique / n_seg) if n_seg > 0 else 0.0
+
+        attached_dim_counts: Dict[str, int] = {v.view_id: 0 for v in self.views}
+        if self._dim_anchor_groups:
+            def _pt_box_dist(bb: BBox2D, px: float, py: float) -> float:
+                dx = max(bb[0] - px, 0.0, px - bb[2])
+                dy = max(bb[1] - py, 0.0, py - bb[3])
+                return math.hypot(dx, dy)
+
+            all_v_for_attach = list(self.views) + list(self.auxiliary_views)
+            for grp in self._dim_anchor_groups:
+                best_vid = ""
+                best_sc = -1e18
+                for v in all_v_for_attach:
+                    pad = max(v.width, v.height) * 0.15 + 2.5
+                    hits = sum(1 for px, py in grp if _bbox_contains(v.bbox, px, py, pad=pad))
+                    if hits <= 0:
+                        continue
+                    d_edge_avg = sum(_pt_box_dist(v.bbox, px, py) for px, py in grp) / len(grp)
+                    sc = hits * 10000.0 - d_edge_avg * 40.0 - math.sqrt(v.width * v.height) * 0.05
+                    if sc > best_sc:
+                        best_sc = sc
+                        best_vid = v.view_id
+                if best_vid in attached_dim_counts:
+                    attached_dim_counts[best_vid] += 1
+
         # Tag section & detail views first
         ortho_views: List[View2D] = []
         for v in self.views:
@@ -2034,7 +2788,8 @@ class Geometry2DInferV3:
             max_geom = max(len(v.geom_indices) for v in ortho_views)
 
             # Score each ortho view to identify primary FRONT view:
-            # highest orthographic alignment connectivity (X/Y aligned neighbors) + area + geometry richness
+            # highest orthographic alignment connectivity (X/Y aligned neighbors) + area + geometry richness,
+            # penalizing 0-dim high-oblique 3D isometric projections so ISO never hijacks FRONT.
             def _front_score(cand: View2D) -> float:
                 align_cnt = sum(
                     1 for other in self.views
@@ -2043,14 +2798,27 @@ class Geometry2DInferV3:
                 area_s = (cand.width * cand.height) / max(1e-4, max_area)
                 geom_s = len(cand.geom_indices) / max(1, max_geom)
                 end_bonus = 0.25 if cand.is_end_view else 0.0
-                # Slight preference for left-of-row / standard primary placement when tied
-                return align_cnt * 2.0 + area_s * 1.5 + geom_s * 0.6 + end_bonus
+                iso_pen = (
+                    -3.5
+                    if (
+                        attached_dim_counts.get(cand.view_id, 0) == 0
+                        and cand.oblique_ratio >= 0.55
+                        and seg_counts.get(cand.view_id, 0) >= 12
+                    )
+                    else 0.0
+                )
+                return align_cnt * 2.0 + area_s * 1.5 + geom_s * 0.6 + end_bonus + iso_pen
 
             front = max(ortho_views, key=_front_score)
             front.view_type = "front"
             fcx, fcy = front.center
 
-            # Partition remaining ortho views by spatial relationship to FRONT
+            def _matches_front_span(v: View2D) -> bool:
+                mw = abs(v.width - front.width) <= max(3.0, 0.09 * front.width)
+                mh = abs(v.height - front.height) <= max(3.0, 0.09 * front.height)
+                return mw or mh
+
+            # Partition remaining ortho views: isolate 3D ISO projections first so they never pollute right/left/bottom!
             right_band: List[View2D] = []
             left_band: List[View2D] = []
             top_band: List[View2D] = []
@@ -2065,6 +2833,21 @@ class Geometry2DInferV3:
                 dy = vcy - fcy
                 xa = _x_aligned(front, v)
                 ya = _y_aligned(front, v)
+                is_dimless = attached_dim_counts.get(v.view_id, 0) == 0
+                n_s = seg_counts.get(v.view_id, 0)
+                matches_span = _matches_front_span(v)
+
+                # Universal 3D ISO projection detector:
+                # 1) 0-dim corner view outside the orthographic cross with >=30% oblique line segments, OR
+                # 2) 0-dim strongly oblique (>=55%) view whose projected width & height do NOT match FRONT's spans.
+                if is_dimless and (
+                    (not xa and not ya and v.oblique_ratio >= 0.30 and n_s >= 8)
+                    or (not matches_span and v.oblique_ratio >= 0.55 and n_s >= 16)
+                ):
+                    v.is_iso = True
+                    v.view_type = "iso"
+                    continue
+
                 if ya and not xa:
                     (right_band if dx >= 0 else left_band).append(v)
                 elif xa and not ya:
@@ -2074,14 +2857,30 @@ class Geometry2DInferV3:
 
             has_back_assigned = False
 
+            def _is_unboxed_oblique_aux(v: View2D) -> bool:
+                if seg_counts.get(v.view_id, 0) < 16:
+                    return False
+                if v.oblique_ratio >= 0.70 and (
+                    abs(v.width - front.width) > 2.5 or abs(v.height - front.height) > 2.5
+                ):
+                    return True
+                return bool(
+                    v.oblique_ratio >= 0.60
+                    and not _matches_front_span(v)
+                    and not _is_size_twin(front, v)
+                )
+
             # Same row RIGHT of front: nearest = right, second/twin = back (standard third-angle unfolding)
             right_band.sort(key=lambda v: v.center[0])
             for idx_r, v in enumerate(right_band):
                 if idx_r == 0 and (len(right_band) > 1 or not (_is_size_twin(front, v) and front.is_end_view and v.is_end_view)):
                     v.view_type = "right"
-                elif not has_back_assigned and (_is_size_twin(front, v) or idx_r >= 1):
+                elif not has_back_assigned and (_is_size_twin(front, v) or (idx_r >= 1 and not _is_unboxed_oblique_aux(v))):
                     v.view_type = "back"
                     has_back_assigned = True
+                elif _is_unboxed_oblique_aux(v):
+                    v.is_auxiliary = True
+                    v.view_type = "auxiliary"
                 else:
                     v.view_type = "right"
 
@@ -2090,9 +2889,12 @@ class Geometry2DInferV3:
             for idx_l, v in enumerate(left_band):
                 if idx_l == 0:
                     v.view_type = "left"
-                elif not has_back_assigned and (_is_size_twin(front, v) or idx_l >= 1):
+                elif not has_back_assigned and (_is_size_twin(front, v) or (idx_l >= 1 and not _is_unboxed_oblique_aux(v))):
                     v.view_type = "back"
                     has_back_assigned = True
+                elif _is_unboxed_oblique_aux(v):
+                    v.is_auxiliary = True
+                    v.view_type = "auxiliary"
                 else:
                     v.view_type = "left"
 
@@ -2101,9 +2903,12 @@ class Geometry2DInferV3:
             for idx_t, v in enumerate(top_band):
                 if idx_t == 0:
                     v.view_type = "top"
-                elif not has_back_assigned and (_is_size_twin(front, v) or idx_t >= 1):
+                elif not has_back_assigned and (_is_size_twin(front, v) or (idx_t >= 1 and not _is_unboxed_oblique_aux(v))):
                     v.view_type = "back"
                     has_back_assigned = True
+                elif _is_unboxed_oblique_aux(v):
+                    v.is_auxiliary = True
+                    v.view_type = "auxiliary"
                 else:
                     v.view_type = "top"
 
@@ -2112,17 +2917,23 @@ class Geometry2DInferV3:
             for idx_b, v in enumerate(bottom_band):
                 if idx_b == 0:
                     v.view_type = "bottom"
-                elif not has_back_assigned and (_is_size_twin(front, v) or idx_b >= 1):
+                elif not has_back_assigned and (_is_size_twin(front, v) or (idx_b >= 1 and not _is_unboxed_oblique_aux(v))):
                     v.view_type = "back"
                     has_back_assigned = True
+                elif _is_unboxed_oblique_aux(v):
+                    v.is_auxiliary = True
+                    v.view_type = "auxiliary"
                 else:
                     v.view_type = "bottom"
 
             # Off-axis / diagonal views
             for v in diag_views:
-                if not has_back_assigned and _is_size_twin(front, v):
+                if not has_back_assigned and _is_size_twin(front, v) and not _is_unboxed_oblique_aux(v):
                     v.view_type = "back"
                     has_back_assigned = True
+                elif _is_unboxed_oblique_aux(v):
+                    v.is_auxiliary = True
+                    v.view_type = "auxiliary"
                 else:
                     dx = v.center[0] - fcx
                     dy = v.center[1] - fcy
@@ -2131,7 +2942,7 @@ class Geometry2DInferV3:
                     else:
                         v.view_type = "top" if dy >= 0 else "bottom"
 
-        # Assemble structured view_topology dict (GAP-08 + GAP-15)
+        # Assemble structured view_topology dict (GAP-08 + GAP-15 + V5 ISO/Auxiliary)
         vtypes = {v.view_type for v in self.views}
         ortho_faces = vtypes & {"front", "back", "top", "bottom", "left", "right"}
         has_front = "front" in vtypes
@@ -2141,6 +2952,7 @@ class Geometry2DInferV3:
         has_left = "left" in vtypes
         has_right = "right" in vtypes
         has_section = "section" in vtypes
+        has_iso = "iso" in vtypes
         is_all_faces_housing = bool(
             len(ortho_faces) >= 4
             and (has_front and (has_back or (has_top and has_bottom) or (has_left and has_right)))
@@ -2159,6 +2971,9 @@ class Geometry2DInferV3:
                     "is_section": bool(v.is_section),
                     "section_inference": v.section_inference or "",
                     "is_detail": bool(v.is_detail),
+                    "is_auxiliary": bool(v.is_auxiliary),
+                    "is_iso": bool(v.is_iso),
+                    "oblique_ratio": round(v.oblique_ratio, 3),
                     "is_end_view": bool(v.is_end_view),
                     "silhouette_profile": dict(v.silhouette_profile),
                 }
@@ -2172,6 +2987,9 @@ class Geometry2DInferV3:
             "has_left": has_left,
             "has_right": has_right,
             "has_section": has_section,
+            "has_iso": has_iso,
+            "has_auxiliary": bool(self.auxiliary_views) or ("auxiliary" in vtypes),
+            "has_stepped_section": bool(self.stepped_section_specs),
             "is_all_faces_housing": is_all_faces_housing,
             "view_bboxes": [
                 {
@@ -2181,18 +2999,443 @@ class Geometry2DInferV3:
                 }
                 for v in self.views
             ],
+            "spec_tables": list(self.spec_tables),
+            "auxiliary_views": [
+                {
+                    "aux_id": av.view_id,
+                    "view_type": av.view_type,
+                    "is_detail": bool(av.is_detail),
+                    "label": av.aux_label or "AUXILIARY",
+                    "frame_bbox": [round(c, 2) for c in av.aux_frame_bbox] if av.aux_frame_bbox else [],
+                    "bbox": [round(c, 2) for c in av.bbox],
+                    "width": round(av.width, 2),
+                    "height": round(av.height, 2),
+                    "geom_count": len(av.geom_indices),
+                    "silhouette_profile": dict(av.silhouette_profile),
+                }
+                for av in self.auxiliary_views
+            ],
+            "stepped_section_spec": list(self.stepped_section_specs),
         }
+
+    def _extract_stepped_section_specs(self, msp) -> None:
+        """Detect multi-segment stepped cutting lines (MULTI_LINE_SECTION, >= 2 orthogonal turns)
+        on section/phantom/magenta layers and record normalized cut-plane coordinates & arrow
+        viewing direction (+Y/-Y/+X/-X) into view_topology['stepped_section_spec'].
+        """
+        if msp is None or not self.views:
+            return
+
+        doc = getattr(msp, "doc", None)
+        layers_table = getattr(doc, "layers", None) if doc is not None else None
+        excl_boxes = [
+            b for b in (
+                self.ctx.title_block_bbox,
+                getattr(self.ctx, "revision_table_bbox", None),
+                getattr(self.ctx, "notes_bbox", None),
+                getattr(self.ctx, "general_tol_bbox", None),
+                getattr(self.ctx, "legend_table_bbox", None),
+            )
+            if b is not None
+        ]
+        for st in self.spec_tables:
+            sb = st.get("bbox")
+            if isinstance(sb, list) and len(sb) == 4:
+                excl_boxes.append((float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3])))
+
+        sec_layer_tokens = ("section", "sec_", "_sec", "cut", "剖面", "剖視", "剖切", "phantom")
+        sec_lt_tokens = ("phantom", "cut", "section", "dashdot")
+
+        # Collect orthogonal candidate segments (x1, y1, x2, y2, orient='H'|'V')
+        raw_segs: List[Tuple[float, float, float, float, str]] = []
+
+        def _add_seg(p1: Point2D, p2: Point2D) -> None:
+            dx = p2[0] - p1[0]
+            dy = p2[1] - p1[1]
+            ln = math.hypot(dx, dy)
+            if ln < 1.5:
+                return
+            adx, ady = abs(dx), abs(dy)
+            if ady <= max(0.5, 0.05 * ln):
+                ym = (p1[1] + p2[1]) * 0.5
+                raw_segs.append((min(p1[0], p2[0]), ym, max(p1[0], p2[0]), ym, "H"))
+            elif adx <= max(0.5, 0.05 * ln):
+                xm = (p1[0] + p2[0]) * 0.5
+                raw_segs.append((xm, min(p1[1], p2[1]), xm, max(p1[1], p2[1]), "V"))
+
+        for e in msp:
+            et = e.dxftype()
+            if et not in ("LINE", "LWPOLYLINE", "POLYLINE"):
+                continue
+            lay = str(getattr(e.dxf, "layer", "") or "")
+            lay_l = lay.lower()
+            col = int(getattr(e.dxf, "color", 256) or 256)
+            lt = str(getattr(e.dxf, "linetype", "") or "")
+            if layers_table is not None and lay in layers_table:
+                try:
+                    l_obj = layers_table.get(lay)
+                    if col == 256:
+                        col = int(getattr(l_obj.dxf, "color", 7) or 7)
+                    if not lt or lt.upper() in ("BYLAYER", "BYBLOCK"):
+                        lt = str(getattr(l_obj.dxf, "linetype", "") or "")
+                except Exception:
+                    pass
+            lt_l = lt.lower()
+
+            is_sec_layer = (lay_l == "sec") or any(tok in lay_l for tok in sec_layer_tokens)
+            is_phantom_lt = any(tok in lt_l for tok in sec_lt_tokens)
+            is_magenta = abs(col) == 6
+
+            if not (is_sec_layer or is_phantom_lt or is_magenta):
+                continue
+
+            try:
+                if et == "LINE":
+                    if is_magenta and not (is_sec_layer or is_phantom_lt or "center" in lt_l):
+                        continue
+                    s, en = e.dxf.start, e.dxf.end
+                    p1, p2 = (float(s.x), float(s.y)), (float(en.x), float(en.y))
+                    mx, my = (p1[0] + p2[0]) * 0.5, (p1[1] + p2[1]) * 0.5
+                    if any(_bbox_contains(eb, mx, my, pad=0.0) for eb in excl_boxes):
+                        continue
+                    _add_seg(p1, p2)
+                else:
+                    is_cl = bool(getattr(e, "closed", False) if et == "LWPOLYLINE" else getattr(e, "is_closed", False))
+                    if is_cl:
+                        continue
+                    pts_p = (
+                        [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
+                        if et == "LWPOLYLINE"
+                        else [(float(p[0]), float(p[1])) for p in e.points()]
+                    )
+                    if len(pts_p) < 2:
+                        continue
+                    xs_p = [p[0] for p in pts_p]
+                    ys_p = [p[1] for p in pts_p]
+                    mx, my = (min(xs_p) + max(xs_p)) * 0.5, (min(ys_p) + max(ys_p)) * 0.5
+                    if any(_bbox_contains(eb, mx, my, pad=0.0) for eb in excl_boxes):
+                        continue
+                    # For magenta continuous polylines outside section layers, require >= 4 vertices (>= 2 turns)
+                    if is_magenta and not (is_sec_layer or is_phantom_lt) and len(pts_p) < 4:
+                        continue
+                    for pa, pb in zip(pts_p, pts_p[1:]):
+                        _add_seg(pa, pb)
+            except Exception:
+                continue
+
+        if len(raw_segs) < 3:
+            return
+
+        # Step 1: Merge collinear adjacent / small-gap segments (heals CAD bore-center gaps like 3.5mm)
+        def _merge_collinear(segs: List[Tuple[float, float, float, float, str]], orient: str) -> List[Tuple[float, float, float, float, str]]:
+            sub = [s for s in segs if s[4] == orient]
+            if not sub:
+                return []
+            # Key: (perp_coord, a, b)
+            items = (
+                [(s[1], s[0], s[2]) for s in sub]
+                if orient == "H"
+                else [(s[0], s[1], s[3]) for s in sub]
+            )
+            items.sort(key=lambda it: (it[0], it[1]))
+            out_m: List[Tuple[float, float, float, float, str]] = []
+            i = 0
+            n = len(items)
+            while i < n:
+                j = i + 1
+                c0 = items[i][0]
+                while j < n and (items[j][0] - c0) <= 0.6:
+                    j += 1
+                grp = sorted(items[i:j], key=lambda it: it[1])
+                c_avg = sum(it[0] for it in grp) / len(grp)
+                cur_a, cur_b = grp[0][1], grp[0][2]
+                for _, a, b in grp[1:]:
+                    if a <= cur_b + 8.0:
+                        if b > cur_b:
+                            cur_b = b
+                    else:
+                        if orient == "H":
+                            out_m.append((cur_a, c_avg, cur_b, c_avg, "H"))
+                        else:
+                            out_m.append((c_avg, cur_a, c_avg, cur_b, "V"))
+                        cur_a, cur_b = a, b
+                if orient == "H":
+                    out_m.append((cur_a, c_avg, cur_b, c_avg, "H"))
+                else:
+                    out_m.append((c_avg, cur_a, c_avg, cur_b, "V"))
+                i = j
+            return out_m
+
+        segs = _merge_collinear(raw_segs, "H") + _merge_collinear(raw_segs, "V")
+        if len(segs) < 3:
+            return
+
+        # Step 2: Connect segments sharing an endpoint within 1.8mm into connected chains
+        n_s = len(segs)
+        ep_tol = 1.8
+        adj: Dict[int, List[int]] = defaultdict(list)
+
+        def _seg_eps(s: Tuple[float, float, float, float, str]) -> Tuple[Point2D, Point2D]:
+            return (s[0], s[1]), (s[2], s[3])
+
+        for i in range(n_s):
+            p1, p2 = _seg_eps(segs[i])
+            for j in range(i + 1, n_s):
+                q1, q2 = _seg_eps(segs[j])
+                if (
+                    math.hypot(p1[0] - q1[0], p1[1] - q1[1]) <= ep_tol
+                    or math.hypot(p1[0] - q2[0], p1[1] - q2[1]) <= ep_tol
+                    or math.hypot(p2[0] - q1[0], p2[1] - q1[1]) <= ep_tol
+                    or math.hypot(p2[0] - q2[0], p2[1] - q2[1]) <= ep_tol
+                ):
+                    adj[i].append(j)
+                    adj[j].append(i)
+
+        visited_s: set[int] = set()
+        specs: List[Dict[str, Any]] = []
+        ortho_views = [v for v in self.views if not v.is_section and not v.is_detail]
+        section_views = [v for v in self.views if v.is_section]
+
+        for start_i in range(n_s):
+            if start_i in visited_s or not adj[start_i]:
+                continue
+            comp: List[int] = []
+            stk = [start_i]
+            visited_s.add(start_i)
+            while stk:
+                cur = stk.pop()
+                comp.append(cur)
+                for nb in adj[cur]:
+                    if nb not in visited_s:
+                        visited_s.add(nb)
+                        stk.append(nb)
+
+            if len(comp) < 3:
+                continue
+
+            # Require an OPEN stepped chain (degree-1 free endpoints -> rejects closed rectangles)
+            ends = [idx for idx in comp if len(adj[idx]) == 1]
+            if len(ends) < 2:
+                continue
+
+            # Trace longest simple segment path starting from a free endpoint (bounded against dense grids)
+            best_path: List[int] = []
+            dfs_budget = [1500]
+
+            def _dfs_path(u: int, used: set[int], path: List[int]) -> None:
+                nonlocal best_path
+                if dfs_budget[0] <= 0:
+                    return
+                dfs_budget[0] -= 1
+                if len(path) > len(best_path):
+                    best_path = list(path)
+                if len(path) >= 32:
+                    return
+                for nb in adj[u]:
+                    if nb not in used:
+                        used.add(nb)
+                        path.append(nb)
+                        _dfs_path(nb, used, path)
+                        path.pop()
+                        used.remove(nb)
+
+            for e_idx in ends[:4]:
+                _dfs_path(e_idx, {e_idx}, [e_idx])
+
+            if len(best_path) < 3:
+                continue
+
+            # Build ordered vertex polyline along best_path
+            ordered_verts: List[Point2D] = []
+            s0_a, s0_b = _seg_eps(segs[best_path[0]])
+            s1_a, s1_b = _seg_eps(segs[best_path[1]])
+            # Orient first segment so its second endpoint connects to second segment
+            d_a = min(math.hypot(s0_a[0] - s1_a[0], s0_a[1] - s1_a[1]), math.hypot(s0_a[0] - s1_b[0], s0_a[1] - s1_b[1]))
+            d_b = min(math.hypot(s0_b[0] - s1_a[0], s0_b[1] - s1_a[1]), math.hypot(s0_b[0] - s1_b[0], s0_b[1] - s1_b[1]))
+            if d_a < d_b:
+                ordered_verts.extend([s0_b, s0_a])
+            else:
+                ordered_verts.extend([s0_a, s0_b])
+
+            for seg_idx in best_path[1:]:
+                pa, pb = _seg_eps(segs[seg_idx])
+                last = ordered_verts[-1]
+                if math.hypot(pa[0] - last[0], pa[1] - last[1]) <= math.hypot(pb[0] - last[0], pb[1] - last[1]):
+                    ordered_verts.append(pb)
+                else:
+                    ordered_verts.append(pa)
+
+            # Collapse any consecutive collinear vertices
+            clean_verts: List[Point2D] = [ordered_verts[0]]
+            for pt in ordered_verts[1:]:
+                if math.hypot(pt[0] - clean_verts[-1][0], pt[1] - clean_verts[-1][1]) < 0.5:
+                    continue
+                if len(clean_verts) >= 2:
+                    p0, p1 = clean_verts[-2], clean_verts[-1]
+                    v1x, v1y = p1[0] - p0[0], p1[1] - p0[1]
+                    v2x, v2y = pt[0] - p1[0], pt[1] - p1[1]
+                    l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+                    if l1 > 1e-4 and l2 > 1e-4:
+                        dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
+                        if abs(dot) > 0.995:
+                            clean_verts[-1] = pt
+                            continue
+                clean_verts.append(pt)
+
+            turn_count = len(clean_verts) - 2
+            if turn_count < 2:
+                continue
+
+            # Match host orthographic view with maximum overlap with the cutting chain
+            cxs = [p[0] for p in clean_verts]
+            cys = [p[1] for p in clean_verts]
+            chain_bb: BBox2D = (min(cxs), min(cys), max(cxs), max(cys))
+            chain_w = max(1e-4, chain_bb[2] - chain_bb[0])
+            chain_h = max(1e-4, chain_bb[3] - chain_bb[1])
+
+            host_v: Optional[View2D] = None
+            best_ov = 0.0
+            for v in ortho_views:
+                ox = max(0.0, min(v.bbox[2] + 8.0, chain_bb[2]) - max(v.bbox[0] - 8.0, chain_bb[0]))
+                oy = max(0.0, min(v.bbox[3] + 8.0, chain_bb[3]) - max(v.bbox[1] - 8.0, chain_bb[1]))
+                ov_score = ox * oy
+                if ov_score <= 0.0:
+                    continue
+                # Count interior vertices inside v.bbox
+                in_cnt = sum(1 for px, py in clean_verts if _bbox_contains(v.bbox, px, py, pad=6.0))
+                sc = in_cnt * 1000.0 + ov_score
+                if sc > best_ov:
+                    best_ov = sc
+                    host_v = v
+
+            if host_v is None:
+                continue
+
+            vx0, vy0, vx1, vy1 = host_v.bbox
+            vw = max(host_v.width, 1e-4)
+            vh = max(host_v.height, 1e-4)
+            host_span = max(vw, vh)
+            cut_axis = "HORIZONTAL" if chain_w >= chain_h else "VERTICAL"
+
+            # Canonicalize polyline start->end order along cut axis (left->right or bottom->top)
+            if cut_axis == "HORIZONTAL" and clean_verts[0][0] > clean_verts[-1][0]:
+                clean_verts.reverse()
+            elif cut_axis == "VERTICAL" and clean_verts[0][1] > clean_verts[-1][1]:
+                clean_verts.reverse()
+
+            # Extract normalized cut planes along primary cut axis
+            cut_planes_norm: List[Dict[str, Any]] = []
+            for pa, pb in zip(clean_verts, clean_verts[1:]):
+                dx = abs(pb[0] - pa[0])
+                dy = abs(pb[1] - pa[1])
+                if cut_axis == "HORIZONTAL" and dx >= dy:
+                    y_norm = ((pa[1] + pb[1]) * 0.5 - vy0) / vh
+                    x0_n = (min(pa[0], pb[0]) - vx0) / vw
+                    x1_n = (max(pa[0], pb[0]) - vx0) / vw
+                    cut_planes_norm.append(
+                        {
+                            "axis_pos_norm": round(y_norm, 4),
+                            "span_norm": [round(x0_n, 4), round(x1_n, 4)],
+                        }
+                    )
+                elif cut_axis == "VERTICAL" and dy >= dx:
+                    x_norm = ((pa[0] + pb[0]) * 0.5 - vx0) / vw
+                    y0_n = (min(pa[1], pb[1]) - vy0) / vh
+                    y1_n = (max(pa[1], pb[1]) - vy0) / vh
+                    cut_planes_norm.append(
+                        {
+                            "axis_pos_norm": round(x_norm, 4),
+                            "span_norm": [round(y0_n, 4), round(y1_n, 4)],
+                        }
+                    )
+
+            # Determine arrow viewing direction (+Y / -Y / +X / -X) from endpoint LEADERs
+            end_pts = (clean_verts[0], clean_verts[-1])
+            arrow_r = max(18.0, 0.18 * host_span)
+            dir_votes: Dict[str, int] = defaultdict(int)
+            for lverts in self._sheet_leaders:
+                tip = lverts[0]
+                tail = lverts[-1]
+                ldx = tip[0] - tail[0]
+                ldy = tip[1] - tail[1]
+                if math.hypot(ldx, ldy) < 1.0:
+                    continue
+                near_end = any(
+                    min(math.hypot(tip[0] - ep[0], tip[1] - ep[1]), math.hypot(tail[0] - ep[0], tail[1] - ep[1])) <= arrow_r
+                    for ep in end_pts
+                )
+                if not near_end:
+                    continue
+                if cut_axis == "HORIZONTAL" and abs(ldy) > abs(ldx) * 0.5:
+                    dir_votes["+Y" if ldy > 0 else "-Y"] += 1
+                elif cut_axis == "VERTICAL" and abs(ldx) > abs(ldy) * 0.5:
+                    dir_votes["+X" if ldx > 0 else "-X"] += 1
+
+            view_dir = ""
+            if dir_votes:
+                view_dir = max(dir_votes.items(), key=lambda kv: kv[1])[0]
+            elif section_views:
+                # Third-angle projection fallback from matching section view relative to host view
+                best_sv = min(
+                    section_views,
+                    key=lambda sv: math.hypot(sv.center[0] - host_v.center[0], sv.center[1] - host_v.center[1]),
+                )
+                if cut_axis == "HORIZONTAL":
+                    view_dir = "+Y" if best_sv.center[1] < host_v.center[1] else "-Y"
+                else:
+                    view_dir = "-X" if best_sv.center[0] > host_v.center[0] else "+X"
+            else:
+                view_dir = "+Y" if cut_axis == "HORIZONTAL" else "-X"
+
+            # Match section label letter near cutting line endpoints (e.g. 'F' -> 'F-F')
+            lbl_r = max(25.0, 0.22 * host_span)
+            letter_votes: Dict[str, int] = defaultdict(int)
+            for txt_s, tx_, ty_, _tlay in self._sheet_texts:
+                ts = txt_s.strip().upper()
+                if re.fullmatch(r"[A-Z]", ts):
+                    if any(math.hypot(tx_ - ep[0], ty_ - ep[1]) <= lbl_r for ep in end_pts):
+                        letter_votes[ts] += 1
+            sec_label = ""
+            if letter_votes:
+                top_letter = max(letter_votes.items(), key=lambda kv: kv[1])[0]
+                sec_label = f"{top_letter}-{top_letter}"
+            elif self.ctx.section_labels:
+                m_sl = re.search(r"([A-Z]\s*-\s*[A-Z])", str(self.ctx.section_labels[0].get("label") or ""), re.IGNORECASE)
+                if m_sl:
+                    sec_label = re.sub(r"\s+", "", m_sl.group(1).upper())
+
+            specs.append(
+                {
+                    "section_label": sec_label or "SECTION",
+                    "kind": "MULTI_LINE_SECTION",
+                    "host_view_id": host_v.view_id,
+                    "host_view_type": host_v.view_type,
+                    "cut_axis": cut_axis,
+                    "view_direction": view_dir,
+                    "turn_count": turn_count,
+                    "step_count": max(1, len(cut_planes_norm) - 1),
+                    "cut_plane_count": len(cut_planes_norm),
+                    "polyline_world": [[round(p[0], 3), round(p[1], 3)] for p in clean_verts],
+                    "polyline_norm": [[round((p[0] - vx0) / vw, 4), round((p[1] - vy0) / vh, 4)] for p in clean_verts],
+                    "cut_planes_norm": cut_planes_norm,
+                }
+            )
+
+        self.stepped_section_specs = specs
+        self.view_topology["stepped_section_spec"] = list(specs)
+        self.view_topology["has_stepped_section"] = bool(specs)
 
     def get_view_topology(self) -> Dict[str, Any]:
         return dict(self.view_topology)
 
     def _find_view_for_point(self, x: float, y: float) -> Optional[View2D]:
         """Assign an arbitrary 2D point (e.g. process callout leader tip) to its nearest separated View2D."""
-        if not self.views:
+        all_views = list(self.views) + list(self.auxiliary_views)
+        if not all_views:
             return None
         best_v: Optional[View2D] = None
         best_score = -1e18
-        for v in self.views:
+        for v in all_views:
             pad = max(v.width, v.height) * 0.12 + 2.0
             inside = 1 if _bbox_contains(v.bbox, x, y, pad=pad) else 0
             dx = max(v.bbox[0] - x, 0.0, x - v.bbox[2])
@@ -2283,7 +3526,8 @@ class Geometry2DInferV3:
         return []
 
     def _find_view_for_dim(self, dim: ParsedDimensionV3) -> Optional[View2D]:
-        if not self.views:
+        all_views = list(self.views) + list(self.auxiliary_views)
+        if not all_views:
             return None
         anchor_pts = self._get_dim_anchor_points(dim)
         if not anchor_pts:
@@ -2291,7 +3535,7 @@ class Geometry2DInferV3:
 
         best_v: Optional[View2D] = None
         best_score = -1e18
-        for v in self.views:
+        for v in all_views:
             pad = max(v.width, v.height) * 0.12 + 2.0
             hits = sum(1 for px, py in anchor_pts if _bbox_contains(v.bbox, px, py, pad=pad))
             d_edge_avg = sum(

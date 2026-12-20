@@ -1991,16 +1991,16 @@ def _worker_parse_single_dxf_full(job: Dict[str, Any]) -> Dict[str, Any]:
         infer2d = Geometry2DInferV3(msp, ctx, dims=dims)
         notes_items = extract_dxf_notes_items(doc=doc)
 
-        is_core = ctx.drawing_domain == "CORE_MECHANICAL"
+        is_retrievable_domain = ctx.drawing_domain in ("CORE_MECHANICAL", "ASSEMBLY_MODULE")
         cases: List[Dict[str, Any]] = []
         elig_cnt = 0
         for d_idx, dim in enumerate(dims):
             has_tol = (dim.tol_mode != "NONE") and (not dim.is_reference)
-            if (not has_tol) and (not is_core):
+            if (not has_tol) and (not is_retrievable_domain):
                 continue
             inf = infer2d.infer_dimension(dim, all_dims=dims)
             conf = float(inf["confidence"])
-            if not is_core:
+            if not is_retrievable_domain:
                 tier = f"EXCLUDED_{ctx.drawing_domain}"
                 elig = False
             elif conf >= 0.80:
@@ -2044,6 +2044,8 @@ def _worker_parse_single_dxf_full(job: Dict[str, Any]) -> Dict[str, Any]:
                     "view_type": inf.get("view_type", "ORTHO"),
                     "placement_side": inf.get("placement_side"),
                     "clock_angle_deg": inf.get("clock_angle_deg"),
+                    "dim_orientation": getattr(dim, "dim_orientation", ""),
+                    "decimal_places": getattr(dim, "decimal_places", 2),
                     "evidence_tier": tier,
                     "confidence": conf,
                     "retrieval_eligible": elig,

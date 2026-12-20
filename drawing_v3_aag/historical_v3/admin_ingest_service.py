@@ -614,6 +614,8 @@ class V3KnowledgeBaseAdminService:
                                     "view_type": inf.get("view_type", "ORTHO"),
                                     "placement_side": inf.get("placement_side"),
                                     "clock_angle_deg": inf.get("clock_angle_deg"),
+                                    "dim_orientation": getattr(dim, "dim_orientation", ""),
+                                    "decimal_places": getattr(dim, "decimal_places", 2),
                                     "evidence_tier": tier,
                                     "confidence": conf,
                                     "retrieval_eligible": elig,

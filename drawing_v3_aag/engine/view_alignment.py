@@ -397,7 +397,16 @@ def compute_canonical_frame(
         elif is_rot_cls and axis_share >= 0.75:
             is_rotational = True
         elif (
-            part_fam not in ("PLATE_HOUSING_BRACKET",)
+            part_fam not in (
+                "PLATE_HOUSING_BRACKET",
+                "HEATPIPE_TUBE",
+                "FIN_STACK",
+                "ASSEMBLY_MODULE",
+                "HOUSING_BLOWER",
+                "COVER_SHELL",
+                "COLDPLATE_PLATE",
+                "BRACKET",
+            )
             and axis_share >= 0.80
             and rot_ratio >= 0.40
             and perp_roundness <= 0.14
@@ -1496,16 +1505,50 @@ def align_3d_to_reference_views(
     ref_view_topology: Mapping[str, Any] | None,
     *,
     classification: Mapping[str, Any] | None = None,
+    tube_spine: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Universally align a 3D model's canonical frame to a reference 2D drawing's view topology.
 
     Resolves:
-      1. ``flip_front_back`` (front vs back polarity via Z-buffered visible geometry & inner core density),
-      2. ``front_rot_deg`` in ``{0, 90, 180, 270}`` (in-plane rotation & left-right polarity),
-      3. ``section_orientation`` (``"horizontal"`` vs ``"vertical"``) & ``section_flip_vertical``,
-      4. Clean ``recommended_views`` (non-empty canonical views only).
+      1. Canonical 3D frame: preserves proven rotational canonical frame bit-for-bit for
+         ``IMPELLER_BLADE`` / ``SHAFT`` / ``CASING_RING`` (``ROTATIONAL_DISK`` / ``ROTATIONAL_SHAFT``),
+         and uses V5 Dominant-Face & Straight-Leg Orthogonal Alignment (``compute_orthogonal_frame_v5``)
+         for all non-rotational parts (``HEATPIPE_TUBE``, ``FIN_STACK``, ``COLDPLATE_PLATE``,
+         ``ASSEMBLY_MODULE``, ``HOUSING_BLOWER``, ``COVER_SHELL``, ``BRACKET``, ``PLATE_HOUSING_BRACKET``).
+      2. ``flip_front_back`` (front vs back polarity via Z-buffered visible geometry & inner core density),
+      3. ``front_rot_deg`` in ``{0, 90, 180, 270}`` (in-plane rotation & left-right polarity),
+      4. ``section_orientation`` (``"horizontal"`` vs ``"vertical"``) & ``section_flip_vertical``,
+      5. Clean ``recommended_views`` (non-empty canonical views only).
     """
-    base_frame = compute_canonical_frame(shape, aag, classification)
+    raw_base_frame = compute_canonical_frame(shape, aag, classification)
+    cls_d = dict(classification) if isinstance(classification, Mapping) else {}
+    part_fam_u = str(cls_d.get("part_family") or "").upper()
+    raw_kind_u = str(raw_base_frame.get("orientation_kind") or "").upper()
+    is_rotational_part = (
+        part_fam_u in ("IMPELLER_BLADE", "SHAFT", "CASING_RING")
+        or raw_kind_u in ("ROTATIONAL_DISK", "ROTATIONAL_SHAFT")
+        or bool(cls_d.get("is_rotationally_symmetric"))
+    )
+    if is_rotational_part:
+        base_frame = raw_base_frame
+        v5_method = "ROTATIONAL_PRESERVED"
+    else:
+        try:
+            from .frame_alignment_v5 import compute_orthogonal_frame_v5
+
+            base_frame = compute_orthogonal_frame_v5(
+                shape,
+                aag,
+                cls_d or None,
+                tube_spine=tube_spine,
+                base_frame=raw_base_frame,
+            )
+            v5_method = str(base_frame.get("alignment_method_v5") or "V5_ORTHOGONAL")
+        except Exception as exc:
+            logger.warning("frame_alignment_v5 failed in align_3d_to_reference_views, falling back: %s", exc)
+            base_frame = raw_base_frame
+            v5_method = "CANONICAL_FALLBACK"
+
     orient_kind = str(base_frame["orientation_kind"])
     is_shaft = orient_kind == "ROTATIONAL_SHAFT"
     recommended_views = _extract_clean_recommended_views(ref_view_topology)
@@ -1544,7 +1587,11 @@ def align_3d_to_reference_views(
             "section_flip_vertical": False,
             "recommended_views": recommended_views,
             "alignment_confidence": 0.5,
-            "evidence": {"mode": "CANONICAL_ONLY_NO_REF_SILHOUETTE"},
+            "alignment_method_v5": v5_method,
+            "evidence": {
+                "mode": "CANONICAL_ONLY_NO_REF_SILHOUETTE",
+                "alignment_method_v5": v5_method,
+            },
         }
 
     # Extract 3D triangles + edges ONCE and project base front & back
@@ -1676,7 +1723,9 @@ def align_3d_to_reference_views(
         "section_flip_vertical": bool(section_flip_vertical),
         "recommended_views": recommended_views,
         "alignment_confidence": confidence,
+        "alignment_method_v5": v5_method,
         "evidence": {
+            "alignment_method_v5": v5_method,
             "base_front_sil": {
                 "geom_count": sil_front_0["geom_count"],
                 "circle_count": sil_front_0["circle_count"],

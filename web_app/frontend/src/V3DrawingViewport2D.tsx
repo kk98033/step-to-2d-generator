@@ -415,7 +415,11 @@ export function V3DrawingViewport2D({ result, compareOptions = [], onBackTo3D }:
         >
           <span style={{ display: 'flex', alignItems: 'center', gap: 4, color: audit.passed ? '#22c55e' : '#ef4444', fontWeight: 600 }}>
             <CheckCircle2 size={13} />
-            <span>{audit.passed ? 'V3 品質稽核通過' : '稽核警示'}</span>
+            <span>
+              {audit.gates_total
+                ? `${audit.passed ? 'V5 品質稽核通過' : '稽核警示'} (${audit.gates_passed_count ?? 0}/${audit.gates_total})`
+                : (audit.passed ? 'V3 品質稽核通過' : '稽核警示')}
+            </span>
           </span>
           <span>1:1 mm: {audit.units_mm ? 'OK' : 'FAIL'}</span>
           <span>標註數: {audit.dimension_count}</span>
