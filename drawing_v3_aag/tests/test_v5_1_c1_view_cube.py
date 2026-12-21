@@ -53,9 +53,9 @@ def _make_asymmetric_stepped_block():
 
 def _make_deep_frame_housing():
     """Create a synthetic 120x90x15 mm flat baseplate (4mm) + tall localized boss (11mm) in XZ plane."""
-    # Modeled upright in XZ plane (thickness along +Y, dominant flat base outward normal = -Y)
-    base = BRepPrimAPI_MakeBox(gp_Pnt(0, 0, 0), 120.0, 4.0, 90.0).Shape()
-    boss = BRepPrimAPI_MakeBox(gp_Pnt(45.0, 4.0, 35.0), 30.0, 11.0, 20.0).Shape()
+    # Flat mounting backplate sits at y=+15 (normal +Y), tall boss protrudes to y=0 (-Y)
+    base = BRepPrimAPI_MakeBox(gp_Pnt(0, 11.0, 0), 120.0, 4.0, 90.0).Shape()
+    boss = BRepPrimAPI_MakeBox(gp_Pnt(45.0, 0.0, 35.0), 30.0, 11.0, 20.0).Shape()
     return BRepAlgoAPI_Fuse(base, boss).Shape()
 
 
@@ -123,7 +123,7 @@ def test_so3_24_cube_recovers_90deg_pitch_and_yaw_reference_views():
     assert abs(kept["ez"][1] - (-1.0)) < 1e-4
 
 
-def test_blind_deep_frame_z_polarity_aligns_flat_datum_to_front():
+def test_blind_deep_frame_z_polarity_aligns_feature_rich_side_to_front():
     sh = _make_deep_frame_housing()
     aag = BRepAAG(sh)
     fr = compute_orthogonal_frame_v5(
@@ -132,8 +132,8 @@ def test_blind_deep_frame_z_polarity_aligns_flat_datum_to_front():
         {"part_family": "PLATE_HOUSING_BRACKET", "is_rotationally_symmetric": False},
         view_alignment_plan=None,
     )
-    # Flat datum baseplate has outward normal (0, -1, 0), tall boss protrudes to +Y.
-    # Blind deep-frame polarity rule must point +ez along (0, -1, 0) so tall boss projects -ez (away from FRONT)!
+    # Flat mounting backplate blocks +Y while feature-rich boss protrudes toward -Y.
+    # Blind deep-frame polarity rule must flip +ez to -Y so the feature-rich protruding side faces FRONT!
     assert fr.get("blind_deep_frame_z_flipped") is True
     assert fr["ez"][1] < -0.95
     assert abs(_det3(fr["ex"], fr["ey"], fr["ez"]) - 1.0) < 1e-6

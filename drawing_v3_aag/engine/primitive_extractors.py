@@ -623,13 +623,18 @@ def _classify_hole_station_depth_and_tap(
         solid_span = max(s_hi - s_lo, 0.0) if math.isfinite(s_lo) else 0.0
 
         # Check cylinder endpoints along hole axis
-        h_lo = _dot(cyl.endpoint_3d(False), ax)
-        h_hi = _dot(cyl.endpoint_3d(True), ax)
+        h_lo = _dot(cyl.endpoint_3d(cyl.axial_min), ax)
+        h_hi = _dot(cyl.endpoint_3d(cyl.axial_max), ax)
         if h_lo > h_hi:
             h_lo, h_hi = h_hi, h_lo
 
         # Inspect adjacent faces of cylinder faces for an interior closed bottom cap (PLANE/CONE)
+        # while strictly distinguishing open annular counterbore shelves / local flange faces!
         has_interior_bottom_cap = False
+        has_open_lo = False
+        has_open_hi = False
+        hole_area = math.pi * (cyl.radius ** 2)
+        end_tol = max(0.20, 0.15 * depth_mm)
         for fid in cyl.face_ids:
             for nb_item in aag.get_neighbors(fid):
                 nb_raw = nb_item[0] if isinstance(nb_item, tuple) else nb_item
@@ -639,28 +644,58 @@ def _classify_hole_station_depth_and_tap(
                 if nb.surface_type == "PLANE" and nb.outward_normal is not None:
                     if abs(_dot(nb.outward_normal, ax)) >= 0.96:
                         nb_pos = _dot(nb.center, ax)
-                        # Interior cap: strictly inside solid extent AND small circular bottom area (<= 3.5x hole area)
-                        hole_area = math.pi * (cyl.radius ** 2)
-                        if (
+                        # Perpendicular distance from neighbor plane centroid to cylinder axis
+                        dc_nb = (
+                            nb.center[0] - cyl.axis_origin[0],
+                            nb.center[1] - cyl.axis_origin[1],
+                            nb.center[2] - cyl.axis_origin[2],
+                        )
+                        dc_ax = _dot(dc_nb, ax)
+                        perp_nb = math.sqrt(
+                            max(
+                                0.0,
+                                (dc_nb[0] - dc_ax * ax[0]) ** 2
+                                + (dc_nb[1] - dc_ax * ax[1]) ** 2
+                                + (dc_nb[2] - dc_ax * ax[2]) ** 2,
+                            )
+                        )
+                        # True closed circular bottom cap: strictly inside solid, centered on bore axis,
+                        # and disk area <= ~1.45 * hole_area (never an annular counterbore shelf or flange!)
+                        is_cap_disk = (
                             solid_span > 0.3
                             and (nb_pos > s_lo + 0.22 and nb_pos < s_hi - 0.22)
-                            and nb.area <= max(hole_area * 4.0, 12.0)
-                        ):
+                            and nb.area <= max(hole_area * 1.45, 3.8)
+                            and perp_nb <= max(0.40 * cyl.radius, 0.45)
+                        )
+                        if is_cap_disk:
                             has_interior_bottom_cap = True
-                            break
+                        else:
+                            if abs(nb_pos - h_lo) <= end_tol:
+                                has_open_lo = True
+                            if abs(nb_pos - h_hi) <= end_tol:
+                                has_open_hi = True
                 elif nb.surface_type == "CONE" and nb.axis_dir is not None:
-                    if abs(_dot(nb.axis_dir, ax)) >= 0.94 and (nb.min_radius or 0.0) <= 0.15:
-                        # Drill-point conical bottom!
-                        has_interior_bottom_cap = True
-                        break
-            if has_interior_bottom_cap:
-                break
+                    if abs(_dot(nb.axis_dir, ax)) >= 0.94:
+                        if (nb.min_radius or 0.0) <= 0.15:
+                            # Drill-point conical bottom!
+                            has_interior_bottom_cap = True
+                        else:
+                            # Countersink / chamfer mouth at an open end
+                            nb_pos = _dot(nb.center, ax)
+                            if abs(nb_pos - h_lo) <= max(end_tol, cyl.radius):
+                                has_open_lo = True
+                            if abs(nb_pos - h_hi) <= max(end_tol, cyl.radius):
+                                has_open_hi = True
 
         if has_interior_bottom_cap:
             is_blind = True
             is_through = False
+        elif has_open_lo and has_open_hi:
+            # Physically open at BOTH axial ends (e.g. counterbored through-hole on a 4mm flange of a 14mm frame)
+            is_blind = False
+            is_through = True
         elif solid_span >= 0.8 and solid_span <= 30.0 and depth_mm < solid_span * 0.84:
-            # Single-block fallback (never fires on tall stacked-fin assemblies where each sheet is 0.3mm!)
+            # Single-block fallback (only when NOT open at both ends, and never on tall fin stacks!)
             inset_lo = max(0.0, h_lo - s_lo)
             inset_hi = max(0.0, s_hi - h_hi)
             if max(inset_lo, inset_hi) >= 0.35 and min(inset_lo, inset_hi) <= 0.45:

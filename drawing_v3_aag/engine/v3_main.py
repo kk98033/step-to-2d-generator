@@ -65,15 +65,19 @@ _OVERALL_ENVELOPE_AXIS_MAP: dict[str, tuple[float, float, float]] = {
 }
 
 _CANONICAL_VIEWS: tuple[str, ...] = (
-    "front", "back", "top", "bottom", "left", "right", "section",
+    "front", "back", "top", "bottom", "left", "right", "section", "auxiliary", "iso",
 )
 
 
 def _normalize_canonical_view(raw_view: Any) -> str | None:
-    """Normalize a DB or request view_type string to one of the 7 canonical views."""
+    """Normalize a DB or request view_type string to one of the canonical views (incl. auxiliary & iso)."""
     v = str(raw_view or "").strip().lower()
-    if not v or v in ("unknown", "none", "auto", "detail", "iso", "isometric"):
+    if not v or v in ("unknown", "none", "auto", "detail"):
         return None
+    if v in ("iso", "isometric"):
+        return "iso"
+    if v in ("auxiliary", "aux", "auxiliary_view") or "auxiliary" in v or "輔助視圖" in v or "補助視圖" in v:
+        return "auxiliary"
     if v in _CANONICAL_VIEWS:
         return v
     if "section" in v or v.startswith("sec"):
@@ -95,6 +99,10 @@ def _derive_recommended_views(view_topology: dict[str, Any] | None) -> list[str]
             continue
         if entry.get("is_section"):
             found.add("section")
+        elif entry.get("is_iso"):
+            found.add("iso")
+        elif entry.get("is_auxiliary"):
+            found.add("auxiliary")
         else:
             vt = _normalize_canonical_view(entry.get("view_type"))
             if vt:
@@ -108,13 +116,17 @@ def _derive_recommended_views(view_topology: dict[str, Any] | None) -> list[str]
     found.add("front")
 
     # 4-view rotational impeller / rotor convention: front + right + back + section
-    ortho_found = found - {"section"}
+    ortho_found = found - {"section", "auxiliary", "iso"}
     if ortho_found == {"front", "right", "back"}:
         ordered = ["front", "right", "back"]
     else:
         ordered = [v for v in ("front", "back", "top", "bottom", "left", "right") if v in ortho_found]
     if "section" in found:
         ordered.append("section")
+    if "auxiliary" in found:
+        ordered.append("auxiliary")
+    if "iso" in found:
+        ordered.append("iso")
     return ordered
 
 
@@ -2829,6 +2841,18 @@ class V3EngineService:
                 )
             else:
                 fb_views = ["front", "top", "right"]
+                try:
+                    from .special_views_v5 import detect_cold_start_extra_views
+
+                    cyls_fb = merge_logical_cylinders(aag)
+                    is_rot_fb = bool((analysis.get("classification") or {}).get("is_rotationally_symmetric"))
+                    for ext_v in detect_cold_start_extra_views(
+                        aag, cyls_fb, fb_alignment_plan.get("canonical_axes"), part_family=part_fam_cur, is_rot_sym=is_rot_fb
+                    ):
+                        if ext_v not in fb_views:
+                            fb_views.append(ext_v)
+                except Exception:
+                    pass
             fb_alignment_plan["recommended_views"] = list(fb_views)
             fb_items = _build_cold_start_fallback_items(
                 verified_intents,
@@ -2907,16 +2931,54 @@ class V3EngineService:
             ),
             ref_view_topology,
         )
-        view_alignment_plan["recommended_views"] = list(recommended_views)
         aligned_frame_plan = view_alignment_plan.get("canonical_axes") or analysis.get("canonical_frame") or DEFAULT_CANONICAL_FRAME
         section_orient_plan = str(view_alignment_plan.get("section_orientation") or "horizontal").lower()
         align_conf_plan = float(view_alignment_plan.get("alignment_confidence") or 0.5)
         cube_so3_active = bool(view_alignment_plan.get("cube_so3_solved"))
+
+        # Preserve DB-requested special views (iso / auxiliary) even if view_alignment_plan only listed ortho views
+        derived_rv_all = _derive_recommended_views(ref_view_topology)
+        for sp_v in ("auxiliary", "iso"):
+            if sp_v in derived_rv_all and sp_v not in recommended_views:
+                recommended_views.append(sp_v)
+        # Detect oblique sub-bodies in the ACTUAL aligned_frame_plan (e.g. 7.5° tilted fin stack relative to copper baseplate!)
+        oblique_sbs_cur = list(raw_analysis.get("oblique_subbodies") or analysis.get("oblique_subbodies") or [])
+        if not oblique_sbs_cur:
+            try:
+                from .special_views_v5 import detect_oblique_subbodies_for_frame
+
+                oblique_sbs_cur = detect_oblique_subbodies_for_frame(aag, aligned_frame_plan)
+            except Exception:
+                oblique_sbs_cur = []
+        if "auxiliary" in recommended_views and not oblique_sbs_cur:
+            recommended_views = [v for v in recommended_views if v != "auxiliary"]
+        view_alignment_plan["recommended_views"] = list(recommended_views)
         recommended_views_set = set(recommended_views)
 
-        # V5 Round-2 FIX 4 + Round-3 FIX 3:
-        #   - Skip GT cases belonging to UNMODELED_IN_3D views (auxiliary / boxed detail / 測試DIE)
-        #     so they NEVER fake-match onto FRONT/TOP 3D features!
+        # V5.2 Sprint C3: Extract fast zero-HLR oblique auxiliary intents whenever 3D oblique sub-bodies exist
+        # and reference drawing has an auxiliary view!
+        has_oblique_aux_intents = False
+        if "auxiliary" in recommended_views_set and oblique_sbs_cur:
+            try:
+                from .special_views_v5 import extract_oblique_auxiliary_intents_fast
+
+                cyls_aux = merge_logical_cylinders(aag)
+                aux_its = extract_oblique_auxiliary_intents_fast(
+                    aag, aligned_frame_plan, oblique_sbs_cur, cylinders=cyls_aux
+                )
+                if aux_its:
+                    has_oblique_aux_intents = True
+                    for ait in aux_its:
+                        aid = str(ait["intent_id"])
+                        if aid not in raw_intents_by_id:
+                            raw_intents_by_id[aid] = ait
+                            verified_intents.append(ait)
+            except Exception:
+                pass
+
+        # V5 Round-2 FIX 4 + Round-3 FIX 3 + V5.2 C3:
+        #   - Skip GT cases belonging to UNMODELED_IN_3D views (boxed detail / 測試DIE, and auxiliary ONLY when
+        #     no 3D oblique auxiliary view exists) so they NEVER fake-match onto FRONT/TOP 3D features!
         #   - View/Kind/CPK/Pattern-scoped deduplication of company cases!
         dedup_cases: list[dict[str, Any]] = []
         unmodeled_view_cases: list[dict[str, Any]] = []
@@ -2926,9 +2988,11 @@ class V3EngineService:
             nom = float(c.get("nominal_value") or 0.0)
             if nom <= 0.0:
                 continue
+            c_vt_norm_chk = _normalize_canonical_view(c.get("view_type"))
             if _is_unmodeled_gt_view(c.get("view_type"), str(c.get("raw_text") or "")):
-                unmodeled_view_cases.append(c)
-                continue
+                if not (has_oblique_aux_intents and c_vt_norm_chk == "auxiliary" and "測試DIE" not in str(c.get("raw_text") or "")):
+                    unmodeled_view_cases.append(c)
+                    continue
             is_ref = _is_case_reference(c)
             has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
             if has_tol:
@@ -2990,6 +3054,10 @@ class V3EngineService:
             gt_x_norm_c = _gt_case_x_norm(c) if shaft_ax_bounds is not None else None
             for ii, it in enumerate(verified_intents):
                 raw_it_g = raw_intents_by_id.get(str(it["intent_id"]), it)
+                it_is_aux = bool(it.get("is_auxiliary_feature") or raw_it_g.get("is_auxiliary_feature"))
+                # Strict isolation: auxiliary GT cases match ONLY 3D oblique auxiliary intents (and vice versa!)
+                if (src_vt_c == "auxiliary") != it_is_aux:
+                    continue
                 # V5-M4 Gate 2 + FIX 7B: Strict Semantic Feature-Type Lock (NO linear->chamfer, NO hole->fin, NO Ø->oblong_slot)
                 sem_ok, sem_adj = _passes_semantic_feature_gate(
                     c,
@@ -3004,31 +3072,32 @@ class V3EngineService:
                     continue
                 i_dt = str(it.get("dim_type") or "LINEAR").upper()
                 is_linear_chamfer_pair = (c_dt == "LINEAR" and i_dt == "CHAMFER")
-                # P0-1 + Round-3 FIX 4: Reject oblique spans > 2.5° off the aligned orthogonal frame
-                # (kills 7.48°-tilted world-axis spans on 08_PLATE & 10_NB_MODULE unless GT is explicit ALIGNED!)
-                _frame_for_oblique = (
-                    aligned_frame_plan
-                    if (not _is_rot_family and part_fam_cur != "HEATPIPE_TUBE")
-                    else None
-                )
-                if _is_oblique_planar_span(
-                    it,
-                    raw_it_g,
-                    aligned_frame=_frame_for_oblique,
-                    allow_aligned_gt=(gt_orient == "ALIGNED"),
-                ):
-                    continue
-                # V5-M4 Gate 1: Strict H/V Orientation Lock in target view's aligned 2D basis
-                if not _passes_orientation_gate(
-                    gt_orient,
-                    src_vt_c,
-                    it,
-                    raw_it_g,
-                    aligned_frame_plan,
-                    section_orientation=section_orient_plan,
-                    alignment_confidence=align_conf_plan,
-                ):
-                    continue
+                if not it_is_aux:
+                    # P0-1 + Round-3 FIX 4: Reject oblique spans > 2.5° off the aligned orthogonal frame
+                    # (kills 7.48°-tilted world-axis spans on 08_PLATE & 10_NB_MODULE unless GT is explicit ALIGNED!)
+                    _frame_for_oblique = (
+                        aligned_frame_plan
+                        if (not _is_rot_family and part_fam_cur != "HEATPIPE_TUBE")
+                        else None
+                    )
+                    if _is_oblique_planar_span(
+                        it,
+                        raw_it_g,
+                        aligned_frame=_frame_for_oblique,
+                        allow_aligned_gt=(gt_orient == "ALIGNED"),
+                    ):
+                        continue
+                    # V5-M4 Gate 1: Strict H/V Orientation Lock in target view's aligned 2D basis
+                    if not _passes_orientation_gate(
+                        gt_orient,
+                        src_vt_c,
+                        it,
+                        raw_it_g,
+                        aligned_frame_plan,
+                        section_orientation=section_orient_plan,
+                        alignment_confidence=align_conf_plan,
+                    ):
+                        continue
 
                 i_role = str(it.get("measurement_role") or "").upper()
                 i_nom = float(it.get("nominal_value") or 0.0)
@@ -3231,7 +3300,7 @@ class V3EngineService:
                     or any(sv in it_avail_views for sv in ("right", "left", "top", "bottom"))
                 ):
                     routed_view = "section"
-                elif src_vt in ("top", "bottom", "left", "right", "section") and src_vt in recommended_views_set:
+                elif src_vt in ("top", "bottom", "left", "right", "section", "auxiliary") and src_vt in recommended_views_set:
                     # Lock GT view ownership rather than dumping onto FRONT!
                     routed_view = src_vt
 
@@ -4323,6 +4392,8 @@ class V3EngineService:
 
                                 ref_payload_tz = dict(ref_meta) if isinstance(ref_meta, dict) else {}
                                 ref_payload_tz["cases"] = ref_cases_chk
+                                if eff_spec_tables:
+                                    ref_payload_tz["spec_tables"] = eff_spec_tables
                                 tz_render = extract_heatpipe_thermal_zones(
                                     aag,
                                     _raw_analysis["tube_spine"],
@@ -4383,6 +4454,11 @@ class V3EngineService:
                                     _derive_recommended_views(ref_vt_d),
                                     ref_vt_d,
                                 )
+                            if ref_vt_d and eff_enabled_views is not None:
+                                _drv_sp = _derive_recommended_views(ref_vt_d)
+                                for _sv in ("auxiliary", "iso"):
+                                    if _sv in _drv_sp and _sv not in eff_enabled_views:
+                                        eff_enabled_views.append(_sv)
                 except Exception:
                     pass
 
@@ -4394,6 +4470,12 @@ class V3EngineService:
             )
 
         render_analysis = dict(enriched_analysis)
+        if _raw_analysis.get("oblique_subbodies") and not render_analysis.get("oblique_subbodies"):
+            render_analysis["oblique_subbodies"] = list(_raw_analysis["oblique_subbodies"])
+        if _raw_analysis.get("tube_spine") and not render_analysis.get("tube_spine"):
+            render_analysis["tube_spine"] = dict(_raw_analysis["tube_spine"])
+        if _raw_analysis.get("heatpipe_thermal_zones") and not render_analysis.get("heatpipe_thermal_zones"):
+            render_analysis["heatpipe_thermal_zones"] = dict(_raw_analysis["heatpipe_thermal_zones"])
         if eff_alignment_plan is not None:
             render_analysis["view_alignment_plan"] = eff_alignment_plan
         if eff_ref_v5_meta:

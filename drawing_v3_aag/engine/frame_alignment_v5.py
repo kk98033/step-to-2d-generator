@@ -956,14 +956,15 @@ def _enforce_blind_deep_frame_z_polarity(
 ) -> dict[str, Any]:
     """Intrinsic 3D +Z/-Z polarity law for zero-shot blind deep frames / housings (no GT reference).
 
-    When a flat-mounted frame/housing has a dominant flat mounting baseplate on one side and deep
-    protruding rear bosses/walls on the opposite side (``z_span >= 8.0 mm``, ``|z_bias| >= 0.22``,
-    and flat datum base area >= 1.35x opposite extreme area), align ``+ez`` (FRONT) with the
-    outward normal of the flat datum base so tall rear bosses project away from FRONT (``-ez``,
-    pointing UP in TOP view and RIGHT in RIGHT view per ISO/ASME third-angle convention).
+    Per ISO/ASME mechanical drafting convention, the primary FRONT view (``+ez``) always faces
+    the feature-rich / stepped-cavity / protruding-wall side, while a single large flat featureless
+    mounting backplate sits on the BACK (``-ez``) side. When the dominant flat mounting baseplate
+    blocks ``+ez`` (``z_span >= 8.0 mm``, ``zbias >= +0.22``, and ``area_at_zmax >= 2.0 * area_at_zmin``)
+    while deep walls/bosses protrude toward ``-ez``, rotate 180° around ``ey`` so the feature-rich
+    side faces ``+ez`` (FRONT) and protrudes toward FRONT in TOP/RIGHT third-angle views.
 
-    Thin embossed sheets (e.g. vapor chambers with ``|z_bias| < 0.22`` or ``z_span < 8.0 mm``)
-    and symmetric flat blocks (``|z_bias| ~ 0``) are left untouched.
+    Thin embossed sheets (``z_span < 8.0 mm``) and symmetric flat blocks (``|zbias| < 0.22``)
+    are left untouched.
     """
     out = dict(frame)
     if not pts:
@@ -1004,9 +1005,9 @@ def _enforce_blind_deep_frame_z_polarity(
     if abs(zbias) < 0.22:
         return out
 
-    # If the dominant flat mounting baseplate sits at zmin (facing -ez) while narrow tall rear bosses
-    # protrude to zmax (+ez) -> rotate 180° around ey -> (ex, ey, ez) -> (-ex, +ey, -ez), det == +1!
-    if zbias <= -0.22 and area_at_zmin >= 2.0 * max(area_at_zmax, 1.0):
+    # If the dominant flat mounting baseplate sits at zmax (blocking +ez FRONT) while tall walls /
+    # cavities protrude toward zmin (-ez) -> rotate 180° around ey so feature-rich side faces +ez!
+    if zbias >= 0.22 and area_at_zmax >= 2.0 * max(area_at_zmin, 1.0):
         ex_u, ey_u, ez_u = _orthonormalize_frame(_neg(ex), ey, _neg(ez))
         out["ex"] = [round(ex_u[0], 8), round(ex_u[1], 8), round(ex_u[2], 8)]
         out["ey"] = [round(ey_u[0], 8), round(ey_u[1], 8), round(ey_u[2], 8)]

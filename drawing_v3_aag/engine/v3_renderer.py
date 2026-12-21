@@ -45,6 +45,7 @@ from .iso_layout_v5 import (
     clean_engineering_text,
     compute_locked_view_title_positions,
     draw_full_notes_v5,
+    find_free_iso_bay,
     ground_process_callout_v5,
     has_collinear_track_conflict,
     is_non_callout_view_title,
@@ -64,6 +65,14 @@ from .quality_audit import (
     audit_v3_dxf,
     format_standard_scale,
 )
+from .special_views_v5 import (
+    build_oblique_auxiliary_view,
+    detect_cold_start_extra_views,
+    detect_oblique_subbodies_for_frame,
+    project_isometric_view,
+    render_heatpipe_overlays_v5,
+    rotate_section_view_90,
+)
 from .stepped_section_renderer import (
     build_stepped_section_geometry,
     draw_stepped_cutting_plane_indicator,
@@ -82,7 +91,7 @@ from .view_alignment import (
 
 
 CANONICAL_ORTHO_VIEWS: tuple[str, ...] = ("front", "back", "top", "bottom", "left", "right")
-CANONICAL_VIEWS: tuple[str, ...] = ("front", "back", "top", "bottom", "left", "right", "section")
+CANONICAL_VIEWS: tuple[str, ...] = ("front", "back", "top", "bottom", "left", "right", "section", "auxiliary", "iso")
 
 
 def _view_basis_6(
@@ -723,7 +732,7 @@ class V3ViewProjector(ViewProjector):
             dict(canonical_frame) if isinstance(canonical_frame, Mapping) else dict(DEFAULT_CANONICAL_FRAME)
         )
 
-    def project(self, shape: Any, view_name: str):
+    def project(self, shape: Any, view_name: str, *, include_smooth_tangents: bool = False):
         from OCC.Core.HLRAlgo import HLRAlgo_Projector
         from OCC.Core.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
         from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
@@ -746,16 +755,86 @@ class V3ViewProjector(ViewProjector):
         except Exception:
             outline_v = None
             outline_h = None
+        if include_smooth_tangents:
+            try:
+                rg1_v = hs.Rg1LineVCompound()
+            except Exception:
+                rg1_v = None
+            return vis, hid, outline_v, outline_h, rg1_v
         return vis, hid, outline_v, outline_h
 
-    def project_all_views(self, shape: Any, view_names: Sequence[str] | None = None) -> dict[str, dict[str, Any]]:
+    @staticmethod
+    def _filter_smooth_tangent_edges(
+        rg1_edges: Sequence[dict[str, Any]],
+        vis_edges: Sequence[dict[str, Any]],
+        *,
+        min_len_mm: float = 0.85,
+    ) -> list[dict[str, Any]]:
+        """Keep meaningful G1 smooth tangent contours (stamped domes, bend lines, tube flatten
+        transitions) while discarding tiny micro-fillet speckles and duplicates of sharp edges."""
+        kept: list[dict[str, Any]] = []
+        vis_line_mids: list[tuple[float, float]] = []
+        for ve in vis_edges:
+            if ve.get("type") == "line" and ve.get("p1") and ve.get("p2"):
+                p1, p2 = ve["p1"], ve["p2"]
+                vis_line_mids.append((0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))))
+        for e in rg1_edges:
+            et = e.get("type")
+            if et == "line" and e.get("p1") and e.get("p2"):
+                p1, p2 = e["p1"], e["p2"]
+                elen = math.hypot(float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1]))
+                if elen < min_len_mm:
+                    continue
+                mx, my = 0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))
+                if any(math.hypot(mx - vx, my - vy) <= 0.12 for vx, vy in vis_line_mids):
+                    continue
+                kept.append(e)
+            elif et in ("circle", "arc"):
+                rad = float(e.get("radius") or 0.0)
+                if rad < 0.35:
+                    continue
+                pts = e.get("points") or ()
+                if bool(e.get("is_arc")) and len(pts) >= 2:
+                    alen = sum(
+                        math.hypot(float(pts[k + 1][0]) - float(pts[k][0]), float(pts[k + 1][1]) - float(pts[k][1]))
+                        for k in range(len(pts) - 1)
+                    )
+                    if alen < min_len_mm:
+                        continue
+                kept.append(e)
+            elif e.get("points") and len(e["points"]) >= 2:
+                pts = e["points"]
+                plen = sum(
+                    math.hypot(float(pts[k + 1][0]) - float(pts[k][0]), float(pts[k + 1][1]) - float(pts[k][1]))
+                    for k in range(len(pts) - 1)
+                )
+                if plen < min_len_mm:
+                    continue
+                kept.append(e)
+        return kept
+
+    def project_all_views(
+        self,
+        shape: Any,
+        view_names: Sequence[str] | None = None,
+        *,
+        include_smooth_tangents: bool = False,
+    ) -> dict[str, dict[str, Any]]:
         names = list(view_names) if view_names else ["front", "top", "right"]
         solids = _extract_sorted_solids(shape)
         results: dict[str, dict[str, Any]] = {}
         for vn in names:
             try:
-                vis_c, hid_c, ov_c, oh_c = self.project(shape, vn)
+                if include_smooth_tangents:
+                    vis_c, hid_c, ov_c, oh_c, rg1_c = self.project(shape, vn, include_smooth_tangents=True)
+                else:
+                    vis_c, hid_c, ov_c, oh_c = self.project(shape, vn)
+                    rg1_c = None
                 vis_edges = self.extract_edges(vis_c) + self.extract_edges(ov_c)
+                if rg1_c is not None:
+                    rg1_edges = self.extract_edges(rg1_c)
+                    if rg1_edges:
+                        vis_edges = vis_edges + self._filter_smooth_tangent_edges(rg1_edges, vis_edges)
                 hid_edges = self.extract_edges(hid_c) + self.extract_edges(oh_c)
                 if 2 <= len(solids) <= 24 and vis_edges:
                     vis_edges = _tag_orthographic_edges_by_solid(self, solids, vn, vis_edges)
@@ -798,6 +877,8 @@ _DARK_THEME_PALETTE: dict[str, str] = {
     "NOTES": "#facc15",
     "CPK_SYMBOL": "#facc15",
     "CALLOUT": "#00f040",
+    "THERMAL_HEAT": "#ff3b30",
+    "THERMAL_COOL": "#38bdf8",
     "0": "#e2e8f0",
 }
 
@@ -817,6 +898,8 @@ _LIGHT_THEME_PALETTE: dict[str, str] = {
     "NOTES": "#1e293b",
     "CPK_SYMBOL": "#b45309",
     "CALLOUT": "#047857",
+    "THERMAL_HEAT": "#dc2626",
+    "THERMAL_COOL": "#0284c7",
     "0": "#111827",
 }
 
@@ -958,7 +1041,7 @@ TOL_PATTERN = re.compile(
 )
 
 
-def _setup_v3_document(paper_scale: float) -> ezdxf.document.Drawing:
+def _setup_v3_document(paper_scale: float, *, fine_lineweight: bool = False) -> ezdxf.document.Drawing:
     """Create R2010 mm DXF document with standard industrial layers & linetypes."""
     doc = ezdxf.new("R2010", setup=True)
     doc.units = ezdxf.units.MM
@@ -976,13 +1059,15 @@ def _setup_v3_document(paper_scale: float) -> ezdxf.document.Drawing:
             doc.linetypes.add(name, pattern=pattern, description=desc)
 
     pitch_ltype = "V3_CENTER_PITCH" if "V3_CENTER_PITCH" in doc.linetypes else "V3_CENTER"
+    vis_lw = 18 if fine_lineweight else 35
+    hid_lw = 13 if fine_lineweight else 18
     # Industrial CAD layers (ACI colors for AutoCAD + themed true-color overrides for PNG/PDF exports)
     layer_specs = [
-        ("VISIBLE", 7, "CONTINUOUS", 35),
-        ("VISIBLE_SOLID_1", 4, "CONTINUOUS", 35),
-        ("VISIBLE_SOLID_2", 1, "CONTINUOUS", 35),
-        ("VISIBLE_SOLID_3", 2, "CONTINUOUS", 35),
-        ("HIDDEN", 8, "V3_DASHED", 18),
+        ("VISIBLE", 7, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_1", 4, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_2", 1, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_3", 2, "CONTINUOUS", vis_lw),
+        ("HIDDEN", 8, "V3_DASHED", hid_lw),
         ("CENTER", 1, "V3_CENTER", 18),
         ("CENTER_PITCH", 5, pitch_ltype, 18),
         ("CUTLINE", 6, "V3_CENTER", 35),
@@ -993,6 +1078,8 @@ def _setup_v3_document(paper_scale: float) -> ezdxf.document.Drawing:
         ("NOTES", 2, "CONTINUOUS", 18),
         ("CPK_SYMBOL", 2, "CONTINUOUS", 20),
         ("CALLOUT", 3, "CONTINUOUS", 20),
+        ("THERMAL_HEAT", 1, "V3_DASHED", 20),
+        ("THERMAL_COOL", 5, "V3_DASHED", 20),
     ]
     for lname, color, ltype, lweight in layer_specs:
         if lname in doc.layers:
@@ -1934,21 +2021,27 @@ def _draw_aag_centerlines(
         if not visible_edges:
             return True
         for vcx, vcy, vr in vis_circ_centers:
-            if math.hypot(vcx - cx_c, vcy - cy_c) <= max(1.8, 0.15 * rad_c):
+            if math.hypot(vcx - cx_c, vcy - cy_c) <= max(1.2, 0.15 * rad_c) and abs(vr - rad_c) <= max(1.2, 0.25 * rad_c):
                 return True
-        # Also allow spline/polyline approximated holes whose rim points ring (cx_c, cy_c) at radius rad_c
-        rim_hits = 0
-        r_tol = max(1.6, 0.20 * rad_c)
+        # Allow spline/polyline-approximated holes ONLY when rim points genuinely surround >=150° around center
+        # (prevents straight overlapping pipes/bars on multi-solid assemblies from faking occluded hole backing!)
+        rim_angles: list[float] = []
+        r_tol = max(0.8, 0.16 * rad_c)
         for vx, vy in vis_sample_pts:
             if abs(math.hypot(vx - cx_c, vy - cy_c) - rad_c) <= r_tol:
-                rim_hits += 1
-                if rim_hits >= 3:
-                    return True
+                rim_angles.append(math.degrees(math.atan2(vy - cy_c, vx - cx_c)) % 360.0)
+        if len(rim_angles) >= 5:
+            rim_angles.sort()
+            gaps = [rim_angles[i + 1] - rim_angles[i] for i in range(len(rim_angles) - 1)]
+            gaps.append(360.0 - rim_angles[-1] + rim_angles[0])
+            sweep = 360.0 - max(gaps)
+            if sweep >= 145.0:
+                return True
         return False
 
     # Group concentric circles in circular view and coaxial axes in side view
     seen_circle_centers: list[tuple[float, float, float]] = []
-    seen_side_axes: list[tuple[float, float, float, float]] = []
+    seen_side_axes: list[tuple[float, float, float, float, float, float]] = []
 
     for cyl in sorted(cylinders, key=lambda c: -c.radius):
         if cyl.radius < 0.35 or cyl.total_angular_span_deg < 150.0:
@@ -1972,7 +2065,7 @@ def _draw_aag_centerlines(
             if not merged:
                 seen_circle_centers.append((cx, cy, cyl.radius))
         elif align <= 0.08:
-            # Side view -> axial centerline spanning full part extent along projected axis
+            # Side view -> axial centerline spanning the actual coaxial cylinder envelope
             p0 = _project_point_6(cyl.endpoint_3d(cyl.axial_min), view_name, canonical_frame)
             p1 = _project_point_6(cyl.endpoint_3d(cyl.axial_max), view_name, canonical_frame)
             if rotate_90_ccw:
@@ -1981,7 +2074,9 @@ def _draw_aag_centerlines(
             if flip_y:
                 p0 = _flip_y_pt(p0)
                 p1 = _flip_y_pt(p1)
-            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+            p0_w = (p0[0] + ox, p0[1] + oy)
+            p1_w = (p1[0] + ox, p1[1] + oy)
+            dx, dy = p1_w[0] - p0_w[0], p1_w[1] - p0_w[1]
             seg_len = math.hypot(dx, dy)
             if seg_len < 0.4:
                 continue
@@ -1991,13 +2086,19 @@ def _draw_aag_centerlines(
                     ux, uy = -ux, -uy
             elif uy < 0:
                 ux, uy = -ux, -uy
-            # Perpendicular offset to deduplicate coaxial cylinders
             perp = -uy * cx + ux * cy
-            if any(abs(ux * aux + uy * auy) > 0.99 and abs(perp - aperp) < 0.15 for aux, auy, aperp, _ in seen_side_axes):
-                continue
-            seen_side_axes.append((ux, uy, perp, seg_len))
+            t0_s = min(p0_w[0] * ux + p0_w[1] * uy, p1_w[0] * ux + p1_w[1] * uy)
+            t1_s = max(p0_w[0] * ux + p0_w[1] * uy, p1_w[0] * ux + p1_w[1] * uy)
+            merged_sa = False
+            for idx_sa, (aux, auy, aperp, alen, at0, at1) in enumerate(seen_side_axes):
+                if abs(ux * aux + uy * auy) > 0.99 and abs(perp - aperp) < 0.18:
+                    seen_side_axes[idx_sa] = (aux, auy, aperp, max(alen, seg_len), min(at0, t0_s), max(at1, t1_s))
+                    merged_sa = True
+                    break
+            if not merged_sa:
+                seen_side_axes.append((ux, uy, perp, seg_len, t0_s, t1_s))
 
-    for cx, cy, rad in seen_circle_centers[:12]:
+    for cx, cy, rad in seen_circle_centers[:14]:
         if not _has_real_circle_backing(cx, cy, rad):
             continue
         arm = rad + overhang
@@ -2007,12 +2108,21 @@ def _draw_aag_centerlines(
 
     x0, y0, x1, y1 = part_bbox
     corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    for ux, uy, perp, _ in seen_side_axes[:4]:
-        # Reconstruct line passing through point (-uy*perp, ux*perp) along (ux, uy)
+    # Preserve mirror-symmetric pairs cleanly up to 10 side axes (eliminates arbitrary [:4] half-sided centerlines!)
+    # and bound short mounting-hole axes to their true hole depth + overhang instead of slashing empty air!
+    part_span_max = max(x1 - x0, y1 - y0, 1.0)
+    for ux, uy, perp, seg_len, t0_s, t1_s in seen_side_axes[:10]:
         px, py = -uy * perp, ux * perp
         ts = [(c[0] - px) * ux + (c[1] - py) * uy for c in corners]
-        t_lo = min(ts) - overhang
-        t_hi = max(ts) + overhang
+        span_box_ax = max(ts) - min(ts)
+        if len(seen_side_axes) >= 3 and (t1_s - t0_s) < 0.55 * span_box_ax:
+            # Local flange/boss hole axis: bound strictly to hole extent + crisp overhang
+            loc_ov = min(overhang, max(1.0, 0.35 * (t1_s - t0_s)))
+            t_lo = t0_s - loc_ov
+            t_hi = t1_s + loc_ov
+        else:
+            t_lo = min(ts) - overhang
+            t_hi = max(ts) + overhang
         msp.add_line((px + t_lo * ux, py + t_lo * uy), (px + t_hi * ux, py + t_hi * uy), dxfattribs={"layer": "CENTER"})
         count += 1
 
@@ -2023,10 +2133,16 @@ def _project_views_safe(
     vp: ViewProjector,
     shape: Any,
     view_names: Sequence[str],
+    *,
+    include_smooth_tangents: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Project views via exact canonical HLR with automatic PolyHLR & direct-edge fallback."""
     frame = getattr(vp, "canonical_frame", None) or DEFAULT_CANONICAL_FRAME
-    projected = vp.project_all_views(shape, view_names=list(view_names))
+    projected = vp.project_all_views(
+        shape,
+        view_names=list(view_names),
+        include_smooth_tangents=include_smooth_tangents,
+    )
     for vn in view_names:
         vd = projected.get(vn) or {}
         if len(vd.get("visible") or []) >= 2:
@@ -7731,15 +7847,17 @@ def render_v3_drawing(
                 enabled_list.append(v_l)
 
     has_explicit_enabled = len(enabled_list) > 0
+    want_iso = ("iso" in enabled_list)
+    want_auxiliary = ("auxiliary" in enabled_list) or ("auxiliary" in explicit_sel_views)
     if has_explicit_enabled:
         want_section = ("section" in enabled_list) or bool(include_section) or ("section" in multi_view_requested)
-        active_views = [v for v in enabled_list if v != "section"]
+        active_views = [v for v in enabled_list if v not in ("section", "iso", "auxiliary")]
         for mv in multi_view_requested:
-            if mv != "section" and mv not in active_views:
+            if mv not in ("section", "iso", "auxiliary") and mv not in active_views:
                 active_views.append(mv)
         if not active_views and not want_section:
             active_views = ["front"]
-        protected_views: set[str] = set(active_views) | (multi_view_requested - {"section"})
+        protected_views: set[str] = set(active_views) | (multi_view_requested - {"section", "iso", "auxiliary"})
     else:
         want_section = bool(include_section) or ("section" in explicit_sel_views)
         if simplified_views and is_rot_sym:
@@ -7747,10 +7865,10 @@ def render_v3_drawing(
         else:
             active_views = ["front", "top", "right"]
         for sv in explicit_sel_views:
-            if sv != "section" and sv not in active_views:
+            if sv not in ("section", "iso", "auxiliary") and sv not in active_views:
                 active_views.append(sv)
         # Protect explicitly requested non-default views (back/left/bottom) and multi-view targets
-        protected_views = {v for v in explicit_sel_views if v in ("back", "left", "bottom")} | (multi_view_requested - {"section"})
+        protected_views = {v for v in explicit_sel_views if v in ("back", "left", "bottom")} | (multi_view_requested - {"section", "iso", "auxiliary"})
 
     back_explicitly_requested = ("back" in protected_views) or ("back" in explicit_sel_views) or ("back" in enabled_list)
 
@@ -7812,6 +7930,24 @@ def render_v3_drawing(
     vp = V3ViewProjector(canonical_frame=active_frame)
     cylinders = merge_logical_cylinders(aag)
 
+    # V5.2 Sprint C3: Universal cold-start blind asymmetric view detection (adds BACK when -ez has
+    # distinct pockets/steps and ISO on non-rotational blind parts without DB reference views)
+    if (not has_explicit_enabled) and (not simplified_views):
+        cold_extras = detect_cold_start_extra_views(
+            aag, cylinders, active_frame, part_family=part_family, is_rot_sym=is_rot_sym
+        )
+        if "back" in cold_extras:
+            if "back" not in active_views:
+                f_idx_c = active_views.index("front") + 1 if "front" in active_views else len(active_views)
+                active_views.insert(f_idx_c, "back")
+            protected_views.add("back")
+            back_explicitly_requested = True
+        if "iso" in cold_extras:
+            want_iso = True
+
+    # V5.2 Sprint C3: Smooth G1 tangent edges (Rg1LineVCompound) for non-rotational, non-molded-housing parts
+    use_smooth_tangents = (not is_rot_sym) and (part_family.upper() != "HOUSING_BLOWER")
+
     # V5-M5: Resolve optional multi-segment stepped/offset section spec from caller, analysis, or alignment plan
     raw_stepped_spec = (
         stepped_section_spec
@@ -7852,6 +7988,11 @@ def render_v3_drawing(
             )
         if section_view_data is not None:
             sec_proj_view = str(section_view_data.get("sec_proj_view") or "top")
+
+    # V5.2 Sprint C3: Secondary horizontal full cross-section for axisymmetric rotational impellers
+    # carrying BOTH vertical SECTION A-A and BOTTOM view (computed in 1ms via exact 90° rotation
+    # after ortho projection — zero slow redundant OCCT boolean cut!)
+    bottom_section_data: dict[str, Any] | None = None
 
     # Universal Double-Sided Feature Detection (e.g. front+back impellers/housings with distinct blind features on both sides!)
     primary_ax_raw = classification.get("primary_axis")
@@ -7940,7 +8081,72 @@ def render_v3_drawing(
             else:
                 active_views.append("back")
 
-    projected = _project_views_safe(vp, shape, view_names=list(active_views))
+    projected = _project_views_safe(
+        vp,
+        shape,
+        view_names=list(active_views),
+        include_smooth_tangents=use_smooth_tangents,
+    )
+
+    if (
+        section_view_data is not None
+        and "bottom" in projected
+        and part_family.upper() in ("IMPELLER_BLADE", "CASING_RING")
+        and float(section_view_data["size"][1]) > float(section_view_data["size"][0]) * 1.25
+        and float(projected["bottom"]["size"][0]) > float(projected["bottom"]["size"][1]) * 1.25
+    ):
+        try:
+            bottom_section_data = rotate_section_view_90(section_view_data, projected["bottom"]["bbox"])
+        except Exception:
+            bottom_section_data = None
+
+    # V5.2 Sprint C3: Build true-length oblique AUXILIARY VIEW when oblique sub-bodies exist in active_frame
+    aux_view_data: dict[str, Any] | None = None
+    oblique_sbs_render = list(analysis.get("oblique_subbodies") or [])
+    if want_auxiliary and not oblique_sbs_render:
+        try:
+            oblique_sbs_render = detect_oblique_subbodies_for_frame(aag, active_frame)
+        except Exception:
+            oblique_sbs_render = []
+    if want_auxiliary and oblique_sbs_render:
+        try:
+            aux_built = build_oblique_auxiliary_view(
+                vp,
+                shape,
+                aag,
+                active_frame,
+                oblique_sbs_render,
+                cylinders=cylinders,
+                include_smooth_tangents=use_smooth_tangents,
+                extract_solids_fn=_extract_sorted_solids,
+                solid_layer_fn=_solid_layer_name,
+            )
+            if aux_built is not None:
+                aux_view_data, aux_intents_local = aux_built
+                projected["auxiliary"] = aux_view_data
+                for ait in aux_intents_local:
+                    aid_k = str(ait["intent_id"])
+                    if aid_k not in intents_by_id:
+                        intents_by_id[aid_k] = ait
+        except Exception:
+            aux_view_data = None
+
+    # V5.2 Sprint C3: Build upright 3D ISO VIEW when requested by reference or cold-start blind detector
+    iso_view_data: dict[str, Any] | None = None
+    if want_iso:
+        try:
+            cand_iso = project_isometric_view(
+                vp,
+                shape,
+                active_frame,
+                include_smooth_tangents=use_smooth_tangents,
+                extract_solids_fn=_extract_sorted_solids,
+                solid_layer_fn=_solid_layer_name,
+            )
+            if cand_iso.get("visible"):
+                iso_view_data = cand_iso
+        except Exception:
+            iso_view_data = None
 
     # Filter auto-detected back_routed_ids by TRUE HLR visibility (NEVER drop BACK VIEW if back_explicitly_requested!)
     if use_double_sided_back and "back" in projected and "front" in projected:
@@ -8104,8 +8310,12 @@ def render_v3_drawing(
                                 elif broadest_v in ancs_i:
                                     sel["view"] = broadest_v
 
-    # Assemble final view order (1..7 views)
-    view_order = list(effective_views) + (["section"] if section_view_data is not None else [])
+    # Assemble final view order (1..8 views including optional section & oblique auxiliary)
+    view_order = (
+        list(effective_views)
+        + (["section"] if section_view_data is not None else [])
+        + (["auxiliary"] if aux_view_data is not None else [])
+    )
     if not view_order:
         view_order = ["front"]
 
@@ -8169,8 +8379,14 @@ def render_v3_drawing(
 
     # Estimate scale using part size + compact exterior dimension envelope
     est_boxes: list[tuple[float, float]] = []
+    total_vis_edge_est = 0
     for v in view_order:
-        vd = section_view_data if v == "section" else projected[v]
+        vd = (
+            section_view_data
+            if v == "section"
+            else (bottom_section_data if (v == "bottom" and bottom_section_data is not None) else projected[v])
+        )
+        total_vis_edge_est += len(vd.get("visible") or ())
         bx0, by0, bx1, by1 = vd["bbox"]
         w = max(bx1 - bx0, 1.0)
         h = max(by1 - by0, 1.0)
@@ -8214,6 +8430,12 @@ def render_v3_drawing(
                     s_u = str(uv_item).strip()
                     if s_u and s_u not in unmodeled_views_list:
                         unmodeled_views_list.append(s_u)
+
+    if aux_view_data is not None:
+        unmodeled_views_list = [
+            u for u in unmodeled_views_list
+            if "auxiliary" not in u.lower() and "輔助視圖" not in u and "補助視圖" not in u
+        ]
 
     eff_spec_tables = (
         list(spec_tables)
@@ -8265,9 +8487,11 @@ def render_v3_drawing(
 
     attempt_idx = scale_idx
     allow_detail_b = True
+    rendered_iso_vp = False
     while attempt_idx >= 0:
         paper_scale = STANDARD_SCALES[attempt_idx]
-        doc = _setup_v3_document(paper_scale)
+        use_fine_lw = (total_vis_edge_est >= 240) or (paper_scale <= 0.55 and len(view_order) >= 4)
+        doc = _setup_v3_document(paper_scale, fine_lineweight=use_fine_lw)
         msp = doc.modelspace()
 
         # Place each view on its own spacious 1:1 mm Model Space island (far apart so viewports never bleed)
@@ -8283,7 +8507,12 @@ def render_v3_drawing(
         total_circle_arcs = 0
 
         for idx, v in enumerate(view_order):
-            vd = section_view_data if v == "section" else projected[v]
+            active_sec_vd = (
+                section_view_data
+                if v == "section"
+                else (bottom_section_data if (v == "bottom" and bottom_section_data is not None) else None)
+            )
+            vd = active_sec_vd if active_sec_vd is not None else projected[v]
             bx0, by0, bx1, by1 = vd["bbox"]
             ox = idx * island_stride - bx0
             oy = -by0
@@ -8294,10 +8523,10 @@ def render_v3_drawing(
             before_cnt = len(msp)
             tan_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
             part_max_dim_v = max(pbox[2] - pbox[0], pbox[3] - pbox[1], 1.0)
-            if v == "section" and section_view_data is not None:
+            if active_sec_vd is not None:
                 h_spacing = max(0.85, min(2.4, part_max_dim_v / 34.0))
-                h_groups = section_view_data.get("hatch_groups") or []
-                sec_excl_boxes = section_view_data.get("unhatched_shaft_bboxes") or ()
+                h_groups = active_sec_vd.get("hatch_groups") or []
+                sec_excl_boxes = active_sec_vd.get("unhatched_shaft_bboxes") or ()
                 if len(h_groups) > 1:
                     for grp in h_groups:
                         _draw_polygon_hatch(
@@ -8307,12 +8536,12 @@ def render_v3_drawing(
                             oy,
                             spacing=h_spacing * float(grp.get("spacing_mult") or 1.0),
                             angle_deg=float(grp.get("angle_deg") or 45.0),
-                            clip_x_band=section_view_data.get("hatch_clip_x_band"),
-                            clip_y_band=section_view_data.get("hatch_clip_y_band"),
+                            clip_x_band=active_sec_vd.get("hatch_clip_x_band"),
+                            clip_y_band=active_sec_vd.get("hatch_clip_y_band"),
                             exclude_boxes=sec_excl_boxes,
                         )
                 else:
-                    h_loops = section_view_data.get("hatch_loops") or []
+                    h_loops = active_sec_vd.get("hatch_loops") or []
                     if h_loops:
                         _draw_polygon_hatch_45(
                             msp,
@@ -8320,30 +8549,53 @@ def render_v3_drawing(
                             ox,
                             oy,
                             spacing=h_spacing,
-                            clip_x_band=section_view_data.get("hatch_clip_x_band"),
-                            clip_y_band=section_view_data.get("hatch_clip_y_band"),
+                            clip_x_band=active_sec_vd.get("hatch_clip_x_band"),
+                            clip_y_band=active_sec_vd.get("hatch_clip_y_band"),
                             exclude_boxes=sec_excl_boxes,
                         )
                 _, c_vis = _draw_hlr_edges(
                     msp, vd.get("visible") or [], ox, oy, "VISIBLE", part_max_dim=part_max_dim_v
                 )
                 total_circle_arcs += c_vis
-                _draw_aag_centerlines(
-                    msp,
-                    cylinders,
-                    sec_proj_view or "top",
-                    pbox,
-                    ox,
-                    oy,
-                    paper_scale,
-                    rotate_90_ccw=bool(section_view_data.get("rotate_90_ccw")),
-                    flip_y=bool(section_view_data.get("flip_vertical")),
-                    canonical_frame=active_frame,
-                    visible_edges=vd.get("visible") or (),
-                )
-                sec_core_vis = section_view_data.get("section_core_visible") or []
+                if active_sec_vd.get("is_secondary_section"):
+                    # Single clean vertical revolution axis centerline (no extra small hub-hole lines cluttering rotor section!)
+                    sc_cx = 0.5 * (pbox[0] + pbox[2])
+                    sc_ov = max(2.2 / max(paper_scale, 0.1), 1.0)
+                    msp.add_line((sc_cx, pbox[1] - sc_ov), (sc_cx, pbox[3] + sc_ov), dxfattribs={"layer": "CENTER"})
+                else:
+                    sec_cl_view = (
+                        (sec_proj_view or "top")
+                        if v == "section"
+                        else str(active_sec_vd.get("sec_proj_view") or "top")
+                    )
+                    _draw_aag_centerlines(
+                        msp,
+                        cylinders,
+                        sec_cl_view,
+                        pbox,
+                        ox,
+                        oy,
+                        paper_scale,
+                        rotate_90_ccw=bool(active_sec_vd.get("rotate_90_ccw")),
+                        flip_y=bool(active_sec_vd.get("flip_vertical")),
+                        canonical_frame=active_frame,
+                        visible_edges=vd.get("visible") or (),
+                    )
+                sec_core_vis = active_sec_vd.get("section_core_visible") or []
                 if sec_core_vis:
                     view_section_core_geom[v] = _collect_view_silhouette_geom(sec_core_vis, ox, oy)
+            elif v == "auxiliary":
+                _, c_vis = _draw_hlr_edges(
+                    msp, vd.get("visible") or [], ox, oy, "VISIBLE", part_max_dim=part_max_dim_v
+                )
+                total_circle_arcs += c_vis
+                # Draw ISO centerlines on facing mounting holes in AUXILIARY VIEW (anchors hole dimensions!)
+                aux_ov = max(2.0 / max(paper_scale, 0.1), 1.0)
+                for h_u, h_v, h_r in (vd.get("aux_holes_2d") or ()):
+                    cx_a, cy_a = float(h_u) + ox, float(h_v) + oy
+                    arm_a = float(h_r) + aux_ov
+                    msp.add_line((cx_a - arm_a, cy_a), (cx_a + arm_a, cy_a), dxfattribs={"layer": "CENTER"})
+                    msp.add_line((cx_a, cy_a - arm_a), (cx_a, cy_a + arm_a), dxfattribs={"layer": "CENTER"})
             else:
                 if not (use_double_sided_back and v in ("front", "back")):
                     _, c_hid = _draw_hlr_edges(
@@ -9335,11 +9587,41 @@ def render_v3_drawing(
                 view_offsets=view_offsets,
             )
 
+        # V5.2 Sprint C3: Render bent heatpipe 3D red centerline spine & thermal test-zone overlays
+        if part_family.upper() == "HEATPIPE_TUBE" and isinstance(analysis.get("tube_spine"), Mapping):
+            hp_cjk_style = ensure_cjk_note_style(doc)
+            hp_zones_data = analysis.get("heatpipe_thermal_zones")
+            for v_hp in view_order:
+                if v_hp not in CANONICAL_ORTHO_VIEWS:
+                    continue
+                ox_hp, oy_hp = view_offsets[v_hp]
+                before_hp = len(msp)
+                render_heatpipe_overlays_v5(
+                    msp,
+                    analysis.get("tube_spine"),
+                    hp_zones_data,
+                    v_hp,
+                    active_frame,
+                    ox_hp,
+                    oy_hp,
+                    view_part_bboxes[v_hp],
+                    paper_scale,
+                    view_occupied_boxes[v_hp],
+                    view_occupied_segs[v_hp],
+                    cjk_style=hp_cjk_style,
+                )
+                view_entity_lists[v_hp].extend(list(msp)[before_hp:])
+
         # R2-2: Compute TRUE Model Space extents per view = union(part_bbox, entity_extents, occupied_boxes, occupied_segs) + 4.0mm paper margin!
         sec_title_lbl = (
             str(section_view_data.get("section_label") or "SECTION A-A")
             if section_view_data is not None
             else "SECTION A-A"
+        )
+        aux_title_lbl = (
+            str(aux_view_data.get("label") or "AUXILIARY VIEW")
+            if aux_view_data is not None
+            else "AUXILIARY VIEW"
         )
         label_map = {
             "front": "FRONT VIEW",
@@ -9349,6 +9631,8 @@ def render_v3_drawing(
             "left": "LEFT VIEW",
             "right": "RIGHT VIEW",
             "section": sec_title_lbl,
+            "auxiliary": aux_title_lbl,
+            "iso": "ISO VIEW",
         }
 
         def _build_true_vp_specs() -> list[dict[str, Any]]:
@@ -9458,7 +9742,11 @@ def render_v3_drawing(
                 # step would drop below min_iso_scale, fall cleanly through to _layout_viewports_smart at
                 # the CURRENT readable scale (1:2 / 1:2.5)!
                 max_part_dim_iso = max((float(s) for s in (aag.size or (100.0,))), default=100.0)
-                min_iso_scale = 0.40 if max_part_dim_iso < 250.0 else (0.20 if max_part_dim_iso < 450.0 else 0.05)
+                if len(vnames_in) >= 6 and max_part_dim_iso >= 135.0:
+                    # Dense 6-8 view assemblies/housings: allow 1:3 to keep strict ISO 3rd-angle cross alignment!
+                    min_iso_scale = 1.0 / 3.0
+                else:
+                    min_iso_scale = 0.40 if max_part_dim_iso < 250.0 else (0.20 if max_part_dim_iso < 450.0 else 0.05)
                 next_scale_cand = STANDARD_SCALES[attempt_idx - 1] if attempt_idx > 0 else 0.0
                 if (not allow_fallback_scale) and next_scale_cand >= min_iso_scale - 1e-4:
                     # Step down standard scale cleanly while staying strictly above readable scale floor!
@@ -9710,6 +9998,46 @@ def render_v3_drawing(
             allow_detail_b = True
             continue
 
+        # V5.2 Sprint C3: Place un-dimensioned 3D ISO VIEW into the largest collision-free A3 corner bay
+        # at independent scale <= paper_scale so it NEVER shrinks or crowds the orthographic cross!
+        rendered_iso_vp = False
+        if iso_view_data is not None and iso_view_data.get("visible"):
+            ibx0, iby0, ibx1, iby1 = iso_view_data["bbox"]
+            iso_mw = max(ibx1 - ibx0, 1.0)
+            iso_mh = max(iby1 - iby0, 1.0)
+            iso_pad_m = 2.0 / max(paper_scale, 0.05)
+            iso_bay = find_free_iso_bay(
+                (iso_mw + 2.0 * iso_pad_m, iso_mh + 2.0 * iso_pad_m),
+                vp_specs,
+                main_scale=paper_scale,
+                avoid_boxes=fixed_avoid_boxes,
+                notes_box=(notes_avoid_box if attempt_idx > 0 else None),
+            )
+            if iso_bay is not None:
+                (iso_pcx, iso_pcy), (iso_pw, iso_ph), iso_scale = iso_bay
+                iso_ox = (len(view_order) + 2) * island_stride - ibx0
+                iso_oy = -iby0
+                _draw_hlr_edges(
+                    msp,
+                    iso_view_data["visible"],
+                    iso_ox,
+                    iso_oy,
+                    "VISIBLE",
+                    part_max_dim=max(iso_mw, iso_mh),
+                )
+                iso_mcx = 0.5 * (ibx0 + ibx1) + iso_ox
+                iso_mcy = 0.5 * (iby0 + iby1) + iso_oy
+                vp_specs.append({
+                    "view": "iso",
+                    "label": "ISO VIEW",
+                    "scale": iso_scale,
+                    "model_center": (iso_mcx, iso_mcy),
+                    "paper_center": (iso_pcx, iso_pcy),
+                    "paper_size": (iso_pw, iso_ph),
+                })
+                view_part_bboxes["iso"] = (ibx0 + iso_ox, iby0 + iso_oy, ibx1 + iso_ox, iby1 + iso_oy)
+                rendered_iso_vp = True
+
         sheet = _draw_industrial_sheet_and_title_block(
             doc,
             part_name=part_name,
@@ -9757,7 +10085,7 @@ def render_v3_drawing(
         final_view_boxes = view_part_bboxes
         break
 
-    rendered_views = list(view_order)
+    rendered_views = list(view_order) + (["iso"] if rendered_iso_vp and "iso" not in view_order else [])
     files_dict: dict[str, str] = {
         "dxf": str(final_dxf.resolve()),
         "svg": str(final_svg.resolve()),
@@ -9796,4 +10124,5 @@ def render_v3_drawing(
         "stepped_section": stepped_summary,
         "notes_rendered_count": int(notes_layout_plan.get("rendered_note_count") or 0),
         "notes_column_count": int(notes_layout_plan.get("column_count") or 0),
+        "heatpipe_thermal_zones": analysis.get("heatpipe_thermal_zones"),
     }

@@ -204,6 +204,17 @@ def assign_iso_cross_slots(
                 _put("section", rc)
                 break
 
+    # Place auxiliary & iso views cleanly into naturally open cross corner quadrants!
+    for special_v, corner_cands in (
+        ("auxiliary", [(2, 2), (0, 2), (3, 2), (2, 0), (0, 0), (3, 0)]),
+        ("iso", [(2, 0), (0, 0), (3, 0), (0, 2), (2, 2), (3, 2)]),
+    ):
+        if special_v in vset and special_v not in slots:
+            for rc in corner_cands:
+                if rc not in used:
+                    _put(special_v, rc)
+                    break
+
     # Any extra/unrecognized view gets first open slot
     for v in vset:
         if v not in slots:
@@ -286,15 +297,23 @@ def layout_viewports_iso_cross_v5(
             alt_slots["section"] = qrc
             slot_candidates.append(alt_slots)
 
-    def _solve_for_slots(slots: dict[str, tuple[int, int]]) -> tuple[str, list[tuple[float, float]]] | None:
+    if "auxiliary" in vnames_l:
+        used_no_aux = {base_slots[v] for v in vnames_l if v != "auxiliary"}
+        for qrc in ((0, 2), (2, 2), (3, 2), (0, 0), (2, 0), (3, 0)):
+            if qrc not in used_no_aux and qrc != base_slots["auxiliary"]:
+                alt_a = dict(base_slots)
+                alt_a["auxiliary"] = qrc
+                slot_candidates.append(alt_a)
+
+    def _solve_for_slots(slots: dict[str, tuple[int, int]], *, tight_pair_spacing: bool = False) -> tuple[str, list[tuple[float, float]]] | None:
         cols_used = sorted({slots[v][0] for v in vnames_l})
         rows_used = sorted({slots[v][1] for v in vnames_l})
 
-        # Compact spacing cleanly when >= 6 views or 4 vertical rows are active!
-        is_dense = len(vnames_l) >= 6 or len(rows_used) >= 4
-        eff_title_h = 5.2 if is_dense else title_band_h
-        eff_gap_y = max(8.0 if is_dense else gap_y, eff_title_h + 2.8)
-        eff_gap_x = 5.5 if (len(vnames_l) >= 6 or len(cols_used) >= 4) else gap_x
+        # Compact spacing cleanly when >= 5 views or 4 vertical rows are active!
+        is_dense = len(vnames_l) >= 5 or len(rows_used) >= 4
+        eff_title_h = 4.6 if is_dense else title_band_h
+        eff_gap_y = max(6.6 if is_dense else gap_y, eff_title_h + 2.0)
+        eff_gap_x = 4.2 if (len(vnames_l) >= 5 or len(cols_used) >= 4) else gap_x
 
         # Compute exact asymmetric left/right & top/bottom extents around each column/row's shared PART center!
         col_left: dict[int, float] = {}
@@ -319,24 +338,67 @@ def layout_viewports_iso_cross_v5(
             row_bot[r] = rb
             row_h[r] = rt + rb
 
-        total_w = sum(col_w[c] for c in cols_used) + eff_gap_x * max(0, len(cols_used) - 1)
-        total_h = sum(row_h[r] for r in rows_used) + eff_gap_y * max(0, len(rows_used) - 1) + eff_title_h
+        # Compute local column part-X centers and row part-Y centers.
+        # In tight_pair_spacing mode, distance between adjacent columns (c_prev, c_cur) is determined
+        # ONLY by views that actually share a row (preventing asymmetric dims on Row 0/2 from inflating Row 1!).
+        local_part_cx: dict[int, float] = {}
+        if tight_pair_spacing and len(cols_used) >= 2:
+            local_part_cx[cols_used[0]] = col_left[cols_used[0]]
+            for ci_u in range(1, len(cols_used)):
+                cp, cc = cols_used[ci_u - 1], cols_used[ci_u]
+                min_step = 0.0
+                for r_s in rows_used:
+                    ip = [i for i, v in enumerate(vnames_l) if slots[v] == (cp, r_s)]
+                    ic = [i for i, v in enumerate(vnames_l) if slots[v] == (cc, r_s)]
+                    if ip and ic:
+                        r_p = max(0.5 * sizes[i][0] - offsets[i][0] for i in ip)
+                        l_c = max(0.5 * sizes[i][0] + offsets[i][0] for i in ic)
+                        min_step = max(min_step, r_p + l_c + eff_gap_x)
+                if min_step <= 0.0:
+                    min_step = col_right[cp] + col_left[cc] + eff_gap_x
+                local_part_cx[cc] = local_part_cx[cp] + min_step
+            min_lx = min(local_part_cx[slots[v][0]] - offsets[i][0] - 0.5 * sizes[i][0] for i, v in enumerate(vnames_l))
+            if min_lx < 0.0:
+                for c in cols_used:
+                    local_part_cx[c] -= min_lx
+            total_w = max(local_part_cx[slots[v][0]] - offsets[i][0] + 0.5 * sizes[i][0] for i, v in enumerate(vnames_l))
+        else:
+            cur_x = 0.0
+            for c in cols_used:
+                local_part_cx[c] = cur_x + col_left[c]
+                cur_x += col_w[c] + eff_gap_x
+            total_w = sum(col_w[c] for c in cols_used) + eff_gap_x * max(0, len(cols_used) - 1)
+
+        local_part_cy: dict[int, float] = {}
+        if tight_pair_spacing and len(rows_used) >= 2:
+            local_part_cy[rows_used[0]] = -row_top[rows_used[0]]
+            for ri_u in range(1, len(rows_used)):
+                rp, rc = rows_used[ri_u - 1], rows_used[ri_u]
+                min_step = 0.0
+                for c_s in cols_used:
+                    ip = [i for i, v in enumerate(vnames_l) if slots[v] == (c_s, rp)]
+                    ic = [i for i, v in enumerate(vnames_l) if slots[v] == (c_s, rc)]
+                    if ip and ic:
+                        b_p = max(0.5 * sizes[i][1] + offsets[i][1] for i in ip)
+                        t_c = max(0.5 * sizes[i][1] - offsets[i][1] for i in ic)
+                        min_step = max(min_step, b_p + t_c + eff_gap_y)
+                if min_step <= 0.0:
+                    min_step = row_bot[rp] + row_top[rc] + eff_gap_y
+                local_part_cy[rc] = local_part_cy[rp] - min_step
+            max_ly = max(local_part_cy[slots[v][1]] - offsets[i][1] + 0.5 * sizes[i][1] for i, v in enumerate(vnames_l))
+            if max_ly > 0.0:
+                for r in rows_used:
+                    local_part_cy[r] -= max_ly
+            total_h = -min(local_part_cy[slots[v][1]] - offsets[i][1] - 0.5 * sizes[i][1] - eff_title_h for i, v in enumerate(vnames_l))
+        else:
+            cur_y = 0.0
+            for r in rows_used:
+                local_part_cy[r] = cur_y - row_top[r]
+                cur_y -= row_h[r] + eff_gap_y
+            total_h = sum(row_h[r] for r in rows_used) + eff_gap_y * max(0, len(rows_used) - 1) + eff_title_h
 
         if total_w > (zone_x1 - zone_x0) + 1e-4 or total_h > (zone_y1 - 12.0) + 1e-4:
             return None
-
-        # Compute local column part-X centers and row part-Y centers
-        local_part_cx: dict[int, float] = {}
-        cur_x = 0.0
-        for c in cols_used:
-            local_part_cx[c] = cur_x + col_left[c]
-            cur_x += col_w[c] + eff_gap_x
-
-        local_part_cy: dict[int, float] = {}
-        cur_y = 0.0
-        for r in rows_used:
-            local_part_cy[r] = cur_y - row_top[r]
-            cur_y -= row_h[r] + eff_gap_y
 
         def _build_centers(origin_x: float, top_y: float) -> list[tuple[float, float]]:
             return [
@@ -380,15 +442,24 @@ def layout_viewports_iso_cross_v5(
         ]
         if notes_box is not None:
             nx0, ny0, nx1, ny1 = notes_box
+            cand_ox.append(nx1 + 3.0)
             cand_ox.append(nx1 + 4.5)
             cand_ox.append(nx1 + 4.5 + 0.5 * max(0.0, (zone_x1 - (nx1 + 4.5)) - total_w))
-            cand_ty.append(ny0 - 4.0)
+            cand_ty.append(ny0 - 3.0)
+
+        # Also add sweet-spot ox aligned just left of bottom-right Title Block so Col 1 BOTTOM clears Title Block!
+        if 1 in col_w:
+            col_before_1 = sum(col_w[c] + eff_gap_x for c in cols_used if c < 1)
+            cand_ox.append(227.0 - col_before_1 - col_w[1])
+            cand_ox.append(225.0 - col_before_1 - col_w[1])
 
         max_ox = max(zone_x0, zone_x1 - total_w)
         min_ty = min(zone_y1, 12.5 + total_h)
-        for k in range(7):
-            frac = k / 6.0
+        for k in range(15):
+            frac = k / 14.0
             cand_ox.append(zone_x0 + frac * (max_ox - zone_x0))
+        for k in range(13):
+            frac = k / 12.0
             cand_ty.append(min_ty + frac * (zone_y1 - min_ty))
 
         best_score = -1e18
@@ -419,10 +490,106 @@ def layout_viewports_iso_cross_v5(
             return None
         return ("ISO_3RD_ANGLE_CROSS", best_centers)
 
-    for slots_c in slot_candidates:
-        solved = _solve_for_slots(slots_c)
-        if solved is not None:
-            return solved
+    for tight_flag in (False, True):
+        for slots_c in slot_candidates:
+            solved = _solve_for_slots(slots_c, tight_pair_spacing=tight_flag)
+            if solved is not None:
+                return solved
+    return None
+
+
+def find_free_iso_bay(
+    iso_model_size: tuple[float, float],
+    existing_viewports: Sequence[Mapping[str, Any]],
+    *,
+    main_scale: float,
+    avoid_boxes: Sequence[tuple[float, float, float, float]] = (),
+    notes_box: tuple[float, float, float, float] | None = None,
+    sheet_x0: float = 12.0,
+    sheet_y0: float = 13.0,
+    sheet_x1: float = 408.0,
+    sheet_y1: float = 284.0,
+    title_band_h: float = 5.5,
+) -> tuple[tuple[float, float], tuple[float, float], float] | None:
+    """Find the cleanest collision-free open A3 bay for an un-dimensioned 3D ISO reference view.
+
+    Prefers upper-right / upper-left / lower-left open quadrants and scales cleanly to
+    ``<= main_scale`` so adding an ISO reference thumbnail NEVER shrinks the orthographic views.
+    Returns ``((paper_cx, paper_cy), (paper_w, paper_h), iso_scale)`` or ``None``.
+    """
+    mw, mh = max(float(iso_model_size[0]), 1.0), max(float(iso_model_size[1]), 1.0)
+    obstacles: list[tuple[float, float, float, float]] = list(avoid_boxes or ())
+    if notes_box is not None:
+        obstacles.append(notes_box)
+    for vp in existing_viewports:
+        pc = vp.get("paper_center")
+        ps = vp.get("paper_size")
+        if pc is None or ps is None:
+            continue
+        cx, cy = float(pc[0]), float(pc[1])
+        pw, ph = float(ps[0]), float(ps[1])
+        obstacles.append((cx - 0.5 * pw - 2.0, cy - 0.5 * ph - title_band_h - 1.5, cx + 0.5 * pw + 2.0, cy + 0.5 * ph + 2.0))
+
+    # Build a dense grid of candidate bay centers favoring classic CAD ISO corners
+    # (upper-right below REVISIONS, upper-left, lower-left above General Tolerance, lower-right above Title Block)
+    cand_scales: list[float] = []
+    for mult in (1.0, 0.85, 0.72, 0.60, 0.48, 0.38, 0.30, 0.24):
+        s_c = main_scale * mult
+        pw_c = mw * s_c
+        ph_c = mh * s_c
+        if 20.0 <= max(pw_c, ph_c) <= 135.0 and min(pw_c, ph_c) >= 12.0:
+            cand_scales.append(s_c)
+    if not cand_scales:
+        # Ensure huge/tiny models still get a crisp 38..72mm thumbnail
+        target_max = min(75.0, max(34.0, max(mw, mh) * main_scale * 0.75))
+        cand_scales = [target_max / max(mw, mh), (target_max * 0.72) / max(mw, mh), (target_max * 0.52) / max(mw, mh)]
+
+    xs_grid = [sheet_x0 + (sheet_x1 - sheet_x0) * (k / 18.0) for k in range(19)]
+    ys_grid = [sheet_y0 + (sheet_y1 - sheet_y0) * (k / 14.0) for k in range(15)]
+
+    # Prefer top-right below REVISIONS (355, 210), then top-left-mid (135, 240), then bottom-left (135, 78)
+    anchor_prefs = [
+        (355.0, 212.0),
+        (355.0, 120.0),
+        (140.0, 245.0),
+        (55.0, 82.0),
+        (165.0, 82.0),
+    ]
+
+    for s_c in cand_scales:
+        pw = mw * s_c
+        ph = mh * s_c
+        best_pos: tuple[float, float, float] | None = None  # (score, cx, cy)
+        for cx in xs_grid:
+            x0, x1 = cx - 0.5 * pw, cx + 0.5 * pw
+            if x0 < sheet_x0 + 0.5 or x1 > sheet_x1 - 0.5:
+                continue
+            for cy in ys_grid:
+                y0, y1 = cy - 0.5 * ph - title_band_h, cy + 0.5 * ph
+                if y0 < sheet_y0 + 0.5 or y1 > sheet_y1 - 0.5:
+                    continue
+                rect = (x0, y0, x1, y1)
+                if any(_rects_overlap(rect, ob, pad=0.8) for ob in obstacles):
+                    continue
+                # Score: favor open clearance + proximity to classic CAD ISO corners (especially upper-right!)
+                min_clear = min(
+                    x0 - sheet_x0,
+                    sheet_x1 - x1,
+                    y0 - sheet_y0,
+                    sheet_y1 - y1,
+                )
+                for ob in obstacles:
+                    dx_o = max(0.0, max(ob[0] - x1, x0 - ob[2]))
+                    dy_o = max(0.0, max(ob[1] - y1, y0 - ob[3]))
+                    min_clear = min(min_clear, math.hypot(dx_o, dy_o))
+                pref_dist = min(math.hypot(cx - px, cy - py) for px, py in anchor_prefs)
+                # Gentle bonus for upper-right corner (standard Forcecon ISO position!)
+                ur_bonus = 18.0 if (cx >= 260.0 and cy >= 150.0) else (8.0 if cy >= 180.0 else 0.0)
+                sc = min(min_clear, 24.0) * 2.5 + ur_bonus - 0.08 * pref_dist
+                if best_pos is None or sc > best_pos[0]:
+                    best_pos = (sc, cx, cy)
+        if best_pos is not None:
+            return ((best_pos[1], best_pos[2]), (pw, ph), s_c)
     return None
 
 

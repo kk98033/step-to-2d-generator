@@ -184,17 +184,37 @@ def _parse_reference_thermal_specs(
         texts.append(str(n.get("text") if isinstance(n, Mapping) else n))
     if reference_drawing.get("notes_excerpt"):
         texts.append(str(reference_drawing["notes_excerpt"]))
+    # Also inspect Performance Test Condition / Spec Tables for Heat area & Cooling Length
+    vt_ref = reference_drawing.get("view_topology")
+    spec_tbls = list(reference_drawing.get("spec_tables") or [])
+    if isinstance(vt_ref, Mapping):
+        spec_tbls.extend(vt_ref.get("spec_tables") or [])
+    for tbl in spec_tbls:
+        if isinstance(tbl, Mapping):
+            for row in (tbl.get("rows") or []):
+                if isinstance(row, (list, tuple)):
+                    texts.append(" ".join(str(x) for x in row))
+                elif isinstance(row, Mapping):
+                    texts.append(" ".join(str(v) for v in row.values()))
+                else:
+                    texts.append(str(row))
 
     for txt in texts:
-        m_q = re.search(r"Q\s*IN\s*[:：]?\s*(\d+(?:\.\d+)?\s*W)", txt, re.IGNORECASE)
+        m_q = re.search(r"(?:Q\s*IN|Power\s*Qin)\s*[:：]?\s*(\d+(?:\.\d+)?\s*W)", txt, re.IGNORECASE)
         if m_q and not specs["qin_text"]:
             specs["qin_text"] = f"QIN : {m_q.group(1).upper().replace(' ', '')}"
         m_h = re.search(r"(\d+(?:\.\d+)?)\s*加熱區", txt)
         if m_h and specs["heating_len_mm"] is None:
             specs["heating_len_mm"] = round(float(m_h.group(1)), 2)
+        m_ha = re.search(r"Heat\s*area\s*[:：]?\s*(\d+(?:\.\d+)?)\s*[*xX×]", txt, re.IGNORECASE)
+        if m_ha and specs["heating_len_mm"] is None:
+            specs["heating_len_mm"] = round(float(m_ha.group(1)), 2)
         m_c = re.search(r"(\d+(?:\.\d+)?)\s*散熱區", txt)
         if m_c and specs["cooling_len_mm"] is None:
             specs["cooling_len_mm"] = round(float(m_c.group(1)), 2)
+        m_cl = re.search(r"Cooling\s*Length[^0-9]*(\d+(?:\.\d+)?)\s*mm", txt, re.IGNORECASE)
+        if m_cl and specs["cooling_len_mm"] is None:
+            specs["cooling_len_mm"] = round(float(m_cl.group(1)), 2)
 
     # Also detect clean thermocouple offset dims in reference front view (typically 15..45 mm alongside 加熱區/散熱區)
     if specs["heating_len_mm"] is not None or specs["cooling_len_mm"] is not None:
