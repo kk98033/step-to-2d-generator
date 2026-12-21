@@ -1107,6 +1107,54 @@ def extract_tube_spine(
                         cf_ex,
                         b["face_ids"][:2] + all_segs[-1]["face_ids"][:2],
                     )
+        # V5.2 Group-1 Round-2 Universal Analytical Circular-Section Silhouette Seam -> Datum-End Span:
+        # When an intermediate round tube segment slopes in 3D before meeting a bend torus, its circular
+        # end cross-section projects as a tilted tangent seam visible in the secondary orthographic view
+        # (perpendicular to datum tube axis da_out). The exact analytical closest point on that circular
+        # ring toward datum_end is: p_seam = p_near - r_seg * unit(u_h - (u_h·a_seg)*a_seg), giving
+        # exact 0.00 mm true-length secondary-view spans (e.g. 26.24 - 4.0*sin(26.9°) = 24.430 mm)!
+        if p_datum_3d is not None:
+            da_seg_idx = int(da_end.get("segment_index") or 0) if isinstance(da_end, dict) else 0
+            da_out_raw = da_end.get("outward_dir") if isinstance(da_end, dict) else None
+            view_n_sec = (
+                _unit(tuple(float(v) for v in da_out_raw))
+                if (da_out_raw and len(da_out_raw) == 3)
+                else (cf_ey if cf_ey is not None else (0.0, 0.0, 1.0))
+            )
+            for seg_w in all_segs:
+                if int(seg_w.get("segment_index") or 0) == da_seg_idx:
+                    continue
+                if seg_w.get("kind") != "ROUND_TUBE":
+                    continue
+                r_seg = float(seg_w.get("radius") or 0.0)
+                if r_seg < 1.0:
+                    continue
+                ps_w = tuple(float(v) for v in seg_w["p_start"])
+                pe_w = tuple(float(v) for v in seg_w["p_end"])
+                # Pick segment end closest to datum_end in the SECONDARY VIEW PLANE (orthogonal to view_n_sec),
+                # NOT 3D Euclidean distance which is distorted by a long vertical datum leg!
+                ds_h = _norm(_add_scaled(_sub(ps_w, p_datum_3d), view_n_sec, -_dot(_sub(ps_w, p_datum_3d), view_n_sec)))
+                de_h = _norm(_add_scaled(_sub(pe_w, p_datum_3d), view_n_sec, -_dot(_sub(pe_w, p_datum_3d), view_n_sec)))
+                p_near_w = ps_w if ds_h <= de_h else pe_w
+                a_seg_w = _unit(tuple(float(v) for v in seg_w["axis_dir"]))
+                d_raw_w = _sub(p_near_w, p_datum_3d)
+                d_horiz_w = _add_scaled(d_raw_w, view_n_sec, -_dot(d_raw_w, view_n_sec))
+                if _norm(d_horiz_w) < 4.0:
+                    continue
+                u_h_w = _unit(d_horiz_w)
+                v_rad_raw = _add_scaled(u_h_w, a_seg_w, -_dot(u_h_w, a_seg_w))
+                if _norm(v_rad_raw) >= 0.05:
+                    v_rad_w = _unit(v_rad_raw)
+                    p_seam_w = _add_scaled(p_near_w, v_rad_w, -r_seg)
+                else:
+                    p_seam_w = p_near_w
+                _emit_proj_span(
+                    f"tube_seg_{int(seg_w['segment_index']):02d}_near_wall_to_datum_ex",
+                    p_seam_w,
+                    p_datum_3d,
+                    u_h_w,
+                    list(seg_w.get("face_ids") or ())[:2] + list(all_segs[0].get("face_ids") or ())[:2],
+                )
         # Side-view linear round-tube OD width across the datum end (for views perpendicular to datum axis, e.g. FRONT 8.00)
         if p_datum_3d is not None and all_segs:
             da_seg = all_segs[int(da_end.get("segment_index") or 1) - 1]

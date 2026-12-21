@@ -289,6 +289,16 @@ def layout_viewports_iso_cross_v5(
         quad_cands: list[tuple[int, int]] = [
             (col_back, 2), (col_back, 0), (2, 2), (0, 2), (2, 0), (0, 0),
         ]
+        # Also offer GT-style adjacent vertical section ordering: LEFT (0,1) | FRONT (1,1) | SECTION (2,1) | BACK (3,1)
+        if (
+            "back" in base_slots
+            and base_slots["back"] == (2, 1)
+            and base_slots["section"] == (3, 1)
+        ):
+            alt_swap = dict(base_slots)
+            alt_swap["section"] = (2, 1)
+            alt_swap["back"] = (3, 1)
+            slot_candidates.append(alt_swap)
         seen_qc: set[tuple[int, int]] = set()
         for qrc in quad_cands:
             if qrc in seen_qc or qrc in used_no_sec:
@@ -437,16 +447,18 @@ def layout_viewports_iso_cross_v5(
         cand_ty: list[float] = [
             zone_y0 + 0.5 * ((zone_y1 - zone_y0) + total_h),
             zone_y1 - 1.5,
-            262.0,  # cleanly below REVISIONS
+            267.5,  # snugly below REVISIONS (y=269)
+            262.0,
             246.0,
             zone_y0 + total_h + 1.0,
         ]
         if notes_box is not None:
             nx0, ny0, nx1, ny1 = notes_box
+            cand_ox.append(nx1 + 1.5)
             cand_ox.append(nx1 + 3.0)
             cand_ox.append(nx1 + 4.5)
-            cand_ox.append(nx1 + 4.5 + 0.5 * max(0.0, (zone_x1 - (nx1 + 4.5)) - total_w))
-            cand_ty.append(ny0 - 3.0)
+            cand_ox.append(nx1 + 3.5 + 0.5 * max(0.0, (zone_x1 - (nx1 + 3.5)) - total_w))
+            cand_ty.append(ny0 - 2.0)
 
         # Also add sweet-spot ox aligned just left of bottom-right Title Block so Col 1 BOTTOM clears Title Block!
         if 1 in col_w:
@@ -908,10 +920,13 @@ def layout_full_notes_v5(
     n = len(clean_notes)
     if n <= 10:
         font_h, line_h = 1.95, 3.45
+        eff_max_cols = max_cols_per_line
     elif n <= 18:
-        font_h, line_h = 1.75, 2.95
+        font_h, line_h = 1.62, 2.70
+        eff_max_cols = min(max_cols_per_line, 44.0)
     else:
-        font_h, line_h = 1.60, 2.65
+        font_h, line_h = 1.55, 2.55
+        eff_max_cols = min(max_cols_per_line, 46.0)
 
     y_start = sheet_h - margin - 4.2  # 282.8
     y_floor = tol_table_top + 4.5     # 52.5
@@ -920,7 +935,7 @@ def layout_full_notes_v5(
     wrapped_items: list[tuple[int, list[str]]] = []
     for idx, note in enumerate(clean_notes, start=1):
         first_prefix = f"{idx}. "
-        sub_lines = wrap_cjk_lines(f"{first_prefix}{note}", max_cols=max_cols_per_line)
+        sub_lines = wrap_cjk_lines(f"{first_prefix}{note}", max_cols=eff_max_cols)
         if not sub_lines:
             continue
         formatted = [sub_lines[0]] + [f"   {ln}" for ln in sub_lines[1:]]
@@ -981,8 +996,8 @@ def layout_full_notes_v5(
             ny_cur -= line_h
         rendered_notes += 1
 
-    last_col_w = max(50.0, min(86.0, col_max_cols * (font_h * 0.64) + 5.0))
-    total_x1 = col_x + last_col_w + 2.0
+    last_col_w = max(44.0, min(76.0 if n >= 10 else 86.0, col_max_cols * (font_h * 0.60) + 3.5))
+    total_x1 = col_x + last_col_w + 1.5
     avoid_box = (tx0, max(y_floor - 2.0, min_y_used - 2.5), min(tx0 + max_total_width + 6.0, total_x1), sheet_h - margin)
 
     return {

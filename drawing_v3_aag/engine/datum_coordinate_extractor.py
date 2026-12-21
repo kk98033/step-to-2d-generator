@@ -358,12 +358,30 @@ def _extract_z_steps(
         "face_ids": datum_fids,
     }
 
-    # Include opposite extreme planar levels AND top-3 largest secondary major planar faces
-    # (e.g. stamped top vs flat base, hollow impeller opposite open rim, or multi-body metal-cover underside!)
+    # Include opposite extreme planar levels (allowing small-area locating-tab/snap-post tips down to
+    # max(1.5, min(8.0, 0.1% of datum area))), primary largest-solid extreme levels, AND top-2 secondary faces
     ref_levels: list[tuple[str, dict[str, Any], float]] = [("DATUM_Z", datum_lvl, 1.0)]
+    ext_area_floor = max(1.5, min(8.0, datum_lvl["area"] * 0.001))
     for tag_ext, ext_lvl in (("DATUM_Z_MIN", levels[0]), ("DATUM_Z_MAX", levels[-1])):
-        if ext_lvl is not datum_lvl and abs(ext_lvl["z"] - datum_z) >= 0.25 and ext_lvl["area"] >= max(2.0, datum_lvl["area"] * 0.03):
+        if ext_lvl is not datum_lvl and abs(ext_lvl["z"] - datum_z) >= 0.25 and ext_lvl["area"] >= ext_area_floor:
             ref_levels.append((tag_ext, ext_lvl, 0.72))
+
+    solid_areas: dict[int, float] = {}
+    for f_all in aag.faces.values():
+        si = int(getattr(f_all, "solid_index", 0) or 0)
+        solid_areas[si] = solid_areas.get(si, 0.0) + float(getattr(f_all, "area", 0.0) or 0.0)
+    if len(solid_areas) >= 2:
+        prim_si = max(solid_areas, key=lambda k: solid_areas[k])
+        prim_lvls = [
+            lv for lv in levels
+            if any(int(getattr(pf, "solid_index", 0) or 0) == prim_si for pf in lv["faces"])
+            and lv["area"] >= max(6.0, datum_lvl["area"] * 0.03)
+        ]
+        if prim_lvls:
+            for tag_p, p_lv in (("DATUM_Z_PRIM_MIN", prim_lvls[0]), ("DATUM_Z_PRIM_MAX", prim_lvls[-1])):
+                if all(p_lv is not rl for _, rl, _ in ref_levels) and abs(p_lv["z"] - datum_z) >= 0.25:
+                    ref_levels.append((tag_p, p_lv, 0.85))
+
     major_sec_lvls = sorted(
         [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.04)],
         key=lambda lv: -lv["area"],
@@ -398,18 +416,32 @@ def _extract_z_steps(
             seen_dists.add(dk)
 
             rep_face = max(lvl["faces"], key=lambda f: f.area)
-            z_cur = _dot(rep_face.center, ax_vec)
+            part_mid_3d = (
+                0.5 * (aag.bbox_min[0] + aag.bbox_max[0]),
+                0.5 * (aag.bbox_min[1] + aag.bbox_max[1]),
+                0.5 * (aag.bbox_min[2] + aag.bbox_max[2]),
+            )
+            if len(ref_lvl["faces"]) >= 3 and ref_lvl["area"] < lvl["area"]:
+                # Pick protruding tip closest to lateral part center (e.g. clean mid-left snap-post!)
+                ref_rep_face = min(
+                    ref_lvl["faces"],
+                    key=lambda f: (f.center[0] - part_mid_3d[0]) ** 2 + (f.center[1] - part_mid_3d[1]) ** 2 + (f.center[2] - part_mid_3d[2]) ** 2,
+                )
+            else:
+                ref_rep_face = max(ref_lvl["faces"], key=lambda f: f.area)
+            anchor_face = ref_rep_face if ref_lvl["area"] < lvl["area"] else rep_face
+            z_cur = _dot(anchor_face.center, ax_vec)
             d_to_ref = ref_z - z_cur
             d_to_lvl = lvl["z"] - z_cur
             p1_t = (
-                rep_face.center[0] + d_to_ref * ax_vec[0],
-                rep_face.center[1] + d_to_ref * ax_vec[1],
-                rep_face.center[2] + d_to_ref * ax_vec[2],
+                anchor_face.center[0] + d_to_ref * ax_vec[0],
+                anchor_face.center[1] + d_to_ref * ax_vec[1],
+                anchor_face.center[2] + d_to_ref * ax_vec[2],
             )
             p2_t = (
-                rep_face.center[0] + d_to_lvl * ax_vec[0],
-                rep_face.center[1] + d_to_lvl * ax_vec[1],
-                rep_face.center[2] + d_to_lvl * ax_vec[2],
+                anchor_face.center[0] + d_to_lvl * ax_vec[0],
+                anchor_face.center[1] + d_to_lvl * ax_vec[1],
+                anchor_face.center[2] + d_to_lvl * ax_vec[2],
             )
             step_bbox = _union_bboxes_3d([_face_bbox_3d_list(f) for f in sorted(lvl["faces"], key=lambda x: -x.area)[:6]])
             is_int = _is_internal_feature_pair(ref_bbox, step_bbox, aag.bbox_min, aag.bbox_max, ax_vec)
@@ -433,6 +465,7 @@ def _extract_z_steps(
                 "is_internal_feature": is_int,
                 "face_ids": list(dict.fromkeys([rep_face.face_id] + ref_fids[:2])),
                 "step_area": lvl["area"],
+                "pattern_count": len(ref_lvl["faces"]) if (len(ref_lvl["faces"]) >= 2 and ref_lvl["area"] < lvl["area"]) else 1,
                 "score": lvl["area"] * ref_wt * (1.5 if dz >= 0.4 else 0.9),
             })
 
@@ -474,12 +507,13 @@ def _extract_assembly_subbody_features(
 
     sub_coords: list[dict[str, Any]] = []
     oblique_bodies: list[dict[str, Any]] = []
-    seen_vals: set[tuple[str, int]] = set()
+    seen_vals: set[tuple[str, int, str]] = set()
 
     def _add_sub(role: str, axv: Vec3, p1: Vec3, p2: Vec3, dist: float, fids: list[str], from_f: str, to_f: str, score: float, extra_meta: dict[str, Any] | None = None) -> None:
         if dist < 1.0:
             return
-        k = (role, round(dist * 25))
+        from_k = from_f if role == "DATUM_SUBBODY_OFFSET" else ""
+        k = (role, round(dist * 25), from_k)
         if k in seen_vals:
             return
         seen_vals.add(k)
@@ -643,8 +677,8 @@ def _extract_assembly_subbody_features(
                 lu_mid * dom_u[2] + lv_hi * dom_v[2] + w_mid * w_ax[2],
             )
             role_tag = "SUBBODY_PAD_SPAN" if is_thin_pad else "SUBBODY_OBB_SPAN"
-            _add_sub(role_tag, dom_u, pu1, pu2, span_lu, fids, f"SOLID_{sidx}_U0", f"SOLID_{sidx}_U1", 195.0)
-            _add_sub(role_tag, dom_v, pv1, pv2, span_lv, fids, f"SOLID_{sidx}_V0", f"SOLID_{sidx}_V1", 195.0)
+            _add_sub(role_tag, dom_u, pu1, pu2, span_lu, fids, f"SOLID_{sidx}_U0", f"SOLID_{sidx}_U1", 290.0)
+            _add_sub(role_tag, dom_v, pv1, pv2, span_lv, fids, f"SOLID_{sidx}_V0", f"SOLID_{sidx}_V1", 290.0)
 
             if is_major_oblique:
                 oblique_bodies.append({
@@ -695,7 +729,7 @@ def _extract_assembly_subbody_features(
                             edge_u * u_ax[1] + d_st["v"] * v_ax[1] + w_mid * w_ax[1],
                             edge_u * u_ax[2] + d_st["v"] * v_ax[2] + w_mid * w_ax[2],
                         )
-                        _add_sub("DATUM_SUBBODY_OFFSET", u_ax, p_d, p_e, du_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 170.0)
+                        _add_sub("DATUM_SUBBODY_OFFSET", u_ax, p_d, p_e, du_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 210.0)
                 for edge_lbl, edge_v in (("V0", pad_v0), ("V1", pad_v1)):
                     dv_d = abs(edge_v - d_st["v"])
                     if 1.0 <= dv_d <= 120.0:
@@ -705,12 +739,18 @@ def _extract_assembly_subbody_features(
                             d_st["u"] * u_ax[1] + edge_v * v_ax[1] + w_mid * w_ax[1],
                             d_st["u"] * u_ax[2] + edge_v * v_ax[2] + w_mid * w_ax[2],
                         )
-                        _add_sub("DATUM_SUBBODY_OFFSET", v_ax, p_d, p_e, dv_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 170.0)
+                        _add_sub("DATUM_SUBBODY_OFFSET", v_ax, p_d, p_e, dv_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 210.0)
 
-        # 2. Datum-to-distal solid tip span (e.g. plate Datum A -> heatpipe crimped end 64.15!)
+        # 2. Datum-to-distal solid tip span along BOTH u_ax and v_ax (e.g. plate Datum A -> heatpipe crimped end 64.15!)
+        # Use true face-center extremes (min/max of f.center along u_ax/v_ax) rather than rotated world-AABB
+        # 8-corners so 7.5°-tilted heatpipes NEVER suffer +0.87 mm AABB inflation (exact 64.150 mm!)
         if max(du, dv) >= 80.0 and datum_stations:
-            for d_lbl, d_st, _ in datum_stations[:10]:
-                for edge_lbl, edge_u in (("TIP_U0", u0), ("TIP_U1", u1)):
+            fc_u = [_dot(f.center, u_ax) for f in faces]
+            fc_v = [_dot(f.center, v_ax) for f in faces]
+            u0_tip, u1_tip = min(fc_u), max(fc_u)
+            v0_tip, v1_tip = min(fc_v), max(fc_v)
+            for d_lbl, d_st, _ in datum_stations[:8]:
+                for edge_lbl, edge_u in (("TIP_U0", u0_tip), ("TIP_U1", u1_tip)):
                     du_d = abs(edge_u - d_st["u"])
                     if 10.0 <= du_d <= 150.0:
                         p_d = d_st["center_3d"]
@@ -719,7 +759,17 @@ def _extract_assembly_subbody_features(
                             edge_u * u_ax[1] + d_st["v"] * v_ax[1] + w_mid * w_ax[1],
                             edge_u * u_ax[2] + d_st["v"] * v_ax[2] + w_mid * w_ax[2],
                         )
-                        _add_sub("DATUM_SUBBODY_OFFSET", u_ax, p_d, p_e, du_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 165.0)
+                        _add_sub("DATUM_SUBBODY_OFFSET", u_ax, p_d, p_e, du_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 185.0)
+                for edge_lbl, edge_v in (("TIP_V0", v0_tip), ("TIP_V1", v1_tip)):
+                    dv_d = abs(edge_v - d_st["v"])
+                    if 10.0 <= dv_d <= 150.0:
+                        p_d = d_st["center_3d"]
+                        p_e = (
+                            d_st["u"] * u_ax[0] + edge_v * v_ax[0] + w_mid * w_ax[0],
+                            d_st["u"] * u_ax[1] + edge_v * v_ax[1] + w_mid * w_ax[1],
+                            d_st["u"] * u_ax[2] + edge_v * v_ax[2] + w_mid * w_ax[2],
+                        )
+                        _add_sub("DATUM_SUBBODY_OFFSET", v_ax, p_d, p_e, dv_d, fids + d_st["face_ids"][:2], d_lbl, f"SOLID_{sidx}_{edge_lbl}", 185.0)
 
     return sub_coords, oblique_bodies
 
@@ -731,8 +781,9 @@ def extract_datum_coordinates(
     classification: dict[str, Any] | None = None,
     *,
     canonical_frame: Mapping[str, Any] | None = None,
-    max_lateral: int = 260,
-    max_z_steps: int = 28,
+    oblong_slots: Sequence[Mapping[str, Any]] = (),
+    max_lateral: int = 420,
+    max_z_steps: int = 48,
 ) -> dict[str, Any]:
     """Extract universal 3D datum-axis / datum-hole orthogonal coordinates & Z-step heights."""
     max_dim = max(aag.size)
@@ -871,7 +922,7 @@ def extract_datum_coordinates(
         datum_labels.append(("DATUM_MOUNT_1", mount_datum, 205.0))
 
     coords: list[dict[str, Any]] = []
-    seen_keys: set[tuple[str, int, int]] = set()  # (axis_tag, dist_0p02mm, role_group)
+    seen_keys: set[tuple[str, int, int, str]] = set()  # (axis_tag, dist_0p02mm, role_group, edge_side)
 
     def _emit_coord(
         axis_tag: str,
@@ -893,10 +944,18 @@ def extract_datum_coordinates(
         anchor_p2_3d: Vec3 | None = None,
     ) -> None:
         axis_span = u_span if axis_tag == "U" else v_span
-        if dist < 0.50 or abs(dist - axis_span) < 0.25:
+        if dist < 0.35 or abs(dist - axis_span) < 0.25:
             return
         rg = 0 if role == "DATUM_AXIS_SPAN" else (1 if role == "DATUM_HOLE_COORD" else 2)
-        key = (axis_tag, round(dist * 50), rg)
+        side_tag = ""
+        if role == "DATUM_EDGE_COORD":
+            if "MIN" in datum_id:
+                side_tag = "MIN"
+            elif "MAX" in datum_id:
+                side_tag = "MAX"
+            elif "SHOULDER" in datum_id:
+                side_tag = "SH"
+        key = (axis_tag, round(dist * 50), rg, side_tag)
         if key in seen_keys:
             return
         seen_keys.add(key)
@@ -1016,9 +1075,71 @@ def extract_datum_coordinates(
                     anchor_p2_3d=tgt["center_3d"],
                 )
 
-    # (C) Primary Datum Axes / Primary Bores <-> Outer Bounding Datum Edges (include all 4-6 corner holes!)
-    for d_lbl, d_st, d_base_score in datum_labels[:6]:
-        for edge_name, bound_u in (("EDGE_U_MIN", u_min), ("EDGE_U_MAX", u_max)):
+    # (C) Primary Datum Axes / Primary Bores & Small-Part Mounting Holes <-> Outer Bounding Datum Edges
+    # Include all non-vent hole stations up to 6 so small brackets/clips with 1-6 holes ALWAYS emit
+    # orthogonal hole-to-edge locating dimensions (e.g. 4.00 / 7.00 from outer edges to Ø4.00 hole)!
+    # Also resolve dominant straight outer planar perimeter walls (ignoring protruding mounting ears!)
+    # so Datum-A -> main straight plate edges (e.g. 4.18 / 4.65) and recessed shoulder steps (e.g. 9.15)
+    # are ALWAYS extracted cleanly on eared plates/brackets!
+    def _dominant_outer_wall(ax_v: Vec3, lo_b: float, hi_b: float, want_hi: bool) -> tuple[float, list[Any]] | None:
+        span_b = max(hi_b - lo_b, 1.0)
+        band = 0.22 * span_b
+        sgn_w = 1.0 if want_hi else -1.0
+        clusters: dict[int, list[Any]] = {}
+        for pf in aag.faces_by_type("PLANE"):
+            if pf.outward_normal is None or pf.area < 1.5:
+                continue
+            if _dot(pf.outward_normal, ax_v) * sgn_w < 0.96:
+                continue
+            pos = _dot(pf.center, ax_v)
+            if want_hi and (hi_b - pos) > band:
+                continue
+            if (not want_hi) and (pos - lo_b) > band:
+                continue
+            bk = round(pos * 20)
+            clusters.setdefault(bk, []).append(pf)
+        if not clusters:
+            return None
+        # Prefer the OUTERMOST major straight perimeter wall (total_area >= 12.0 mm²) closest to
+        # the outer bound (so an outer stepped wall at v=141.12 with area 65.7 beats an inner neck
+        # wall at v=131.97 with area 81.6!), falling back to largest-area cluster on tiny parts.
+        major_cl = [fl for fl in clusters.values() if sum(f.area for f in fl) >= 12.0]
+        if major_cl:
+            best_fs = (
+                max(major_cl, key=lambda fl: sum(_dot(f.center, ax_v) * f.area for f in fl) / max(sum(f.area for f in fl), 1e-6))
+                if want_hi
+                else min(major_cl, key=lambda fl: sum(_dot(f.center, ax_v) * f.area for f in fl) / max(sum(f.area for f in fl), 1e-6))
+            )
+        else:
+            best_fs = max(clusters.values(), key=lambda fl: sum(f.area for f in fl))
+        tot_a = sum(f.area for f in best_fs)
+        pos_avg = sum(_dot(f.center, ax_v) * f.area for f in best_fs) / max(tot_a, 1e-6)
+        return pos_avg, best_fs
+
+    dom_u_lo = _dominant_outer_wall(u_ax, u_min, u_max, False)
+    dom_u_hi = _dominant_outer_wall(u_ax, u_min, u_max, True)
+    dom_v_lo = _dominant_outer_wall(v_ax, v_min, v_max, False)
+    dom_v_hi = _dominant_outer_wall(v_ax, v_min, v_max, True)
+
+    u_edges: list[tuple[str, float]] = [("EDGE_U_MIN", u_min), ("EDGE_U_MAX", u_max)]
+    if dom_u_lo is not None and abs(dom_u_lo[0] - u_min) >= 0.45:
+        u_edges.append(("DOM_WALL_U_MIN", dom_u_lo[0]))
+    if dom_u_hi is not None and abs(dom_u_hi[0] - u_max) >= 0.45:
+        u_edges.append(("DOM_WALL_U_MAX", dom_u_hi[0]))
+    v_edges: list[tuple[str, float]] = [("EDGE_V_MIN", v_min), ("EDGE_V_MAX", v_max)]
+    if dom_v_lo is not None and abs(dom_v_lo[0] - v_min) >= 0.45:
+        v_edges.append(("DOM_WALL_V_MIN", dom_v_lo[0]))
+    if dom_v_hi is not None and abs(dom_v_hi[0] - v_max) >= 0.45:
+        v_edges.append(("DOM_WALL_V_MAX", dom_v_hi[0]))
+
+    edge_coord_targets: list[tuple[str, dict[str, Any], float]] = list(datum_labels[:6])
+    for tgt_e in target_stations[:6]:
+        if len(edge_coord_targets) >= 6:
+            break
+        if all(tgt_e is not st_e for _, st_e, _ in edge_coord_targets):
+            edge_coord_targets.append((f"HOLE_{tgt_e['station_id']}", tgt_e, 195.0))
+    for d_lbl, d_st, d_base_score in edge_coord_targets:
+        for edge_name, bound_u in u_edges:
             dist = abs(d_st["u"] - bound_u)
             p1, p2, _ = _ortho_endpoints(bound_u, d_st["v"], d_st["w"], d_st["u"], d_st["v"], d_st["w"], "U")
             # Prefer nearest outer edge over far opposite edge
@@ -1032,10 +1153,10 @@ def extract_datum_coordinates(
                 face_ids=d_st["face_ids"][:3],
                 p1_bbox=None,
                 p2_bbox=d_st["bbox_3d"],
-                score=(d_base_score - 25.0) + (20.0 if is_near else -15.0),
+                score=(d_base_score - 20.0) + (22.0 if is_near else -15.0),
                 cold_start_opt_out=True,
             )
-        for edge_name, bound_v in (("EDGE_V_MIN", v_min), ("EDGE_V_MAX", v_max)):
+        for edge_name, bound_v in v_edges:
             dist = abs(d_st["v"] - bound_v)
             p1, p2, _ = _ortho_endpoints(d_st["u"], bound_v, d_st["w"], d_st["u"], d_st["v"], d_st["w"], "V")
             is_near = dist <= v_span * 0.55
@@ -1048,9 +1169,94 @@ def extract_datum_coordinates(
                 face_ids=d_st["face_ids"][:3],
                 p1_bbox=None,
                 p2_bbox=d_st["bbox_3d"],
-                score=(d_base_score - 25.0) + (20.0 if is_near else -15.0),
+                score=(d_base_score - 20.0) + (22.0 if is_near else -15.0),
                 cold_start_opt_out=True,
             )
+
+    # (C2) Same-Normal Stepped Perimeter Shoulder Spans (e.g. straight outer plate edge -> recessed
+    # side-neck shoulder step 9.15 mm on eared thermal plates/brackets!)
+    for tag_sh, ax_sh, dom_info, sgn_sh in (
+        ("U", u_ax, dom_u_lo, -1.0),
+        ("U", u_ax, dom_u_hi, 1.0),
+        ("V", v_ax, dom_v_lo, -1.0),
+        ("V", v_ax, dom_v_hi, 1.0),
+    ):
+        if dom_info is None:
+            continue
+        ref_pos, ref_fs = dom_info
+        ref_f = max(ref_fs, key=lambda f: f.area)
+        step_clusters: dict[int, list[Any]] = {}
+        for pf in aag.faces_by_type("PLANE"):
+            if pf.outward_normal is None or pf.area < 4.0:
+                continue
+            if _dot(pf.outward_normal, ax_sh) * sgn_sh < 0.96:
+                continue
+            pos = _dot(pf.center, ax_sh)
+            # Must be recessed INWARD from the outer dominant wall by 2.0..25.0 mm
+            inward_d = (ref_pos - pos) * sgn_sh
+            if 2.0 <= inward_d <= 25.0:
+                step_clusters.setdefault(round(pos * 20), []).append(pf)
+        for st_fs in sorted(step_clusters.values(), key=lambda fl: -sum(f.area for f in fl))[:4]:
+            sf = max(st_fs, key=lambda f: f.area)
+            pos_s = _dot(sf.center, ax_sh)
+            dist_s = abs(ref_pos - pos_s)
+            su, sv, sw = _dot(sf.center, u_ax), _dot(sf.center, v_ax), _dot(sf.center, w_ax)
+            if tag_sh == "U":
+                p1_s, p2_s, _ = _ortho_endpoints(ref_pos, sv, sw, pos_s, sv, sw, "U")
+            else:
+                p1_s, p2_s, _ = _ortho_endpoints(su, ref_pos, sw, su, pos_s, sw, "V")
+            _emit_coord(
+                tag_sh, ax_sh, p1_s, p2_s, dist_s,
+                role="DATUM_EDGE_COORD",
+                datum_id=f"PERIM_SHOULDER_{tag_sh}",
+                from_feat=f"DOM_WALL_{tag_sh}",
+                to_feat=f"RECESS_STEP_{tag_sh}",
+                face_ids=[ref_f.face_id, sf.face_id],
+                p1_bbox=_face_bbox_3d_list(ref_f),
+                p2_bbox=_face_bbox_3d_list(sf),
+                score=192.0 + min(sum(f.area for f in st_fs) * 0.15, 20.0),
+                cold_start_opt_out=True,
+            )
+
+    # (D0) Primary Datum Axis -> Oblong Slot / Locating-Tab Center Orthogonal (U, V) Coordinates
+    if oblong_slots and datum_labels:
+        prim_lbl, prim_st, _ = datum_labels[0]
+        du0, dv0, dw0 = prim_st["u"], prim_st["v"], prim_st["w"]
+        for sl_i, sl in enumerate(oblong_slots, start=1):
+            sl_ax = sl.get("axis_dir")
+            sl_ctr = sl.get("center")
+            if not sl_ax or not sl_ctr:
+                continue
+            if abs(_dot(_unit(sl_ax), w_ax)) < 0.94:
+                continue
+            su = _dot(sl_ctr, u_ax)
+            sv = _dot(sl_ctr, v_ax)
+            sw = _dot(sl_ctr, w_ax)
+            sl_fids = list(sl.get("face_ids") or ())[:4]
+            sl_p1_bbox = prim_st.get("bbox_3d")
+            sl_r = max(float(sl.get("radius") or 0.4), 0.3)
+            sl_p2_bbox = [
+                sl_ctr[0] - sl_r, sl_ctr[1] - sl_r, sl_ctr[2] - sl_r,
+                sl_ctr[0] + sl_r, sl_ctr[1] + sl_r, sl_ctr[2] + sl_r,
+            ]
+            for tag_sl, ax_sl, dist_sl in (("U", u_ax, abs(su - du0)), ("V", v_ax, abs(sv - dv0))):
+                if dist_sl < 2.0:
+                    continue
+                p1_sl, p2_sl, _ = _ortho_endpoints(du0, dv0, dw0, su, sv, sw, tag_sl)
+                _emit_coord(
+                    tag_sl, ax_sl, p1_sl, p2_sl, dist_sl,
+                    role="DATUM_HOLE_COORD",
+                    datum_id=f"{prim_lbl}_OBLONG_{sl_i:02d}_{tag_sl}",
+                    from_feat=prim_lbl,
+                    to_feat=f"OBLONG_{sl_i:02d}",
+                    face_ids=list(prim_st["face_ids"][:2]) + sl_fids,
+                    p1_bbox=sl_p1_bbox,
+                    p2_bbox=sl_p2_bbox,
+                    score=212.0,
+                    cold_start_opt_out=True,
+                    anchor_p1_3d=prim_st["center_3d"],
+                    anchor_p2_3d=sl_ctr,
+                )
 
     # (E) Multi-Solid Assembly Sub-Body Envelopes, Oblique Tilts & Pad Offsets
     sub_coords, oblique_bodies = _extract_assembly_subbody_features(aag, u_ax, v_ax, w_ax, datum_labels)

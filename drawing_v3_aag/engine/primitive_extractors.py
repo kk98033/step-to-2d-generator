@@ -372,14 +372,14 @@ def _is_internal_feature_pair(
     return min(ratios) < threshold
 
 
-def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 28) -> list[dict[str, Any]]:
+def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 48) -> list[dict[str, Any]]:
     """Find opposing parallel planar faces representing plate/wall thickness or overall spans."""
     planes = [
         f for f in aag.faces_by_type("PLANE")
         if f.outward_normal is not None and f.plane_d is not None and f.area > 0.25
     ]
     planes.sort(key=lambda f: -f.area)
-    planes = planes[:80]  # Bound pairwise work on very large assemblies
+    planes = planes[:200]  # Bound pairwise work while retaining thin outer flange walls
 
     pairs: list[dict[str, Any]] = []
     seen_dist_keys: set[tuple[int, int, int, int]] = set()
@@ -462,7 +462,7 @@ def extract_oblong_slots(
     """
     semis = [
         c for c in cylinders
-        if c.is_concave and 135.0 <= c.total_angular_span_deg <= 225.0 and 0.25 <= c.radius <= 30.0
+        if 135.0 <= c.total_angular_span_deg <= 225.0 and 0.25 <= c.radius <= 30.0
     ]
     if len(semis) < 2:
         return []
@@ -480,16 +480,21 @@ def extract_oblong_slots(
             if j in used:
                 continue
             cb = semis[j]
-            if ca.solid_index != cb.solid_index:
+            if ca.solid_index != cb.solid_index or ca.is_concave != cb.is_concave:
                 continue
             if abs(ca.radius - cb.radius) > max(0.04, ca.radius * 0.025):
                 continue
             if not _axes_parallel(ca.axis_dir, cb.axis_dir):
                 continue
-            # Require overlapping axial ranges on the same face/depth
+            # Require overlapping axial ranges on the same face/depth (project BOTH ca & cb endpoints
+            # into world coordinates along ca.axis_dir so differing local origins/signs never mismatch!)
             ax = ca.axis_dir
-            za_lo, za_hi = ca.axial_min, ca.axial_max
-            zb_lo, zb_hi = cb.axial_min, cb.axial_max
+            za_p0 = _dot(ca.endpoint_3d(ca.axial_min), ax)
+            za_p1 = _dot(ca.endpoint_3d(ca.axial_max), ax)
+            za_lo, za_hi = (za_p0, za_p1) if za_p0 <= za_p1 else (za_p1, za_p0)
+            zb_p0 = _dot(cb.endpoint_3d(cb.axial_min), ax)
+            zb_p1 = _dot(cb.endpoint_3d(cb.axial_max), ax)
+            zb_lo, zb_hi = (zb_p0, zb_p1) if zb_p0 <= zb_p1 else (zb_p1, zb_p0)
             ov = min(za_hi, zb_hi) - max(za_lo, zb_lo)
             min_l = max(0.1, min(ca.axial_length, cb.axial_length))
             if ov < min_l * 0.65:
@@ -499,7 +504,7 @@ def extract_oblong_slots(
             ax_comp = _dot(dc_vec, ax)
             lat_vec = (dc_vec[0] - ax_comp * ax[0], dc_vec[1] - ax_comp * ax[1], dc_vec[2] - ax_comp * ax[2])
             dc = _norm(lat_vec)
-            if dc < 0.15 or dc > max(ca.radius * 28.0, 50.0):
+            if dc < 0.15 or dc > min(max(ca.radius * 16.0, 10.0), 28.0):
                 continue
             if dc < best_d:
                 best_d = dc
@@ -538,7 +543,9 @@ def extract_oblong_slots(
             along_d = abs(_dot(rel, u_len))
             ax_d = abs(_dot(rel, ax))
             if abs(perp_d - r) <= max(0.12, r * 0.08) and along_d <= dc * 0.65 + 0.25 and ax_d <= max(ca.axial_length, cb.axial_length) * 0.75 + 0.3:
-                side_fids.append(pf.face_id)
+                pf_len_u = sum(abs(float(pf.bbox_max[k] - pf.bbox_min[k]) * u_len[k]) for k in range(3))
+                if pf_len_u >= dc * 0.55 - 0.15:
+                    side_fids.append(pf.face_id)
         if not side_fids:
             continue
 
@@ -554,6 +561,7 @@ def extract_oblong_slots(
         slots.append({
             "id": f"oblong_slot_{len(slots) + 1:02d}",
             "solid_index": ca.solid_index,
+            "is_concave": bool(ca.is_concave),
             "length": slot_len,
             "width": slot_wid,
             "depth": 0.5 * (ca.axial_length + cb.axial_length),
@@ -568,7 +576,25 @@ def extract_oblong_slots(
             "p_wid_2": p_wid_2,
             "cylinder_ids": [ca.cylinder_id, cb.cylinder_id],
             "face_ids": all_fids,
+            "pattern_count": 1,
         })
+
+    groups: dict[tuple[bool, int, int], list[dict[str, Any]]] = {}
+    for sl in slots:
+        gk = (bool(sl["is_concave"]), round(float(sl["length"]) * 20), round(float(sl["width"]) * 20))
+        groups.setdefault(gk, []).append(sl)
+    for grp in groups.values():
+        cnt = len(grp)
+        if cnt >= 2:
+            rep_idx = max(
+                range(cnt),
+                key=lambda k: max(abs(float(grp[k]["u_len"][0])), abs(float(grp[k]["u_len"][1])), abs(float(grp[k]["u_len"][2]))),
+            )
+            for idx_g, sl in enumerate(grp):
+                sl["pattern_count"] = cnt
+                sl["is_pattern_rep"] = (idx_g == rep_idx)
+        else:
+            grp[0]["is_pattern_rep"] = True
     return slots
 
 
@@ -2085,9 +2111,13 @@ def extract_internal_cutout_windows(
         neg_w = [w for w in walls if _dot(w.outward_normal, ref_n) < -0.99]
         if not pos_w or not neg_w:
             continue
-        # Skip periodic stacked-fin blade arrays (>= 12 parallel opposing sheets along one axis)
-        if len(pos_w) >= 12 and len(neg_w) >= 12:
-            continue
+        # Skip ONLY genuine periodic stacked-fin blade arrays (>= 16 uniform-area parallel sheets
+        # where median face area >= 70% of max face area; NEVER skip machined hollow frames/bezels
+        # that combine small corner ribs with 2 large central cutout window walls!).
+        if len(pos_w) >= 16 and len(neg_w) >= 16:
+            pos_areas = sorted(float(f.area) for f in pos_w)
+            if pos_areas and pos_areas[len(pos_areas) // 2] >= 0.70 * max(pos_areas[-1], 1e-6):
+                continue
         thin_vec = tuple(1.0 if k == thin_ax else 0.0 for k in range(3))
         tang = _unit((
             thin_vec[1] * ref_n[2] - thin_vec[2] * ref_n[1],
@@ -2119,9 +2149,13 @@ def extract_internal_cutout_windows(
 
             best_fb = None
             best_gap = float("inf")
+            best_wide_fb = None
+            best_wide_gap = 0.0
+            part_n_mid = 0.5 * (part_n0 + part_n1)
+            na_pos_a = _dot(fa.center, ref_n)
             for fb in neg_w:
                 gap = -_dot(_sub(fa.center, fb.center), na)
-                if not (2.0 <= gap <= part_n_span * 0.96) or gap >= best_gap:
+                if not (2.0 <= gap <= part_n_span * 0.96):
                     continue
                 zb0, zb1 = fb.bbox_min[thin_ax], fb.bbox_max[thin_ax]
                 z_ov = min(za1, zb1) - max(za0, zb0)
@@ -2139,48 +2173,79 @@ def extract_internal_cutout_windows(
                 if t_ov < min(la, lb) * 0.50:
                     continue
                 # Must be strictly inside part outer envelope (not exterior walls!)
-                na_pos = _dot(fa.center, ref_n)
                 nb_pos = _dot(fb.center, ref_n)
-                if min(abs(na_pos - part_n0), abs(part_n1 - na_pos)) < 0.35:
+                if min(abs(na_pos_a - part_n0), abs(part_n1 - na_pos_a)) < 0.35:
                     continue
                 if min(abs(nb_pos - part_n0), abs(part_n1 - nb_pos)) < 0.35:
                     continue
-                best_gap = gap
-                best_fb = fb
+                if gap < best_gap:
+                    best_gap = gap
+                    best_fb = fb
+                # Primary hollow-frame central cutout window: opposing inward walls straddling part center!
+                if (
+                    gap >= max(18.0, part_n_span * 0.35)
+                    and (na_pos_a - part_n_mid) * (nb_pos - part_n_mid) < 0.0
+                    and min(la, lb) >= 8.0
+                    and gap > best_wide_gap
+                ):
+                    best_wide_gap = gap
+                    best_wide_fb = fb
 
+            pair_cands: list[tuple[Any, float]] = []
+            if best_fb is not None:
+                pair_cands.append((best_fb, best_gap))
+            if best_wide_fb is not None and best_wide_fb is not best_fb:
+                pair_cands.append((best_wide_fb, best_wide_gap))
+            if not pair_cands:
+                continue
+            for cand_fb, cand_gap in pair_cands:
+                mid_t = 0.5 * (max(ta0, min(_dot((x, y, z), tang) for x in (cand_fb.bbox_min[0], cand_fb.bbox_max[0]) for y in (cand_fb.bbox_min[1], cand_fb.bbox_max[1]) for z in (cand_fb.bbox_min[2], cand_fb.bbox_max[2]))) + min(ta1, max(_dot((x, y, z), tang) for x in (cand_fb.bbox_min[0], cand_fb.bbox_max[0]) for y in (cand_fb.bbox_min[1], cand_fb.bbox_max[1]) for z in (cand_fb.bbox_min[2], cand_fb.bbox_max[2]))))
+                mid_z = 0.5 * (max(za0, cand_fb.bbox_min[thin_ax]) + min(za1, cand_fb.bbox_max[thin_ax]))
+                na_pos = _dot(fa.center, ref_n)
+                nb_pos = _dot(cand_fb.center, ref_n)
+                p1 = (
+                    na_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                    na_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                    na_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+                )
+                p2 = (
+                    nb_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                    nb_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                    nb_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+                )
+                wk = (round(ref_n[0] * 10), round(ref_n[1] * 10), round(cand_gap * 20))
+                if wk not in seen_win:
+                    seen_win.add(wk)
+                    is_large_win = cand_gap >= 18.0 and min(la, math.hypot(*[float(cand_fb.size[k]) for k in range(3) if k != thin_ax])) >= 6.0
+                    min_wall_area = min(float(fa.area), float(cand_fb.area))
+                    min_wall_len = min(la, math.hypot(*[float(cand_fb.size[k]) for k in range(3) if k != thin_ax]))
+                    gap_ratio = cand_gap / max(part_n_span, 1.0)
+                    straddles_mid = (na_pos - part_n_mid) * (nb_pos - part_n_mid) < 0.0
+                    inner_aperture_bonus = (
+                        (1.0 - gap_ratio) * 3200.0
+                        if (is_large_win and straddles_mid and min_wall_len >= 16.0 and 0.40 <= gap_ratio <= 0.88)
+                        else 0.0
+                    )
+                    windows.append({
+                        "id": f"cutout_win_{len(windows) + 1:03d}",
+                        "kind": "INTERNAL_CUTOUT_WINDOW" if is_large_win else "EDGE_U_SLOT_WIDTH",
+                        "distance": round(cand_gap, 4),
+                        "axis_dir": ref_n,
+                        "p1": p1,
+                        "p2": p2,
+                        "p1_face_bbox_3d": _face_bbox_3d_list(fa),
+                        "p2_face_bbox_3d": _face_bbox_3d_list(cand_fb),
+                        "face_ids": [fa.face_id, cand_fb.face_id],
+                        "wall_len": round(la, 2),
+                        "wall_area": round(min_wall_area, 2),
+                        "score": round(inner_aperture_bonus + min_wall_area * 5.0 + cand_gap * (2.2 if is_large_win else 1.2) + la, 2),
+                    })
             if best_fb is None:
                 continue
             mid_t = 0.5 * (max(ta0, min(_dot((x, y, z), tang) for x in (best_fb.bbox_min[0], best_fb.bbox_max[0]) for y in (best_fb.bbox_min[1], best_fb.bbox_max[1]) for z in (best_fb.bbox_min[2], best_fb.bbox_max[2]))) + min(ta1, max(_dot((x, y, z), tang) for x in (best_fb.bbox_min[0], best_fb.bbox_max[0]) for y in (best_fb.bbox_min[1], best_fb.bbox_max[1]) for z in (best_fb.bbox_min[2], best_fb.bbox_max[2]))))
             mid_z = 0.5 * (max(za0, best_fb.bbox_min[thin_ax]) + min(za1, best_fb.bbox_max[thin_ax]))
             na_pos = _dot(fa.center, ref_n)
             nb_pos = _dot(best_fb.center, ref_n)
-            p1 = (
-                na_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
-                na_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
-                na_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
-            )
-            p2 = (
-                nb_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
-                nb_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
-                nb_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
-            )
-            wk = (round(ref_n[0] * 10), round(ref_n[1] * 10), round(best_gap * 20))
-            if wk not in seen_win:
-                seen_win.add(wk)
-                is_large_win = best_gap >= 18.0 and min(la, math.hypot(*[float(best_fb.size[k]) for k in range(3) if k != thin_ax])) >= 6.0
-                windows.append({
-                    "id": f"cutout_win_{len(windows) + 1:03d}",
-                    "kind": "INTERNAL_CUTOUT_WINDOW" if is_large_win else "EDGE_U_SLOT_WIDTH",
-                    "distance": round(best_gap, 4),
-                    "axis_dir": ref_n,
-                    "p1": p1,
-                    "p2": p2,
-                    "p1_face_bbox_3d": _face_bbox_3d_list(fa),
-                    "p2_face_bbox_3d": _face_bbox_3d_list(best_fb),
-                    "face_ids": [fa.face_id, best_fb.face_id],
-                    "wall_len": round(la, 2),
-                    "score": best_gap * (2.0 if is_large_win else 1.2) + la,
-                })
 
             # Also emit outer-edge-to-slot-wall datum coords (e.g. 39.60 & 87.20 from left outer edge to U-slot walls!)
             for wf, w_pos in ((fa, na_pos), (best_fb, nb_pos)):

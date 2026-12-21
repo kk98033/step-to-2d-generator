@@ -20,6 +20,7 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
 import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -721,6 +722,10 @@ def _sanitize_ledger_for_web(ledger: Dict[str, Any]) -> Dict[str, Any]:
         return {}
     models_raw = ledger.get("models") or {}
     models_clean: Dict[str, Any] = {}
+    _img_ver = urllib.parse.quote(
+        str(ledger.get("updated_at") or ledger.get("current_iteration") or "0"),
+        safe="",
+    )
     for mid, m in models_raw.items():
         if not isinstance(m, dict):
             continue
@@ -741,8 +746,8 @@ def _sanitize_ledger_for_web(ledger: Dict[str, Any]) -> Dict[str, Any]:
                 "defects": list(vw.get("defects") or []),
                 "defect_ids": list(vw.get("defect_ids") or []),
                 "user_signoff": vw.get("user_signoff"),
-                "latest_pair_url": f"/api/v4/convergence/image/{mid}/view_latest__{vk}" if has_latest else None,
-                "baseline_pair_url": f"/api/v4/convergence/image/{mid}/view_baseline__{vk}" if has_base else None,
+                "latest_pair_url": f"/api/v4/convergence/image/{mid}/view_latest__{vk}?v={_img_ver}" if has_latest else None,
+                "baseline_pair_url": f"/api/v4/convergence/image/{mid}/view_baseline__{vk}?v={_img_ver}" if has_base else None,
             })
 
         has_latest_full = bool(m.get("latest_full_png") and Path(str(m["latest_full_png"])).is_file())
@@ -758,9 +763,9 @@ def _sanitize_ledger_for_web(ledger: Dict[str, Any]) -> Dict[str, Any]:
             "executive_summary": m.get("executive_summary") or "",
             "metrics": m.get("metrics") or {},
             "baseline_metrics": m.get("baseline_metrics") or {},
-            "latest_full_url": f"/api/v4/convergence/image/{mid}/latest_full" if has_latest_full else None,
-            "baseline_full_url": f"/api/v4/convergence/image/{mid}/baseline_full" if has_base_full else None,
-            "gt_full_url": f"/api/v4/convergence/image/{mid}/gt_full" if has_gt_full else None,
+            "latest_full_url": f"/api/v4/convergence/image/{mid}/latest_full?v={_img_ver}" if has_latest_full else None,
+            "baseline_full_url": f"/api/v4/convergence/image/{mid}/baseline_full?v={_img_ver}" if has_base_full else None,
+            "gt_full_url": f"/api/v4/convergence/image/{mid}/gt_full?v={_img_ver}" if has_gt_full else None,
             "views": views_clean,
         }
 

@@ -356,6 +356,11 @@ def _resolve_gt_orientation(case: dict[str, Any]) -> str:
         if is_v and not is_h:
             return "LINEAR-V"
 
+    ps_fb = str(case.get("placement_side") or (g2d.get("placement_side") if isinstance(g2d, dict) else "") or "").strip().upper()
+    role_fb = str(case.get("feature_role") or "").strip().lower()
+    if cat == "LINEAR" and ps_fb in ("TOP", "BOTTOM") and role_fb in ("wall_thickness", "flange_thickness", "sheet_thickness"):
+        return "LINEAR-H"
+
     return ""
 
 
@@ -1383,18 +1388,35 @@ def _build_cold_start_fallback_items(
         ):
             continue
         mr_c = str(it.get("measurement_role") or "").upper()
-        # Universal cold-start priority boost for main inner cutout windows (larger architectural geometry before small corner steps)
-        prio_eff = int(it.get("priority") or 50) + (25 if mr_c == "INTERNAL_CUTOUT_WINDOW" else 0)
-        cands.append((br, -prio_eff, -float(it.get("nominal_value") or 0.0), it))
+        # Universal cold-start priority boost for main inner cutout windows (prefer deep through walls
+        # over shallow outer lip steps using wall_area / score from extract_internal_cutout_windows!)
+        win_area_bonus = 0
+        if mr_c == "INTERNAL_CUTOUT_WINDOW":
+            ws_c = float(raw_it.get("window_score") or it.get("window_score") or 0.0)
+            wa_c = float(raw_it.get("wall_area") or it.get("wall_area") or 0.0)
+            win_area_bonus = 25 + int(min(ws_c * 0.06, 140) if ws_c > 0 else min(wa_c * 0.25, 25))
+        pat_c = int(raw_it.get("pattern_count") or it.get("pattern_count") or 1)
+        is_thru_h = bool(raw_it.get("is_through", True))
+        hole_pat_bonus = (min(pat_c, 12) + (4 if is_thru_h else 0)) if mr_c == "PATTERN_HOLE_DIAMETER" else 0
+        prio_eff = int(it.get("priority") or 50) + win_area_bonus + hole_pat_bonus
+        tie_val = float(it.get("nominal_value") or 0.0) if mr_c == "PATTERN_HOLE_DIAMETER" else -float(it.get("nominal_value") or 0.0)
+        cands.append((br, -prio_eff, tie_val, it))
     cands.sort(key=lambda x: (x[0], x[1], x[2]))
 
     selected: list[dict[str, Any]] = []
     used_diams: list[float] = []
+    used_hole_centers_2d: list[tuple[float, float]] = []
+    used_cutout_axes: list[tuple[float, float, float]] = []
     used_lin_ax: list[tuple[tuple[float, float, float] | None, float]] = []
     bucket_counts = {0: 0, 1: 0, 2: 0, 3: 0}
     bucket_caps = {0: 4, 1: 4, 2: 3, 3: 5}
     small_local_per_view: dict[str, int] = {}
-    small_thresh_fb = min(13.0, 0.12 * max_part_dim_fb)
+    has_big_cutout_fb = any(
+        str(it_c.get("measurement_role") or "").upper() == "INTERNAL_CUTOUT_WINDOW"
+        and float(it_c.get("nominal_value") or 0.0) >= 0.30 * max_part_dim_fb
+        for _, _, _, it_c in cands
+    )
+    small_thresh_fb = min(24.0, 0.22 * max_part_dim_fb)
     max_total = 14
 
     for br, _np, _nn, it in cands:
@@ -1408,21 +1430,61 @@ def _build_cold_start_fallback_items(
         nom_r = round(float(it.get("nominal_value") or 0.0), 2)
         if nom_r <= 0.0:
             continue
-        # Universal cold-start corner-clutter budget: cap redundant tiny local step/slot dims per view
-        # on unseen rectangular frames/plates while preserving envelope, cutout windows, & primary mounting holes!
-        if (
+        # Universal cold-start corner-clutter budget: eliminate crowded tiny corner wall/step/edge dims
+        # on large unseen hollow frames/plates (keeping thin plate thickness only on side/top views!)
+        pv_chk = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
+        is_front_local_step = (
             br >= 2
             and dt_u == "LINEAR"
-            and mr_u not in ("FIN_PITCH", "FIN_THICKNESS", "DATUM_Z_STEP", "PLANAR_WALL_THICKNESS", "INTERNAL_CUTOUT_WINDOW")
+            and mr_u not in ("FIN_PITCH", "FIN_THICKNESS", "INTERNAL_CUTOUT_WINDOW")
             and nom_r < small_thresh_fb
-        ):
-            pv_chk = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
-            if small_local_per_view.get(pv_chk, 0) >= 2:
+            and (
+                mr_u not in ("DATUM_Z_STEP", "PLANAR_WALL_THICKNESS")
+                or (pv_chk in ("front", "back") and max_part_dim_fb >= 60.0)
+            )
+        )
+        if mr_u == "EDGE_U_SLOT_WIDTH" and has_big_cutout_fb:
+            continue
+        if is_front_local_step:
+            cap_v = 0 if (has_big_cutout_fb and pv_chk in ("front", "back")) else 1
+            if small_local_per_view.get(pv_chk, 0) >= cap_v:
                 continue
             small_local_per_view[pv_chk] = small_local_per_view.get(pv_chk, 0) + 1
         if dt_u == "DIAMETER" and any(abs(nom_r - ud) <= max(0.08, nom_r * 0.015) for ud in used_diams):
             continue
+        def _pattern_front_centers_2d(rit_h: dict[str, Any], it_h: dict[str, Any]) -> list[tuple[float, float]]:
+            pts_out: list[tuple[float, float]] = []
+            anc_hf = (rit_h.get("anchors_by_view") or it_h.get("anchors_by_view") or {}).get("front")
+            if isinstance(anc_hf, dict) and anc_hf.get("center"):
+                pts_out.append((float(anc_hf["center"][0]), float(anc_hf["center"][1])))
+            dg_h = rit_h.get("display_geometry") or it_h.get("display_geometry") or {}
+            ctrs_3d = (
+                rit_h.get("centers_3d")
+                or it_h.get("centers_3d")
+                or (dg_h.get("points") if isinstance(dg_h, dict) else None)
+                or (dg_h.get("centers") if isinstance(dg_h, dict) else None)
+            )
+            if isinstance(ctrs_3d, list) and aligned_frame is not None:
+                from .intent_builder import project_point_canonical
+                for c3 in ctrs_3d:
+                    if isinstance(c3, (list, tuple)) and len(c3) >= 3:
+                        q2 = project_point_canonical((float(c3[0]), float(c3[1]), float(c3[2])), "front", aligned_frame)
+                        pts_out.append((float(q2[0]), float(q2[1])))
+            return pts_out
+
+        if dt_u == "DIAMETER" and mr_u in ("PATTERN_HOLE_DIAMETER", "HOLE_PATTERN_DIAMETER", "HOLE_DIAMETER"):
+            cand_h_pts = _pattern_front_centers_2d(raw_it, it)
+            if cand_h_pts and any(
+                math.hypot(hcx - px, hcy - py) <= 0.65
+                for hcx, hcy in cand_h_pts
+                for px, py in used_hole_centers_2d
+            ):
+                continue
         ax_t = _intent_axis_vec(it, raw_it)
+        # Keep at most ONE dominant INTERNAL_CUTOUT_WINDOW per orthogonal axis (1 width + 1 height, e.g. 105.07 x 57.57!)
+        if mr_u == "INTERNAL_CUTOUT_WINDOW" and ax_t is not None:
+            if any(abs(ax_t[0] * ca[0] + ax_t[1] * ca[1] + ax_t[2] * ca[2]) >= 0.94 for ca in used_cutout_axes):
+                continue
         if dt_u == "LINEAR" and ax_t is not None:
             dup_lin = False
             for prev_ax, prev_nom in used_lin_ax:
@@ -1499,8 +1561,11 @@ def _build_cold_start_fallback_items(
         bucket_counts[br] += 1
         if dt_u == "DIAMETER":
             used_diams.append(nom_r)
+            used_hole_centers_2d.extend(_pattern_front_centers_2d(raw_it, it))
         elif dt_u == "LINEAR":
             used_lin_ax.append((ax_t, nom_r))
+            if mr_u == "INTERNAL_CUTOUT_WINDOW" and ax_t is not None:
+                used_cutout_axes.append(ax_t)
     return selected
 
 
@@ -2819,9 +2884,20 @@ class V3EngineService:
             and float(it.get("nominal_value") or 0.0) > 0.0
         ]
 
-        # Normalize historical category -> V3 dim_type
-        def _cat_to_dim_type(cat: str) -> str:
+        # Normalize historical category -> V3 dim_type (with DB parser guard: a linear planar_span /
+        # wall_thickness with NO Ø/Φ/M prefix must NEVER remain misclassified as DIAMETER!)
+        def _cat_to_dim_type(cat: str, case_obj: dict[str, Any] | None = None) -> str:
             c_up = cat.upper()
+            if c_up == "DIAMETER" and isinstance(case_obj, dict):
+                c_rl = str(case_obj.get("feature_role") or "").strip().lower()
+                c_px = str(case_obj.get("prefix") or "").strip()
+                c_rt = str(case_obj.get("raw_text") or "")
+                if (
+                    c_rl in ("planar_span", "datum_coord", "wall_thickness", "step_height", "overall_length", "overall_width", "overall_height")
+                    and not c_px
+                    and not any(tok in c_rt for tok in ("Ø", "Φ", "%%C", "%%c", "M"))
+                ):
+                    return "LINEAR"
             if c_up in ("DIAMETER", "RADIUS", "CHAMFER", "ANGULAR"):
                 return c_up
             return "LINEAR"
@@ -3015,7 +3091,7 @@ class V3EngineService:
         unmodeled_view_cases: list[dict[str, Any]] = []
         seen_ck_counts: dict[tuple[str, str, float, int, str, str, bool], int] = {}
         for c in raw_cases:
-            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"), c)
             nom = float(c.get("nominal_value") or 0.0)
             if nom <= 0.0:
                 continue
@@ -3076,7 +3152,7 @@ class V3EngineService:
         exact_candidates: list[tuple[int, float, int, int, int, int, str, str]] = []
         tier_c_pool: list[tuple[float, float, int, int, int, int]] = []
         for ci, c in enumerate(dedup_cases):
-            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"))
+            c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"), c)
             c_role = str(c.get("feature_role") or "")
             c_nom = float(c.get("nominal_value") or 0.0)
             c_is_inner = any(k in c_role for k in ("bore", "hole"))
@@ -3146,6 +3222,10 @@ class V3EngineService:
                 target_roles = _target_hist_roles(i_dt, i_role)
                 role_compat = (not is_linear_chamfer_pair) and (c_role in target_roles)
                 role_rank = target_roles.index(c_role) if role_compat else 99
+                # Thin DATUM_Z_STEP walls (<= 4.0 mm) are physically equivalent to wall/plate thickness
+                # steps so spatial quadrant & face-span geometry (NOT arbitrary extractor source!) wins!
+                if role_compat and i_role == "DATUM_Z_STEP" and c_role in ("wall_thickness", "plate_thickness", "step_height") and i_nom <= 4.0:
+                    role_rank = min(role_rank, 1)
                 nom_err = abs(c_nom - eff_i_nom)
                 ref_nom = max(0.05, min(eff_i_nom, c_nom))
                 rel_err = nom_err / max(1.0, eff_i_nom)
@@ -3185,24 +3265,56 @@ class V3EngineService:
                             continue
                         view_adj = 0.030
 
-                # C4-3 Universal Placement-Side Spatial Tie-Breaker (disambiguates identical-nominal steps
-                # like lower-lip vs upper-face 2.00 on SECTION using GT placement_side TOP/BOTTOM/LEFT/RIGHT!)
+                # V5.2 Group-1/2 Universal Aligned-Frame Clock-Quadrant Spatial Disambiguation:
+                # BONUS-ONLY tie-breaker (NEVER adds a positive penalty that could let an approximate
+                # wrong-nominal match beat an exact 0.000 mm match like 59.31 beating 59.40 or 6.50 beating 6.55!).
+                if gt_orient == "ALIGNED" and i_role == "SUBBODY_OBB_SPAN":
+                    view_adj -= 0.006
                 g2d_ps = c.get("geometry_2d") if isinstance(c.get("geometry_2d"), dict) else {}
                 ps_tie = str(c.get("placement_side") or g2d_ps.get("placement_side") or "").strip().upper()
-                if ps_tie in ("TOP", "BOTTOM", "LEFT", "RIGHT") and i_dt == "LINEAR":
-                    anc_ps = (raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).get(src_vt_c or "section")
-                    if isinstance(anc_ps, dict) and anc_ps.get("p1") and anc_ps.get("p2"):
-                        my_ps = 0.5 * (float(anc_ps["p1"][1]) + float(anc_ps["p2"][1]))
-                        mx_ps = 0.5 * (float(anc_ps["p1"][0]) + float(anc_ps["p2"][0]))
-                        # Normalized relative position against part center (0, 0) in view coordinates
-                        if ps_tie == "BOTTOM" and my_ps < -0.5:
-                            view_adj -= 0.005
-                        elif ps_tie == "TOP" and my_ps > 0.5:
-                            view_adj -= 0.005
-                        elif ps_tie == "LEFT" and mx_ps < -0.5:
-                            view_adj -= 0.005
-                        elif ps_tie == "RIGHT" and mx_ps > 0.5:
-                            view_adj -= 0.005
+                clk_ps = c.get("clock_angle_deg")
+                if clk_ps is None:
+                    clk_ps = g2d_ps.get("clock_angle_deg")
+                is_quad_tie = (nom_err <= 0.03) or (
+                    gt_orient == "LINEAR-H" and c_nom <= 10.0 and nom_err <= 0.08 and i_role == "DATUM_EDGE_COORD"
+                )
+                if i_dt == "LINEAR" and is_quad_tie and (clk_ps is not None or ps_tie in ("TOP", "BOTTOM", "LEFT", "RIGHT")):
+                    qx_gt, qy_gt = 0.0, 0.0
+                    if clk_ps is not None:
+                        try:
+                            _crad = math.radians(float(clk_ps))
+                            qx_gt, qy_gt = math.cos(_crad), math.sin(_crad)
+                        except (TypeError, ValueError):
+                            qx_gt, qy_gt = 0.0, 0.0
+                    if abs(qx_gt) < 1e-6 and abs(qy_gt) < 1e-6:
+                        qx_gt, qy_gt = {"TOP": (0.0, 1.0), "BOTTOM": (0.0, -1.0), "LEFT": (-1.0, 0.0), "RIGHT": (1.0, 0.0)}.get(ps_tie, (0.0, 0.0))
+                    mx_ps, my_ps = None, None
+                    vt_ps = src_vt_c or "section"
+                    p1_3ps = raw_it_g.get("p1_3d") or it.get("p1_3d")
+                    p2_3ps = raw_it_g.get("p2_3d") or it.get("p2_3d")
+                    if vt_ps in ("front", "back", "top", "bottom", "left", "right") and p1_3ps and p2_3ps and aligned_frame_plan:
+                        try:
+                            from .view_alignment import project_point_canonical as _proj_can_ps
+                            mid_3ps = (
+                                0.5 * (float(p1_3ps[0]) + float(p2_3ps[0])),
+                                0.5 * (float(p1_3ps[1]) + float(p2_3ps[1])),
+                                0.5 * (float(p1_3ps[2]) + float(p2_3ps[2])),
+                            )
+                            u_m, v_m = _proj_can_ps(mid_3ps, aligned_frame_plan, vt_ps)
+                            u_c, v_c = _proj_can_ps(tuple(float(x) for x in aag.center), aligned_frame_plan, vt_ps)
+                            mx_ps, my_ps = u_m - u_c, v_m - v_c
+                        except Exception:
+                            mx_ps, my_ps = None, None
+                    if mx_ps is None:
+                        anc_ps = (raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).get(vt_ps)
+                        if isinstance(anc_ps, dict) and anc_ps.get("p1") and anc_ps.get("p2"):
+                            mx_ps = 0.5 * (float(anc_ps["p1"][0]) + float(anc_ps["p2"][0]))
+                            my_ps = 0.5 * (float(anc_ps["p1"][1]) + float(anc_ps["p2"][1]))
+                    if mx_ps is not None and my_ps is not None:
+                        if nom_err <= 0.03 and abs(qy_gt) >= 0.35 and abs(my_ps) >= 0.5 and (my_ps * qy_gt > 0.0):
+                            view_adj -= 0.008
+                        if abs(qx_gt) >= 0.45 and abs(mx_ps) >= 0.5 and (mx_ps * qx_gt > 0.0):
+                            view_adj -= (0.016 if (gt_orient == "LINEAR-H" and c_nom <= 10.0 and i_role == "DATUM_EDGE_COORD") else 0.006)
 
                 # FIX 5B: Shaft normalized axial coordinate x_norm proximity tie-breaker
                 shaft_x_pen = 0.0
@@ -3244,6 +3356,10 @@ class V3EngineService:
                 tier0_tol = max(min(0.04, max(0.015, ref_nom * 0.04)), i_nom * 0.01)
                 tier1_tol = max(min(0.12, max(0.03, ref_nom * 0.05)), i_nom * 0.015)
                 tier2_tol = max(min(0.35, max(0.04, ref_nom * 0.05)), i_nom * 0.025)
+                # Stamped/molded transition fillet allowance (e.g. 2D drawing R0.70 vs 3D modeled outer bend R0.80):
+                # ALWAYS displays the true 3D measured radius (never fabricates!), and strictly rejects > 0.12 mm delta!
+                if c_dt == "RADIUS" and role_compat and 0.40 <= ref_nom <= 2.0 and _is_high_sim_or_twin:
+                    tier2_tol = max(tier2_tol, 0.12)
                 if tol_cap is not None:
                     tier1_tol = min(tier1_tol, tol_cap)
                     tier2_tol = min(tier2_tol, tol_cap)
@@ -3472,6 +3588,13 @@ class V3EngineService:
             eff_prefix = str(it.get("default_prefix") or "")
             if eff_pat <= 1 or eff_pat != it_pat:
                 eff_prefix = re.sub(r"^\d+\s*[-xX×]\s*", "", eff_prefix)
+            # Restore explicit sheet-metal thickness 'T=' prefix when GT explicitly annotated plate thickness
+            if (
+                not eff_prefix
+                and str(it.get("dim_type") or "").upper() == "LINEAR"
+                and str(c.get("feature_subtype") or "").strip().lower() == "text_thick"
+            ):
+                eff_prefix = "T="
 
             raw_dec_c = c.get("decimal_places")
             dec_places_c = int(raw_dec_c) if raw_dec_c is not None else 2
@@ -4246,6 +4369,7 @@ class V3EngineService:
             unmatched_cases.append({
                 "source_case_id": str(c.get("case_id") or ""),
                 "source_role": str(c.get("feature_role") or ""),
+                "source_view": _normalize_canonical_view(c.get("view_type")) or "",
                 "dimension_category": str(c.get("dimension_category") or ""),
                 "dim_type": c_dt_u,
                 "source_nominal": c_nom_u,
@@ -4309,9 +4433,92 @@ class V3EngineService:
                 proc_callouts, verified_intents, raw_intents_by_id, aag, aligned_frame_plan
             )
 
+        # V5.2 Group-2 Universal Opposite-View Datum-Axis Callout Propagation:
+        # When a drawing defines a datum axis callout (e.g. '基準軸A') on bottom/front AND its
+        # opposite face view (top/back) is rendered with a dimension anchored to that datum axis
+        # (e.g. TOP 64.15 from Datum A -> pipe tip), mirror '基準軸A' onto that opposite view too!
+        if proc_callouts:
+            _opp_v_map = {"bottom": "top", "top": "bottom", "front": "back", "back": "front"}
+            _existing_dat_views = {
+                (str(pc.get("view_type") or "").strip().lower(), str(pc.get("text") or "").strip())
+                for pc in proc_callouts
+                if isinstance(pc, dict)
+            }
+            _extra_dat_callouts: list[dict[str, Any]] = []
+            for pc in proc_callouts:
+                if not isinstance(pc, dict):
+                    continue
+                ptxt = str(pc.get("text") or "").strip()
+                if not re.search(r"基準軸\s*[A-Z]", ptxt):
+                    continue
+                pv_src = str(pc.get("view_type") or "").strip().lower()
+                pv_opp = _opp_v_map.get(pv_src)
+                if not pv_opp or pv_opp not in recommended_views_set:
+                    continue
+                if (pv_opp, ptxt) in _existing_dat_views:
+                    continue
+                opp_datum_cands = [
+                    mi for mi in matched_items
+                    if (str(mi.get("source_view_type") or mi.get("view") or "").lower() in (pv_opp, pv_src))
+                    and str(mi.get("from_feature") or "").upper().startswith("DATUM_")
+                    and str(mi.get("intent_role") or "").upper() in ("DATUM_SUBBODY_OFFSET", "DATUM_HOLE_COORD", "DATUM_AXIS_SPAN")
+                ]
+                has_opp_dim = any(
+                    str(mi.get("source_view_type") or mi.get("view") or "").lower() == pv_opp
+                    for mi in opp_datum_cands
+                )
+                if has_opp_dim:
+                    # Resolve the true engineering Datum-A 3D hole center by consensus frequency across
+                    # explicit-tolerance datum dimensions on pv_src + pv_opp (e.g. DATUM_CORNER_4 shared by
+                    # BOTTOM 64.45/59.40 and TOP 64.15 -> exact bottom-left copper baseplate mounting hole!)
+                    feat_votes: dict[str, tuple[int, list[float]]] = {}
+                    for mi_v in opp_datum_cands:
+                        ff_k = str(mi_v.get("from_feature") or "").upper()
+                        raw_mi_v = raw_intents_by_id.get(str(mi_v.get("intent_id") or ""))
+                        p_dat_v = (raw_mi_v.get("anchor_p1_3d") or raw_mi_v.get("p1_3d")) if isinstance(raw_mi_v, dict) else None
+                        if p_dat_v and len(p_dat_v) >= 3:
+                            wt = 3 if bool(mi_v.get("has_explicit_tol")) else 1
+                            prev_w, prev_p = feat_votes.get(ff_k, (0, [float(p_dat_v[0]), float(p_dat_v[1]), float(p_dat_v[2])]))
+                            feat_votes[ff_k] = (prev_w + wt, prev_p)
+                    pc_dup = dict(pc)
+                    pc_dup["view_type"] = pv_opp
+                    pc_dup.pop("rel_tip", None)
+                    pc_dup["rel_pos"] = [0.46, 0.06]
+                    if feat_votes:
+                        _, best_p3 = max(feat_votes.values(), key=lambda kv: kv[0])
+                        pc_dup["anchor_3d"] = best_p3
+                    _extra_dat_callouts.append(pc_dup)
+                    _existing_dat_views.add((pv_opp, ptxt))
+            if _extra_dat_callouts:
+                proc_callouts = list(_extra_dat_callouts) + list(proc_callouts)
+
         # FIX 6D: Filter short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆') out of all_notes
         all_notes_raw = _fetch_all_drawing_notes(hstore, df, full_meta or d_meta)
         all_notes = _filter_callout_echoes_from_notes(all_notes_raw, proc_callouts)
+
+        # V5.2 Group-1 Universal UNMODELED_IN_3D Drawing Note Disclosure:
+        # When a high-similarity twin drawing has small micro-fillets/chamfers (<= 2.0 mm) proven
+        # absent from the 3D STEP B-Rep, disclose them transparently in NOTES instead of fabricating geometry!
+        if _is_high_sim_or_twin and unmatched_cases:
+            unmod_items: list[str] = []
+            seen_um: set[str] = set()
+            for uc in unmatched_cases:
+                if str(uc.get("reason_code") or "") != "UNMODELED_IN_3D":
+                    continue
+                udt = str(uc.get("dim_type") or "").upper()
+                unom = float(uc.get("source_nominal") or 0.0)
+                if udt not in ("RADIUS", "CHAMFER") or not (0.0 < unom <= 2.0):
+                    continue
+                sym_u = "R" if udt == "RADIUS" else "C"
+                uv_u = str(uc.get("source_view") or "").upper()
+                tag_u = f"{uv_u} {sym_u}{unom:.2f}".strip()
+                if tag_u not in seen_um:
+                    seen_um.add(tag_u)
+                    unmod_items.append(tag_u)
+            if unmod_items:
+                all_notes.append(
+                    f"※ 3D未建模原圖參考項(依3D實體未捏造): {', '.join(unmod_items[:6])}"
+                )
 
         return {
             "drawing_file": df,

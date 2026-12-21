@@ -864,9 +864,9 @@ project_point = _project_point_6
 
 _DARK_THEME_PALETTE: dict[str, str] = {
     "VISIBLE": "#ffffff",
-    "VISIBLE_SOLID_1": "#00e5ff",
-    "VISIBLE_SOLID_2": "#ff5c5c",
-    "VISIBLE_SOLID_3": "#facc15",
+    "VISIBLE_SOLID_1": "#ffffff",
+    "VISIBLE_SOLID_2": "#f1f5f9",
+    "VISIBLE_SOLID_3": "#e2e8f0",
     "HIDDEN": "#64748b",
     "CENTER": "#ef4444",
     "CENTER_PITCH": "#3b82f6",
@@ -885,9 +885,9 @@ _DARK_THEME_PALETTE: dict[str, str] = {
 
 _LIGHT_THEME_PALETTE: dict[str, str] = {
     "VISIBLE": "#111827",
-    "VISIBLE_SOLID_1": "#0e7490",
-    "VISIBLE_SOLID_2": "#b91c1c",
-    "VISIBLE_SOLID_3": "#a16207",
+    "VISIBLE_SOLID_1": "#111827",
+    "VISIBLE_SOLID_2": "#1f2937",
+    "VISIBLE_SOLID_3": "#334155",
     "HIDDEN": "#64748b",
     "CENTER": "#dc2626",
     "CENTER_PITCH": "#1d4ed8",
@@ -1065,9 +1065,9 @@ def _setup_v3_document(paper_scale: float, *, fine_lineweight: bool = False) -> 
     # Industrial CAD layers (ACI colors for AutoCAD + themed true-color overrides for PNG/PDF exports)
     layer_specs = [
         ("VISIBLE", 7, "CONTINUOUS", vis_lw),
-        ("VISIBLE_SOLID_1", 4, "CONTINUOUS", vis_lw),
-        ("VISIBLE_SOLID_2", 1, "CONTINUOUS", vis_lw),
-        ("VISIBLE_SOLID_3", 2, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_1", 7, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_2", 7, "CONTINUOUS", vis_lw),
+        ("VISIBLE_SOLID_3", 7, "CONTINUOUS", vis_lw),
         ("HIDDEN", 8, "V3_DASHED", hid_lw),
         ("CENTER", 1, "V3_CENTER", 18),
         ("CENTER_PITCH", 5, pitch_ltype, 18),
@@ -1704,6 +1704,65 @@ def _snap_linear_pair_to_silhouette(
     raw_p1_span = (anchor_meta or {}).get("p1_span_2d")
     raw_p2_span = (anchor_meta or {}).get("p2_span_2d")
 
+    # V5.2 Group-1 Universal Near-Side Uniform Wall-Thickness Flange Anchoring:
+    # For a thin uniform sheet-metal wall thickness (0.25..3.2 mm) drawn on an explicit side
+    # (TOP/BOTTOM/LEFT/RIGHT) of a tall bent bracket/channel, if the matched 3D wall pair sits
+    # on the FAR leg (>30% away from the requested side edge), relocate BOTH anchors onto the
+    # matching-thickness parallel silhouette flange directly facing `side`!
+    if (
+        0.25 <= span <= 3.2
+        and not is_envelope_role
+        and mr_snap in ("PLANAR_WALL_THICKNESS", "PLATE_THICKNESS", "WALL_THICKNESS", "DATUM_Z_STEP", "STEP_HEIGHT")
+        and part_lat_span >= 4.0 * span
+        and full_segs
+    ):
+        pb_n_max_w = max(c[0] * nx + c[1] * ny for c in pb_corners)
+        cur_n_max_w = max(p1[0] * nx + p1[1] * ny, p2[0] * nx + p2[1] * ny)
+        if (pb_n_max_w - cur_n_max_w) > 0.30 * part_lat_span:
+            near_band_lo = pb_n_max_w - 0.28 * part_lat_span
+            wall_segs: list[tuple[float, float, float]] = []  # (u_coord, n_lo, n_hi)
+            for sa_w, sb_w in full_segs:
+                sdx, sdy = sb_w[0] - sa_w[0], sb_w[1] - sa_w[1]
+                slen = math.hypot(sdx, sdy)
+                if slen < max(1.2, span * 0.8):
+                    continue
+                if abs((sdx * nx + sdy * ny) / slen) < 0.94:
+                    continue
+                na_w = sa_w[0] * nx + sa_w[1] * ny
+                nb_w = sb_w[0] * nx + sb_w[1] * ny
+                n_lo_w, n_hi_w = (na_w, nb_w) if na_w <= nb_w else (nb_w, na_w)
+                if n_hi_w < near_band_lo:
+                    continue
+                u_w = 0.5 * ((sa_w[0] + sb_w[0]) * ux + (sa_w[1] + sb_w[1]) * uy)
+                wall_segs.append((u_w, n_lo_w, n_hi_w))
+            best_flange: tuple[float, float, float, float] | None = None  # (n_top, ov_len, u_mid, err)
+            tol_du = max(0.10, span * 0.06)
+            for ia_w in range(len(wall_segs)):
+                ua_w, n0a, n1a = wall_segs[ia_w]
+                for ib_w in range(ia_w + 1, len(wall_segs)):
+                    ub_w, n0b, n1b = wall_segs[ib_w]
+                    du_w = abs(ub_w - ua_w)
+                    err_w = abs(du_w - span)
+                    if err_w > tol_du:
+                        continue
+                    ov_w = min(n1a, n1b) - max(n0a, n0b)
+                    if ov_w < max(1.0, span * 0.6):
+                        continue
+                    n_top_w = min(n1a, n1b)
+                    if n_top_w < near_band_lo:
+                        continue
+                    cand_f = (n_top_w, ov_w, 0.5 * (ua_w + ub_w), -err_w)
+                    if best_flange is None or cand_f > best_flange:
+                        best_flange = cand_f
+            if best_flange is not None:
+                n_tgt_w, _, u_mid_w, _ = best_flange
+                u1_new = u_mid_w - 0.5 * span
+                u2_new = u_mid_w + 0.5 * span
+                return (
+                    (u1_new * ux + n_tgt_w * nx, u1_new * uy + n_tgt_w * ny),
+                    (u2_new * ux + n_tgt_w * nx, u2_new * uy + n_tgt_w * ny),
+                )
+
     def _search_best_dn(
         pt: tuple[float, float],
         pts_g: Any,
@@ -1761,9 +1820,30 @@ def _snap_linear_pair_to_silhouette(
         if not is_envelope_role:
             for cx_c, cy_c, _r_c in full_circles:
                 if math.hypot(pt[0] - cx_c, pt[1] - cy_c) <= 1.25:
+                    if _r_c >= 2.5:
+                        return (cx_c + nx * (_r_c + 0.8), cy_c + ny * (_r_c + 0.8))
                     return (cx_c, cy_c)
-            # 2. If a non-envelope feature endpoint already sits strictly inside part_bbox (> 1.5mm inset
-            #    from the `side` boundary along (nx, ny)), NEVER yank it 20-90mm outward onto a far wall!
+            # 2. Universal Local-Step & Section-Core Grounding:
+            #    (a) On SECTION views (`has_core`) for small non-envelope internal rib/step dims (<= 8.0mm),
+            #        ground strictly onto cut section walls (`section_core_geom`) near the true 3D feature face
+            #        (NEVER let extension lines leap 20-60mm out to the uncut exterior silhouette!).
+            if has_core and span <= 8.0 and part_lat_span > 12.0:
+                # Keep extension line strictly anchored on the true 3D internal cut wall inside the section
+                # (micro-snap <= 1.0mm only; NEVER yank outward onto the uncut exterior boundary!)
+                dn_c = _search_best_dn(pt, core_pts, core_segs, core_circles, dn_lo=-1.0, dn_hi=1.0)
+                if dn_c is not None:
+                    return (pt[0] + nx * dn_c, pt[1] + ny * dn_c)
+                return pt
+            #    (b) On wide views (`part_lat_span > 20mm`) for small local snap-tabs / flange heights (<= 3.5mm),
+            #        keep anchored directly on the true 3D local feature (micro-snap <= 1.2mm only) so a wide
+            #        datum plane NEVER yanks a tiny tab/step (e.g. 5-1.60 or 0.40) across the part to the far rim!
+            if span <= 3.5 and part_lat_span > 20.0:
+                dn_t = _search_best_dn(pt, full_pts, full_segs, full_circles, dn_lo=-1.2, dn_hi=1.2)
+                if dn_t is not None:
+                    return (pt[0] + nx * dn_t, pt[1] + ny * dn_t)
+                return pt
+            #    (c) If a non-envelope feature endpoint already sits strictly inside part_bbox (> 1.5mm inset
+            #        from the `side` boundary along (nx, ny)), NEVER yank it 20-90mm outward onto a far wall!
             pb_n_max = max((c[0] - pt[0]) * nx + (c[1] - pt[1]) * ny for c in pb_corners)
             if anchor_scope != "LOCAL_FEATURE" and pb_n_max > 1.5 and part_lat_span > 8.0:
                 local_cap = min(max(3.5, 0.22 * part_lat_span), 16.0)
@@ -5142,10 +5222,10 @@ def _draw_linear_dimension_outside(
     max_part_proj = max((c[0] - p1[0]) * nx + (c[1] - p1[1]) * ny for c in corners)
 
     inv_s = 1.0 / max(paper_scale, 0.05)
-    txt_h = 2.5 * inv_s
-    asz = 2.6 * inv_s
-    base_margin = 5.8 * inv_s
-    rail_step = max(5.5 * inv_s, 2.7 * txt_h) if occupied_dim_tracks is not None else (5.5 * inv_s)
+    txt_h = 2.25 * inv_s
+    asz = 2.25 * inv_s
+    base_margin = 4.6 * inv_s
+    rail_step = max(4.5 * inv_s, 2.15 * txt_h) if occupied_dim_tracks is not None else (4.5 * inv_s)
     max_along_shift = 13.5 * inv_s
     max_shoulder_len = 18.0 * inv_s
 
@@ -5161,7 +5241,7 @@ def _draw_linear_dimension_outside(
         "dimtsz": 0.0,  # True closed-filled mechanical arrowheads (not architectural ticks)
         "dimblk": "",
         "dimgap": 0.65 * inv_s,
-        "dimexo": (1.5 * inv_s) if anchor_scope == "LOCAL_FEATURE" else (0.7 * inv_s),
+        "dimexo": (0.15 * inv_s) if (section_core_geom is not None and span <= 8.0) else ((1.0 * inv_s) if anchor_scope == "LOCAL_FEATURE" else (0.65 * inv_s)),
         "dimexe": 1.3 * inv_s,
         "dimtmove": 2,  # Move text freely; we draw crisp orthogonal shoulder lines when shifted outside span!
         "dimtad": 1,    # Text strictly ABOVE dimension line (never cut by dim line!)
@@ -5260,7 +5340,12 @@ def _draw_linear_dimension_outside(
                     segs_out.append(((x_lo, rail_y), (min(x_lo, tbox_c[2] + 0.35 * inv_s), rail_y)))
         return [s for s in segs_out if math.hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]) > 0.35 * inv_s]
 
-    prefer_shift = 1.0 if side_u in ("RIGHT", "TOP") else -1.0
+    if side_u in ("TOP", "BOTTOM") and (x1 - x0) > 8.0:
+        # Shift narrow dim text outward toward whichever left/right half of part_bbox it sits in
+        # (e.g. 14.73 sits in right half -> shifts RIGHT away from Datum A, leaving left half free for 35.94!)
+        prefer_shift = 1.0 if (0.5 * (p1[0] + p2[0]) >= 0.5 * (x0 + x1) - 1.0) else -1.0
+    else:
+        prefer_shift = 1.0 if side_u in ("RIGHT", "TOP") else -1.0
 
     opp_side_map = {"TOP": "BOTTOM", "BOTTOM": "TOP", "LEFT": "RIGHT", "RIGHT": "LEFT"}
     if parallel:
@@ -5276,14 +5361,10 @@ def _draw_linear_dimension_outside(
     # prefer the nearer side first so extension lines stay short, crisp, and grounded on their feature —
     # UNLESS GT explicitly specified a sheet-metal wall thickness flange side (e.g. T=1.50 on upper flange)!
     _has_ref_pside_m = bool((metadata or {}).get("has_ref_pside"))
-    if is_near_axis_aligned and len(side_candidates) == 2:
-        mr_ns = str(eff_anchor_meta.get("measurement_role") or "").upper()
-        is_overall_ns = mr_ns.startswith("OVERALL_") or mr_ns.startswith("ENVELOPE_") or mr_ns == "SHAFT_OVERALL_LENGTH"
-        is_explicit_sheet_t = _has_ref_pside_m and (
-            mr_ns in ("PLANAR_WALL_THICKNESS", "SHEET_THICKNESS", "FLANGE_THICKNESS")
-            or span <= 3.2
-        )
-        if (not is_overall_ns) and (not is_explicit_sheet_t):
+    mr_ns = str(eff_anchor_meta.get("measurement_role") or "").upper()
+    is_overall_ns = mr_ns.startswith("OVERALL_") or mr_ns.startswith("ENVELOPE_") or mr_ns == "SHAFT_OVERALL_LENGTH"
+    if is_near_axis_aligned and len(side_candidates) == 2 and (not _has_ref_pside_m):
+        if not is_overall_ns:
             mid_x_ns = 0.5 * (p1[0] + p2[0])
             mid_y_ns = 0.5 * (p1[1] + p2[1])
             s0_ns, s1_ns = side_candidates[0], side_candidates[1]
@@ -5381,11 +5462,31 @@ def _draw_linear_dimension_outside(
             c_dot = cur_nx * c_vec[0] + cur_ny * c_vec[1]
             if c_dot < 0:
                 cur_nx, cur_ny = -cur_nx, -cur_ny
-        cur_max_proj = (
-            _local_oblique_proj(cur_nx, cur_ny)
-            if (not is_axis_aligned)
-            else max((c[0] - p1[0]) * cur_nx + (c[1] - p1[1]) * cur_ny for c in corners)
-        )
+        def _local_axis_band_proj(cnx: float, cny: float) -> float | None:
+            if not (isinstance(silhouette_pts, Mapping) and silhouette_pts.get("segments")):
+                return None
+            u_lo_b = min(p1[0] * ux + p1[1] * uy, p2[0] * ux + p2[1] * uy) - 0.35
+            u_hi_b = max(p1[0] * ux + p1[1] * uy, p2[0] * ux + p2[1] * uy) + 0.35
+            loc_m = 0.0
+            for sa_b, sb_b in (silhouette_pts.get("segments") or ()):
+                ua_b = sa_b[0] * ux + sa_b[1] * uy
+                ub_b = sb_b[0] * ux + sb_b[1] * uy
+                if max(ua_b, ub_b) < u_lo_b or min(ua_b, ub_b) > u_hi_b:
+                    continue
+                for pt_b in (sa_b, sb_b):
+                    n_b = (pt_b[0] - p1[0]) * cnx + (pt_b[1] - p1[1]) * cny
+                    if n_b > loc_m:
+                        loc_m = n_b
+            return loc_m
+
+        full_corner_proj = max((c[0] - p1[0]) * cur_nx + (c[1] - p1[1]) * cur_ny for c in corners)
+        if not is_axis_aligned:
+            cur_max_proj = _local_oblique_proj(cur_nx, cur_ny)
+        elif (not is_overall_ns) and span <= 3.5 and full_corner_proj > 12.0:
+            loc_bp = _local_axis_band_proj(cur_nx, cur_ny)
+            cur_max_proj = loc_bp if (loc_bp is not None and loc_bp < full_corner_proj - 8.0) else full_corner_proj
+        else:
+            cur_max_proj = full_corner_proj
         cur_rail_base = rail_index if s_idx == 0 else 0
         if (silhouette_pts or section_core_geom) and is_axis_aligned and (not (_force_ortho_v or _force_ortho_h)):
             p1_use, p2_use = _snap_linear_pair_to_silhouette(
@@ -5402,6 +5503,17 @@ def _draw_linear_dimension_outside(
         else:
             p1_use, p2_use = p1, p2
 
+        # If _snap_linear_pair_to_silhouette relocated a uniform wall thickness to a parallel near-side flange,
+        # keep dim_line_mid / u_track / text placement centered on the relocated flange (p1_use, p2_use)!
+        p1_loc, p2_loc = p1, p2
+        cur_max_proj_loc = cur_max_proj
+        u_lo_loc, u_hi_loc = u_lo_track, u_hi_track
+        if abs((p1_use[0] - p1[0]) * ux + (p1_use[1] - p1[1]) * uy) > 0.25:
+            p1_loc, p2_loc = p1_use, p2_use
+            cur_max_proj_loc = max((c[0] - p1_loc[0]) * cur_nx + (c[1] - p1_loc[1]) * cur_ny for c in corners)
+            u_lo_loc = min(p1_loc[1], p2_loc[1]) if is_vertical_dim else min(p1_loc[0], p2_loc[0])
+            u_hi_loc = max(p1_loc[1], p2_loc[1]) if is_vertical_dim else max(p1_loc[0], p2_loc[0])
+
         # Hard-capped along-rail slots (<= 13.5 mm paper space) paired with 10 outward rail tiers!
         out1 = min(est_half_w * (0.92 if is_vertical_dim else 1.0) + 1.5 * inv_s, 11.2 * inv_s)
         out2 = min(out1 + 3.2 * inv_s, max_along_shift)
@@ -5409,7 +5521,7 @@ def _draw_linear_dimension_outside(
         lat2 = min(est_half_w * 1.10 + 2.2 * inv_s, max_along_shift)
         # V5 Round-2 Inside-Line Rule (B3 97.80/126.80): whenever span >= 4.0 * text_width, ALWAYS
         # place text centered INSIDE the extension lines first even if requested side was parallel!
-        force_inside_wide = span >= 4.0 * (2.0 * est_half_w)
+        force_inside_wide = span >= 1.65 * (2.0 * est_half_w)
         if is_narrow or (parallel and not force_inside_wide):
             slot_specs: list[tuple[str, float]] = (
                 [("END", out1), ("START", -out1), ("END", out2), ("START", -out2)]
@@ -5431,16 +5543,16 @@ def _draw_linear_dimension_outside(
             if tier >= 10 and best_fallback is not None and best_fallback[0] < 1e5:
                 break
             if not is_axis_aligned:
-                dist = max(cur_max_proj, 0.0) + (4.8 + tier * 4.2) * inv_s
+                dist = max(cur_max_proj_loc, 0.0) + (4.8 + tier * 4.2) * inv_s
             else:
-                dist = max(cur_max_proj, 0.0) + base_margin + (cur_rail_base + tier) * rail_step
+                dist = max(cur_max_proj_loc, 0.0) + base_margin + (cur_rail_base + tier) * rail_step
             raw_nx, raw_ny = -dy / span, dx / span
             sign = 1.0 if (raw_nx * cur_nx + raw_ny * cur_ny) >= 0 else -1.0
             ov_use = dict(base_override)
             if is_vertical_dim:
                 ov_use["dimtih"] = 0
                 ov_use["dimtoh"] = 0
-            dim_line_mid = (0.5 * (p1[0] + p2[0]) + cur_nx * dist, 0.5 * (p1[1] + p2[1]) + cur_ny * dist)
+            dim_line_mid = (0.5 * (p1_loc[0] + p2_loc[0]) + cur_nx * dist, 0.5 * (p1_loc[1] + p2_loc[1]) + cur_ny * dist)
             cur_track_coord = dim_line_mid[0] if is_vertical_dim else dim_line_mid[1]
             collinear_conflict = (
                 is_axis_aligned
@@ -5448,8 +5560,8 @@ def _draw_linear_dimension_outside(
                     has_collinear_track_conflict(
                         cur_side,
                         cur_track_coord,
-                        u_lo_track,
-                        u_hi_track,
+                        u_lo_loc,
+                        u_hi_loc,
                         occupied_dim_tracks,
                         txt_h,
                         min_track_mult=2.6,
@@ -5458,8 +5570,8 @@ def _draw_linear_dimension_outside(
                     or violates_monotonic_nesting(
                         cur_side,
                         cur_track_coord,
-                        u_lo_track,
-                        u_hi_track,
+                        u_lo_loc,
+                        u_hi_loc,
                         occupied_dim_tracks,
                         txt_h,
                         min_track_mult=0.5,
@@ -5513,16 +5625,16 @@ def _draw_linear_dimension_outside(
                         base_pt = dim_line_mid
                         eff_s = slot_shift
                     elif slot_anchor == "END":
-                        base_pt = (p2[0] + cur_nx * dist, p2[1] + cur_ny * dist)
+                        base_pt = (p2_loc[0] + cur_nx * dist, p2_loc[1] + cur_ny * dist)
                         eff_s = min(abs(slot_shift), max_along_shift)
                     else:
-                        base_pt = (p1[0] + cur_nx * dist, p1[1] + cur_ny * dist)
+                        base_pt = (p1_loc[0] + cur_nx * dist, p1_loc[1] + cur_ny * dist)
                         eff_s = -min(abs(slot_shift), max_along_shift)
-                    # Clamp along u relative to [p1, p2] endpoints by <= max_along_shift (13.5 mm paper)!
-                    t_raw = (base_pt[0] - p1[0]) * ux + (base_pt[1] - p1[1]) * uy + eff_s
+                    # Clamp along u relative to [p1_loc, p2_loc] endpoints by <= max_along_shift (13.5 mm paper)!
+                    t_raw = (base_pt[0] - p1_loc[0]) * ux + (base_pt[1] - p1_loc[1]) * uy + eff_s
                     t_clamped = max(-max_along_shift, min(span + max_along_shift, t_raw))
-                    tx = p1[0] + cur_nx * (dist + above_shift) + ux * t_clamped
-                    ty = p1[1] + cur_ny * (dist + above_shift) + uy * t_clamped
+                    tx = p1_loc[0] + cur_nx * (dist + above_shift) + ux * t_clamped
+                    ty = p1_loc[1] + cur_ny * (dist + above_shift) + uy * t_clamped
 
                 dim.set_location((tx, ty), leader=False, relative=False)
                 _safe_render_dim(dim, inv_s=inv_s)
@@ -5556,7 +5668,7 @@ def _draw_linear_dimension_outside(
                 self_pad = 0.45 * inv_s
                 tbox_self = (tbox[0] - self_pad, tbox[1] - self_pad, tbox[2] + self_pad, tbox[3] + self_pad)
                 self_cut_cnt = sum(1 for s, en in virt_lines if _segments_intersect_box(s, en, tbox_self))
-                ob_pad_cc = 0.60 * inv_s
+                ob_pad_cc = 0.22 * inv_s
                 cross_cut_cnt = sum(
                     1 for ob in occupied_text_boxes
                     if any(
@@ -5624,7 +5736,7 @@ def _draw_linear_dimension_outside(
                     + old_cut_cnt * 5e5
                     + sh_pen
                     + future_cut_cnt * 2e4
-                    + s_idx * 45.0
+                    + s_idx * (4.5e5 if _has_ref_pside_m else 45.0)
                     + tier * 8.0
                     + slot_idx * 1.5
                 )
@@ -5634,6 +5746,10 @@ def _draw_linear_dimension_outside(
             if dim_entity is not None:
                 break
         if dim_entity is not None:
+            break
+        # Strict GT side lock: if s_idx == 0 (explicit GT side!) has a text-collision-free candidate
+        # outside the body, DO NOT jump to the opposite side and inflate viewport height!
+        if s_idx == 0 and _has_ref_pside_m and best_fallback is not None and best_fallback[0] < 1.2e6:
             break
 
     if dim_entity is None:
@@ -5753,8 +5869,8 @@ def _draw_cpk_symbol_badge(
         return []
     kind, inner = parsed
     inv_s = 1.0 / max(paper_scale, 0.05)
-    r = (2.35 if len(inner) <= 1 else 2.85) * inv_s
-    x0, y0, x1, y1 = text_box
+    r = (1.80 if len(inner) <= 1 else 2.10) * inv_s
+    x0, y0, x1, y1 = text_box[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s
     cx_t = 0.5 * (x0 + x1)
     cy_t = 0.5 * (y0 + y1)
 
@@ -5763,7 +5879,7 @@ def _draw_cpk_symbol_badge(
     # V5 Round-2 Tight CPK Attachment: keep CPK hexagons (<01>..) & FAI circles ((01)..)
     # strictly 1.8–4.8 mm adjacent to owning DIMENSION text (never floating > 10 mm away!)
     candidates: list[tuple[float, float, float]] = []
-    for gap_mm in (1.8, 2.6, 3.6, 4.8, 6.2):
+    for gap_mm in (1.4, 2.1, 3.0, 4.2, 5.5):
         g = gap_mm * inv_s
         candidates.extend([
             (x1 + r + g, cy_t, gap_mm),
@@ -5823,7 +5939,7 @@ def _draw_cpk_symbol_badge(
     else:
         created.append(msp.add_circle((bcx, bcy), radius=r, dxfattribs={"layer": "CPK_SYMBOL"}))
 
-    th = (1.95 if len(inner) <= 1 else 1.65) * inv_s
+    th = (1.60 if len(inner) <= 1 else 1.38) * inv_s
     tw_est = len(inner) * th * 0.62
     created.append(
         msp.add_text(
@@ -5890,7 +6006,7 @@ def _draw_approved_process_callouts(
         return out_c
 
     drawn = 0
-    seen_texts: set[str] = set()
+    seen_texts: set[tuple[str, str]] = set()
     used_tips_by_view: dict[str, list[tuple[float, float]]] = {}
     quad_cycle = (("R", "T"), ("L", "T"), ("R", "B"), ("L", "B"))
 
@@ -6050,11 +6166,11 @@ def _draw_approved_process_callouts(
         if is_non_callout_view_title(txt):
             continue
         txt = _truncate_cjk_line(txt, max_cols=40.0)
-        if not txt or txt in seen_texts:
-            continue
-        seen_texts.add(txt)
-
         target_v = v_req if v_req in view_part_bboxes else view_order[0]
+        seen_key = (target_v, txt)
+        if not txt or seen_key in seen_texts:
+            continue
+        seen_texts.add(seen_key)
         pbox = view_part_bboxes[target_v]
         pw_b = max(pbox[2] - pbox[0], 1e-3)
         ph_b = max(pbox[3] - pbox[1], 1e-3)
@@ -6177,7 +6293,12 @@ def _draw_approved_process_callouts(
                 datum_bound_hit = bl_pts_c[0]
                 extra_branch_tips = bl_pts_c[1:4]
         elif m_dat:
-            hole_ctrs = _datum_hole_centers_in_view(target_v)
+            raw_a3 = raw_c.get("anchor_3d") if isinstance(raw_c, dict) else None
+            if isinstance(raw_a3, (list, tuple)) and len(raw_a3) >= 3:
+                ox_d3, oy_d3 = (view_offsets or {}).get(target_v, (0.0, 0.0))
+                p2_d3 = _project_point_6((float(raw_a3[0]), float(raw_a3[1]), float(raw_a3[2])), target_v, canonical_frame)
+                datum_bound_hit = (p2_d3[0] + ox_d3, p2_d3[1] + oy_d3)
+            hole_ctrs = [] if datum_bound_hit is not None else _datum_hole_centers_in_view(target_v)
             if hole_ctrs:
                 if rel_tip is not None:
                     best_hc = min(hole_ctrs, key=lambda h: math.hypot(h[0] - raw_base_hit[0], h[1] - raw_base_hit[1]))
@@ -6193,13 +6314,13 @@ def _draw_approved_process_callouts(
         if datum_bound_hit is not None:
             base_hit = datum_bound_hit
         elif sil_g is not None:
-            snap_search = max(4.0, min(14.0, 0.16 * min(pw_b, ph_b)))
+            snap_search = max(6.0, min(20.0, 0.24 * min(pw_b, ph_b)))
             grounded = ground_process_callout_v5(
                 raw_base_hit,
                 sil_g,
                 used_tips,
                 max_snap_radius_mm=snap_search,
-                max_grounded_dist_mm=2.0,
+                max_grounded_dist_mm=2.5,
                 min_tip_sep_mm=3.0 * inv_s,
             )
             if grounded is None:
@@ -6324,17 +6445,21 @@ def _draw_approved_process_callouts(
                         seg_pad = 1.05 * inv_s
                         cbox_seg = (cbox[0] - seg_pad, cbox[1] - seg_pad, cbox[2] + seg_pad, cbox[3] + seg_pad)
                         hit_s = sum(1 for s0, s1 in occ_segs if _segments_intersect_box(s0, s1, cbox_seg))
-                        # Also check whether shelf/elbow crosses existing dim/extension lines (keeps 6-M2 hub & 基準軸A out of dim stacks!)
-                        ep_box = (ep[0] - 1.2 * inv_s, ep[1] - 1.2 * inv_s, ep[0] + 1.2 * inv_s, ep[1] + 1.2 * inv_s)
+                        # Also check whether shelf/elbow sits on or crosses existing dim/extension lines/boxes
+                        # (keeps multi-branch tap hubs like 6-M2*P0.4 cleanly clear of narrow top dims like 2.00±0.05!)
+                        ep_pad_h = (3.8 if len(extra_branch_tips) >= 2 else 1.4) * inv_s
+                        ep_box = (ep[0] - ep_pad_h, ep[1] - ep_pad_h, ep[0] + ep_pad_h, ep[1] + ep_pad_h)
                         hub_hit_s = sum(1 for s0, s1 in occ_segs if _segments_intersect_box(s0, s1, ep_box))
+                        hub_hit_b = sum(1 for ob in occ_boxes if _boxes_overlap(ep_box, ob, pad=1.2 * inv_s))
                         over_len_pen = 5e4 if ldr_len > dir_max_ldr + 1e-3 else 0.0
                         pen = (
                             (0.0 if outside_ok else 1e7)
                             + ov_b * 2e6
                             + hit_s * 2e6
                             + cut_l * 2e6
-                            + br_cut_l * 8e5
-                            + hub_hit_s * 2.5e5
+                            + br_cut_l * 1.4e6
+                            + hub_hit_s * 1.8e6
+                            + hub_hit_b * 2.0e6
                             + wrong_hemi_c
                             + over_len_pen
                             + (ldr_len / inv_s) * 0.6
@@ -8374,7 +8499,14 @@ def render_v3_drawing(
     section_view_data = None
     sec_proj_view = ""
     if want_section:
-        if normalized_stepped_spec is not None:
+        # V5.2 Group-1 Universal ISO 128-50 Guard:
+        # Bladed rotational impellers (IMPELLER_BLADE) and non-stepped rotational parts MUST use
+        # _build_universal_section_view so radial blades stay UNHATCHED (hatch_clip_x_band/y_band)!
+        _skip_stepped_for_rot = (
+            part_family.upper() == "IMPELLER_BLADE"
+            or (is_rot_sym and not bool((normalized_stepped_spec or {}).get("is_stepped")))
+        )
+        if normalized_stepped_spec is not None and not _skip_stepped_for_rot:
             section_view_data = build_stepped_section_geometry(
                 vp,
                 shape,
@@ -8901,7 +9033,7 @@ def render_v3_drawing(
     rendered_iso_vp = False
     while attempt_idx >= 0:
         paper_scale = STANDARD_SCALES[attempt_idx]
-        use_fine_lw = (total_vis_edge_est >= 240) or (paper_scale <= 0.55 and len(view_order) >= 4)
+        use_fine_lw = (total_vis_edge_est >= 140) or (paper_scale <= 0.85 and len(view_order) >= 4)
         doc = _setup_v3_document(paper_scale, fine_lineweight=use_fine_lw)
         msp = doc.modelspace()
 
@@ -9008,9 +9140,13 @@ def render_v3_drawing(
                     msp.add_line((cx_a - arm_a, cy_a), (cx_a + arm_a, cy_a), dxfattribs={"layer": "CENTER"})
                     msp.add_line((cx_a, cy_a - arm_a), (cx_a, cy_a + arm_a), dxfattribs={"layer": "CENTER"})
             else:
-                if not (use_double_sided_back and v in ("front", "back")):
+                _pb_w_h = max(pbox[2] - pbox[0], 1e-6)
+                _pb_h_h = max(pbox[3] - pbox[1], 1e-6)
+                _hid_list_v = vd.get("hidden") or []
+                _is_dense_thin_hid = ((min(_pb_w_h, _pb_h_h) / max(_pb_w_h, _pb_h_h)) < 0.25) and len(_hid_list_v) > 28
+                if (not (use_double_sided_back and v in ("front", "back"))) and (not _is_dense_thin_hid):
                     _, c_hid = _draw_hlr_edges(
-                        msp, vd.get("hidden") or [], ox, oy, "HIDDEN", part_max_dim=part_max_dim_v
+                        msp, _hid_list_v, ox, oy, "HIDDEN", part_max_dim=part_max_dim_v
                     )
                     total_circle_arcs += c_hid
                 _, c_vis = _draw_hlr_edges(
@@ -9409,7 +9545,7 @@ def render_v3_drawing(
                 cpk_sym = str(sel.get("cpk_symbol") or "").strip() or None
                 is_crit_cpk = bool(sel.get("is_critical_cpk") or bool(cpk_sym))
                 prefix_parsed, up_dev, lo_dev = _parse_tolerance_label(label, tol_cfg_sel)
-                prefix = prefix_parsed or str(intent.get("default_prefix") or "")
+                prefix = prefix_parsed or str(sel.get("prefix") or "") or str(intent.get("default_prefix") or "")
                 # Round-3 P0 #2: Extract GT nominal + 3D measured nominal for unilateral double-tolerance guard
                 raw_gt_nom_v = sel.get("source_nominal") if sel.get("source_nominal") is not None else sel.get("gt_nominal")
                 sel_gt_nom: float | None = None
@@ -10045,7 +10181,7 @@ def render_v3_drawing(
                 view_entity_lists,
                 paper_scale=paper_scale,
                 cjk_style=callout_cjk_style,
-                max_callouts=6,
+                max_callouts=10,
                 view_silhouette_geom=view_silhouette_geom,
                 cylinders=cylinders,
                 canonical_frame=active_frame,
@@ -10103,7 +10239,7 @@ def render_v3_drawing(
 
         def _build_true_vp_specs() -> list[dict[str, Any]]:
             specs_out: list[dict[str, Any]] = []
-            pad_model = 4.0 / max(paper_scale, 0.05)
+            pad_model = (2.2 if len(view_order) >= 5 else 4.0) / max(paper_scale, 0.05)
             for v_k in view_order:
                 pb_k = view_part_bboxes.get(v_k)
                 ext = bbox.extents(view_entity_lists[v_k])
@@ -10149,7 +10285,7 @@ def render_v3_drawing(
                     return False
                 cx_c, cy_c = float(pc[0]), float(pc[1])
                 pw_c, ph_c = float(sp_c["paper_size"][0]), float(sp_c["paper_size"][1])
-                vx0, vy0, vx1, vy1 = cx_c - 0.5 * pw_c, cy_c - 0.5 * ph_c - 4.8, cx_c + 0.5 * pw_c, cy_c + 0.5 * ph_c
+                vx0, vy0, vx1, vy1 = cx_c - 0.5 * pw_c, cy_c - 0.5 * ph_c - 4.5, cx_c + 0.5 * pw_c, cy_c + 0.5 * ph_c
                 if vx0 < 10.5 or vx1 > 409.5 or vy0 < 10.5 or vy1 > 286.5:
                     return False
                 for ax0, ay0, ax1, ay1 in avoid_chk:

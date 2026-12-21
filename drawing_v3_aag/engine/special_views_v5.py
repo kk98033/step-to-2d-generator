@@ -560,7 +560,18 @@ def resolve_oblique_auxiliary_basis(
         vdir_cand, facing_holes = lu, holes_lu
     else:
         vdir_cand, facing_holes = lv, holes_lv
-    if facing_holes:
+    # ISO 128-30 external auxiliary view direction: camera always sits OUTSIDE the overall
+    # assembly looking INWARD at the oblique sub-body (vdir aligned with ob_center - aag.center)
+    # whenever the oblique sub-body is offset from assembly centroid (>= 5 mm), so the oblique
+    # fin stack / mounting bracket sits cleanly in front with exact 1:1 left-right chirality!
+    d_oc = (
+        ob_center[0] - float(aag.center[0]),
+        ob_center[1] - float(aag.center[1]),
+        ob_center[2] - float(aag.center[2]),
+    )
+    if abs(_dot(d_oc, vdir_cand)) >= 5.0:
+        vdir = vdir_cand if _dot(d_oc, vdir_cand) >= 0.0 else _neg(vdir_cand)
+    elif facing_holes:
         h_ctr = (
             sum(c.center[0] for c in facing_holes) / len(facing_holes),
             sum(c.center[1] for c in facing_holes) / len(facing_holes),
@@ -569,11 +580,6 @@ def resolve_oblique_auxiliary_basis(
         d_oh = (h_ctr[0] - ob_center[0], h_ctr[1] - ob_center[1], h_ctr[2] - ob_center[2])
         vdir = vdir_cand if _dot(d_oh, vdir_cand) >= 0.0 else _neg(vdir_cand)
     else:
-        d_oc = (
-            ob_center[0] - float(aag.center[0]),
-            ob_center[1] - float(aag.center[1]),
-            ob_center[2] - float(aag.center[2]),
-        )
         vdir = vdir_cand if _dot(d_oc, vdir_cand) >= 0.0 else _neg(vdir_cand)
 
     solids_faces: dict[int, list[Any]] = {}
@@ -612,6 +618,19 @@ def resolve_oblique_auxiliary_basis(
     else:
         vup = lw
     uright = _unit(_cross(vup, vdir))
+    # Universal L-assembly horizontal chirality rule: when a horizontal datum baseplate solid
+    # sits offset laterally from the tall oblique sub-body (e.g. oblique fin stack + horizontal
+    # copper plate), orient the camera so the vertical oblique sub-body sits on the LEFT and the
+    # horizontal datum baseplate extends cleanly to the RIGHT (+uright), matching ISO/GT 1:1!
+    if datum_solid_id is not None and solids_faces.get(datum_solid_id):
+        bp_fs_ch = solids_faces[datum_solid_id]
+        bp_cx = 0.5 * (min(f.bbox_min[0] for f in bp_fs_ch) + max(f.bbox_max[0] for f in bp_fs_ch))
+        bp_cy = 0.5 * (min(f.bbox_min[1] for f in bp_fs_ch) + max(f.bbox_max[1] for f in bp_fs_ch))
+        bp_cz = 0.5 * (min(f.bbox_min[2] for f in bp_fs_ch) + max(f.bbox_max[2] for f in bp_fs_ch))
+        d_ob_to_bp = (bp_cx - ob_center[0], bp_cy - ob_center[1], bp_cz - ob_center[2])
+        if _dot(d_ob_to_bp, uright) < -2.0:
+            vdir = _neg(vdir)
+            uright = _unit(_cross(vup, vdir))
     return {
         "ob_sid": ob_sid,
         "tilt_deg": tilt_deg,
@@ -1509,27 +1528,56 @@ def render_heatpipe_overlays_v5(
         if isinstance(da, Mapping) and da.get("point_3d"):
             p_da = _p2(da["point_3d"])
             _place_callout(p_da, "基準端 平頭3mmMAX", "CALLOUT", (-1.0, -0.15))
-    elif view_name == "bottom" and isinstance(de, Mapping) and de.get("point_3d") and de.get("inward_dir"):
-        # Explicit 12.00MAX dead-end crimp dimension grounded directly at the local left tube bottom edge
-        p_de3 = tuple(float(c) for c in de["point_3d"])
-        in_d3 = _unit(tuple(float(c) for c in de["inward_dir"]))
-        taper_len = max(12.0, round(float(de.get("taper_shoulder_mm") or 12.0), 1))
-        p_sh3 = (p_de3[0] + in_d3[0] * taper_len, p_de3[1] + in_d3[1] * taper_len, p_de3[2] + in_d3[2] * taper_len)
-        p_de2 = _p2(p_de3)
-        p_sh2 = _p2(p_sh3)
-        if abs(p_sh2[0] - p_de2[0]) >= 5.0:
-            # Ground to local flattened-tube bottom wall (not global py0 which may be lower due to bend tilt)
-            local_hw = 4.6
-            y_wall = max(py0, min(p_de2[1], p_sh2[1]) - local_hw)
-            _draw_explicit_thermal_linear_dim(
-                (p_de2[0], y_wall),
-                (p_sh2[0], y_wall),
-                orientation="H",
-                side="BOTTOM",
-                label=f"{taper_len:.2f}MAX",
-                layer="DIM",
-                base_offset_mm=7.5,
-                extra_sublabel=("無效端", "CALLOUT"),
-            )
+    elif view_name == "bottom":
+        if isinstance(de, Mapping) and de.get("point_3d") and de.get("inward_dir"):
+            # Explicit 12.00MAX dead-end crimp dimension grounded directly at the local left tube bottom edge
+            p_de3 = tuple(float(c) for c in de["point_3d"])
+            in_d3 = _unit(tuple(float(c) for c in de["inward_dir"]))
+            taper_len = max(12.0, round(float(de.get("taper_shoulder_mm") or 12.0), 1))
+            p_sh3 = (p_de3[0] + in_d3[0] * taper_len, p_de3[1] + in_d3[1] * taper_len, p_de3[2] + in_d3[2] * taper_len)
+            p_de2 = _p2(p_de3)
+            p_sh2 = _p2(p_sh3)
+            if abs(p_sh2[0] - p_de2[0]) >= 5.0:
+                # Ground to local flattened-tube bottom wall (not global py0 which may be lower due to bend tilt)
+                local_hw = 4.6
+                y_wall = max(py0, min(p_de2[1], p_sh2[1]) - local_hw)
+                _draw_explicit_thermal_linear_dim(
+                    (p_de2[0], y_wall),
+                    (p_sh2[0], y_wall),
+                    orientation="H",
+                    side="BOTTOM",
+                    label=f"{taper_len:.2f}MAX",
+                    layer="DIM",
+                    base_offset_mm=7.5,
+                    extra_sublabel=("無效端", "CALLOUT"),
+                )
+        # V5.2 Group-1 Universal Circular Tube End-On ISO '+' Crosshair:
+        # When the round datum tube end faces directly along the view normal (projects as a true circle,
+        # e.g. Ø8.00 end-on circle in BOTTOM view), draw a crisp ISO red '+' center mark!
+        if isinstance(da, Mapping) and da.get("point_3d") and da.get("outward_dir"):
+            cf_cur = canonical_frame or DEFAULT_CANONICAL_FRAME
+            ey_cf = _unit(tuple(float(v) for v in (cf_cur.get("ey") or (0.0, 1.0, 0.0))))
+            da_out = _unit(tuple(float(v) for v in da["outward_dir"]))
+            if abs(_dot(da_out, ey_cf)) >= 0.80:
+                p_da2 = _p2(da["point_3d"])
+                r_da = 4.0
+                da_sidx = int(da.get("segment_index") or 0)
+                for seg_d in (tube_spine.get("segments") or ()):
+                    if int(seg_d.get("segment_index") or 0) == da_sidx and seg_d.get("radius"):
+                        r_da = max(1.5, float(seg_d["radius"]))
+                        break
+                arm = r_da + max(2.4 * inv_s, 2.4)
+                inner_cross = max(1.4, r_da * 0.48)
+                # Crisp symmetric 4-arm ISO '+' center mark: unbroken inner cross + 4 outward arms extending past circle
+                msp.add_line((p_da2[0] - inner_cross, p_da2[1]), (p_da2[0] + inner_cross, p_da2[1]), dxfattribs={"layer": "CENTER", "linetype": "CONTINUOUS"})
+                msp.add_line((p_da2[0], p_da2[1] - inner_cross), (p_da2[0], p_da2[1] + inner_cross), dxfattribs={"layer": "CENTER", "linetype": "CONTINUOUS"})
+                gap_c = inner_cross + max(0.7, r_da * 0.16)
+                for dx_c, dy_c in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+                    msp.add_line(
+                        (p_da2[0] + dx_c * gap_c, p_da2[1] + dy_c * gap_c),
+                        (p_da2[0] + dx_c * arm, p_da2[1] + dy_c * arm),
+                        dxfattribs={"layer": "CENTER", "linetype": "CONTINUOUS"},
+                    )
+                added += 6
 
     return added

@@ -1531,14 +1531,19 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             },
         ))
 
-    # --- Layer 2A: Universal Oblong / Stadium Slots & Keyways (slot length = d_center + 2R, width = 2R) ---
+    # --- Layer 2A: Universal Oblong / Stadium Slots, Keyways & Locating Tabs (L = d_c + 2R, W = 2R) ---
     for sl in primitives.get("oblong_slots", []):
         covered_cyl_fids.update(sl["face_ids"])
+        if not sl.get("is_pattern_rep", True):
+            continue
         sl_id = sl["id"]
+        sl_cnt = int(sl.get("pattern_count") or 1)
+        sl_pref = f"{sl_cnt}-" if sl_cnt >= 2 else ""
+        sl_kind_zh = "腰形槽" if sl.get("is_concave", True) else "腰形凸塊/卡扣"
         intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
             intent_id=f"prim_{sl_id}.length",
-            name=f"腰形槽總長 {sl['length']:.2f} mm",
+            name=f"{sl_kind_zh}總長 {sl_pref}{sl['length']:.2f} mm",
             category="slot",
             source_layer="LAYER_2A_PRIMITIVE",
             feature_family="OBLONG_SLOT",
@@ -1546,7 +1551,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             dim_type="LINEAR",
             nominal_value=sl["length"],
             unit="mm",
-            prefix="",
+            prefix=sl_pref,
             face_ids=sl["face_ids"],
             p1_3d=sl["p_len_1"],
             p2_3d=sl["p_len_2"],
@@ -1554,11 +1559,16 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             display_geometry={"kind": "linear_span", "start": list(sl["p_len_1"]), "end": list(sl["p_len_2"]), "radius": sl["radius"]},
             priority=88,
             prefer_top=True,
+            is_internal_feature=True,
+            extra={
+                "pattern_count": sl_cnt,
+                "cold_start_opt_out": not sl.get("is_concave", True),
+            },
         ))
         intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
             intent_id=f"prim_{sl_id}.width",
-            name=f"腰形槽寬 {sl['width']:.2f} mm",
+            name=f"{sl_kind_zh}寬 {sl_pref}{sl['width']:.2f} mm",
             category="slot",
             source_layer="LAYER_2A_PRIMITIVE",
             feature_family="OBLONG_SLOT",
@@ -1566,7 +1576,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             dim_type="LINEAR",
             nominal_value=sl["width"],
             unit="mm",
-            prefix="",
+            prefix=sl_pref,
             face_ids=sl["face_ids"],
             p1_3d=sl["p_wid_1"],
             p2_3d=sl["p_wid_2"],
@@ -1574,10 +1584,15 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             display_geometry={"kind": "linear_span", "start": list(sl["p_wid_1"]), "end": list(sl["p_wid_2"]), "radius": sl["radius"]},
             priority=87,
             prefer_top=True,
+            is_internal_feature=True,
+            extra={
+                "pattern_count": sl_cnt,
+                "cold_start_opt_out": not sl.get("is_concave", True),
+            },
         ))
 
     # --- Layer 2A: Parallel Planar Thickness & Span Pairs ---
-    for pair in primitives["planar_pairs"][:24]:
+    for pair in primitives["planar_pairs"][:44]:
         intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
             intent_id=f"prim_{pair['id']}",
@@ -2072,6 +2087,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 "anchor_p1_3d": [round(float(x), 4) for x in cw["p1"]],
                 "anchor_p2_3d": [round(float(x), 4) for x in cw["p2"]],
                 "feature_role": cw_kind,
+                "wall_area": float(cw.get("wall_area") or 0.0),
+                "window_score": float(cw.get("score") or 0.0),
                 "is_chamfer": False,
                 "cold_start_opt_out": False if cw_kind == "INTERNAL_CUTOUT_WINDOW" else True,
             },
@@ -2114,6 +2131,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         primitives["hole_patterns"],
         classification=classification,
         canonical_frame=canonical_frame,
+        oblong_slots=primitives.get("oblong_slots", ()),
     )
     hole_ax_dc = datum_coord_data.get("hole_axis")
     pref_hole_nrm = (
@@ -2223,6 +2241,7 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 "from_feature": zs["from_feature"],
                 "to_feature": zs["to_feature"],
                 "feature_role": "DATUM_Z_STEP",
+                "pattern_count": int(zs.get("pattern_count") or 1),
                 "nominal_mm": zs["nominal_mm"],
                 "is_chamfer": False,
                 "cold_start_opt_out": bool(zs.get("cold_start_opt_out", True)),
