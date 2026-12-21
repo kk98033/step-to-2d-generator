@@ -886,10 +886,11 @@
       }
 
       const scopedDefects = allDefects.filter(d =>
-        d.model_id === m.id && (STATE.selectedViewKey === '__FULL__' || d.view_key === STATE.selectedViewKey)
+        d.model_id === m.id && d.status !== 'SUPERSEDED' && (STATE.selectedViewKey === '__FULL__' || d.view_key === STATE.selectedViewKey)
       );
       const filteredDefects = scopedDefects.filter(d => {
         if (STATE.defectFilter === 'open') return d.status === 'OPEN' || d.status === 'REGRESSION_OPEN' || d.status === 'USER_REJECTED' || d.status === 'FIXED_UNVERIFIED';
+        if (STATE.defectFilter === 'user_only') return d.source === 'USER_FEEDBACK' || d.root_cause === 'USER' || String(d.defect_id || '').startsWith('U-');
         if (STATE.defectFilter === 'awaiting_user') return d.status === 'AUDITOR_VERIFIED' || d.status === 'PIXEL_VERIFIED_CLOSED';
         if (STATE.defectFilter === 'approved') return d.status === 'USER_APPROVED';
         return true;
@@ -997,6 +998,7 @@
               <div style="font-size:11.5px;font-weight:700;color:#fca5a5;">缺陷帳本明細 (${filteredDefects.length} / ${scopedDefects.length})</div>
               <div style="display:flex;gap:5px;">
                 <button class="btn ${STATE.defectFilter === 'open' ? 'btn-active' : ''}" onclick="setDefectFilter('open')">待修 / 退回</button>
+                <button class="btn ${STATE.defectFilter === 'user_only' ? 'btn-active' : ''}" onclick="setDefectFilter('user_only')">我的建議</button>
                 <button class="btn ${STATE.defectFilter === 'awaiting_user' ? 'btn-active' : ''}" onclick="setDefectFilter('awaiting_user')">Auditor 已修待審</button>
                 <button class="btn ${STATE.defectFilter === 'approved' ? 'btn-active' : ''}" onclick="setDefectFilter('approved')">我已核准</button>
                 <button class="btn ${STATE.defectFilter === 'all' ? 'btn-active' : ''}" onclick="setDefectFilter('all')">全部</button>

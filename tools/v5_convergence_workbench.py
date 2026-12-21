@@ -203,6 +203,7 @@ def _compute_ledger_summary(defects: List[Dict[str, Any]], models: Dict[str, Any
         "USER_REJECTED": 0,
         "REGRESSION_OPEN": 0,
         "UNMODELED_IN_3D": 0,
+        "SUPERSEDED": 0,
     }
     by_severity_open: Dict[str, int] = {"P0": 0, "P1": 0, "P2": 0, "INFO": 0}
     by_cluster: Dict[str, Dict[str, Any]] = {
@@ -1124,12 +1125,41 @@ def cmd_update_ledger(args: argparse.Namespace) -> int:
             for raw_def in vw.get("defects") or []:
                 new_sigs[_normalize_text_signature(raw_def)] = str(raw_def)
 
+            # Explicit per-user-feedback verification map (optional: {defect_id: "VERIFIED_FIXED" | "STILL_OPEN"})
+            uf_checks: Dict[str, str] = {}
+            for ck_src in (v_obj.get("user_feedback_checks"), vw.get("user_feedback_checks")):
+                if isinstance(ck_src, dict):
+                    for k_id, k_st in ck_src.items():
+                        uf_checks[str(k_id)] = str(k_st).upper()
+
             # Reconcile existing defects for (mid, vk)
             existing_for_view = [d for d in defects if d["model_id"] == mid and d["view_key"] == vk]
             matched_new_sigs: set[str] = set()
             for d in existing_for_view:
-                if d["status"] in ("UNMODELED_IN_3D", "USER_APPROVED"):
+                if d["status"] in ("UNMODELED_IN_3D", "USER_APPROVED", "SUPERSEDED"):
                     continue
+                is_user_item = (
+                    d.get("source") == "USER_FEEDBACK"
+                    or d.get("root_cause") == "USER"
+                    or str(d.get("defect_id") or "").startswith("U-")
+                )
+                if is_user_item:
+                    # NEVER auto-close user-authored feedback via string matching!
+                    # Only advance to AUDITOR_VERIFIED (awaiting user sign-off) when Auditor explicitly checked its ID.
+                    chk = uf_checks.get(str(d.get("defect_id") or ""))
+                    if chk == "VERIFIED_FIXED":
+                        if d["status"] in ("OPEN", "FIXED_UNVERIFIED", "REGRESSION_OPEN", "USER_REJECTED"):
+                            d["status"] = "AUDITOR_VERIFIED"
+                            d["closed_iter"] = args.iter
+                            d["closed_by"] = f"cad-drawing-auditor-v2@iter_{args.iter:02d}"
+                            closed_cnt += 1
+                    elif chk == "STILL_OPEN":
+                        d["last_seen_iter"] = args.iter
+                        if d["status"] in ("AUDITOR_VERIFIED", "PIXEL_VERIFIED_CLOSED"):
+                            d["status"] = "REGRESSION_OPEN"
+                            reopened_cnt += 1
+                    continue
+
                 sig = d.get("signature") or _normalize_text_signature(d.get("description", ""))
                 still_present = (vst != "PASS") and any(
                     sig[:32] in ns or ns[:32] in sig for ns in new_sigs.keys()
@@ -1147,10 +1177,16 @@ def cmd_update_ledger(args: argparse.Namespace) -> int:
                         d["status"] = "OPEN"
                 else:
                     if d["status"] in ("OPEN", "FIXED_UNVERIFIED", "REGRESSION_OPEN", "USER_REJECTED"):
-                        d["status"] = "AUDITOR_VERIFIED"
-                        d["closed_iter"] = args.iter
-                        d["closed_by"] = f"cad-drawing-auditor-v2@iter_{args.iter:02d}"
-                        closed_cnt += 1
+                        if vst == "PASS" or not new_sigs:
+                            d["status"] = "AUDITOR_VERIFIED"
+                            d["closed_iter"] = args.iter
+                            d["closed_by"] = f"cad-drawing-auditor-v2@iter_{args.iter:02d}"
+                            closed_cnt += 1
+                        else:
+                            # View still FAIL/WARN and Auditor rephrased defects: mark superseded, NOT closed!
+                            d["status"] = "SUPERSEDED"
+                            d["closed_iter"] = args.iter
+                            d["closed_by"] = f"superseded@iter_{args.iter:02d}"
 
             # Add newly discovered defects
             view_dids: List[str] = [d["defect_id"] for d in existing_for_view if d["status"] != "PIXEL_VERIFIED_CLOSED"]
