@@ -1042,13 +1042,17 @@ def extract_tube_spine(
                 cf_ex,
                 sa["face_ids"][:2] + sb["face_ids"][:2],
             )
-        # Bend-tangent to flattened-section start transition span (universal R * tan(defl/2) tangent point!)
+        # Bend-tangent to flattened-section start transition span AND cumulative bend-to-datum-end spans
+        # (universal R * tan(defl/2) tangent points along primary & secondary tube planes!)
+        da_end = end_roles.get("datum_end")
+        p_datum_3d = tuple(float(v) for v in da_end["point_3d"]) if (da_end and da_end.get("point_3d")) else None
         for b in bends:
             b_r = b.get("bend_radius")
             defl_r = math.radians(float(b.get("deflection_deg") or 0.0))
             if b_r and 2.0 <= float(b_r) <= 150.0 and 0.05 < defl_r < math.pi - 0.05:
                 t_off = float(b_r) * math.tan(0.5 * defl_r)
                 p_tan_out = _add_scaled(b["vertex_3d"], _unit(b["t_out"]), t_off)
+                p_tan_in = _add_scaled(b["vertex_3d"], _unit(b["t_in"]), -t_off)
                 to_idx = int(b["to_segment"]) - 1
                 if 0 <= to_idx < len(all_segs):
                     sb = all_segs[to_idx]
@@ -1059,6 +1063,45 @@ def extract_tube_spine(
                         cf_ex,
                         b["face_ids"][:2] + sb["face_ids"][:2],
                     )
+                if p_datum_3d is not None:
+                    # Projected bend-tangent -> datum-end axial station spans (e.g. 58.6 / 26.2 in secondary view)
+                    _emit_proj_span(
+                        f"tube_bend_{b['bend_index']:02d}_out_to_datum_ex",
+                        p_tan_out,
+                        p_datum_3d,
+                        cf_ex,
+                        b["face_ids"][:2] + all_segs[0]["face_ids"][:2],
+                    )
+                    _emit_proj_span(
+                        f"tube_bend_{b['bend_index']:02d}_in_to_datum_ex",
+                        p_tan_in,
+                        p_datum_3d,
+                        cf_ex,
+                        b["face_ids"][:2] + all_segs[0]["face_ids"][:2],
+                    )
+        # Side-view linear round-tube OD width across the datum end (for views perpendicular to datum axis, e.g. FRONT 8.00)
+        if p_datum_3d is not None and all_segs:
+            da_seg = all_segs[int(da_end.get("segment_index") or 1) - 1]
+            da_r = float(da_seg.get("radius") or 0.0)
+            da_dir = _unit(da_seg["axis_dir"])
+            if da_r >= 1.5 and abs(_dot(da_dir, cf_ex)) <= 0.35:
+                perp_w = _unit(_add_scaled(cf_ex, da_dir, -_dot(cf_ex, da_dir)))
+                p_od_a = _add_scaled(p_datum_3d, perp_w, -da_r)
+                p_od_b = _add_scaled(p_datum_3d, perp_w, da_r)
+                features.append({
+                    "id": "tube_datum_end_od_linear",
+                    "role": "TUBE_OUTER_DIAMETER_LINEAR",
+                    "dim_type": "LINEAR",
+                    "nominal_mm": round(2.0 * da_r, 4),
+                    "axis_dir": perp_w,
+                    "p1": p_od_a,
+                    "p2": p_od_b,
+                    "anchor_p1_3d": p_od_a,
+                    "anchor_p2_3d": p_od_b,
+                    "face_ids": da_seg["face_ids"][:3],
+                    "priority": 86,
+                    "cold_start_opt_out": True,
+                })
         # Dead-end crimp shoulder span (when detectable from 3D B-Rep)
         de = end_roles.get("dead_end")
         if de and de.get("taper_shoulder_mm") and float(de["taper_shoulder_mm"]) >= 4.0:

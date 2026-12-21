@@ -426,7 +426,7 @@ def _intent_views_in_aligned_frame(
     i_role = str(it.get("measurement_role") or "").upper()
     out_views: list[str] = []
 
-    if i_dt in ("DIAMETER", "RADIUS") or i_role in ("HOLE_PCD", "PCD"):
+    if i_dt in ("DIAMETER", "RADIUS", "ANGULAR") or i_role in ("HOLE_PCD", "PCD"):
         h_ax = _intent_axis_vec(it, raw_it)
         if h_ax is None:
             return fallback
@@ -750,6 +750,8 @@ def _tolerance_aware_nominal_cap(
         return min(0.04, max(0.02, 0.015 * ref_nom))
 
     if ref_nom < 5.0:
+        if c_dt == "RADIUS" and (not has_tol) and ref_nom < 2.0:
+            return 0.15
         return 0.08
     return max(0.12, min(0.35, 1.5 * tol_band))
 
@@ -2148,6 +2150,9 @@ class V3EngineService:
                 "HOLE_PATTERN_PCD",
                 "HOLE_PATTERN_PITCH",
                 "HOLE_PATTERN_ANGLE",
+                "INTERNAL_CUTOUT_WINDOW",
+                "EDGE_U_SLOT_WIDTH",
+                "DATUM_Z_STEP",
             ):
                 core_tier = 1
             elif role_u in (
@@ -2209,8 +2214,9 @@ class V3EngineService:
                 "auto_checked": False,
             })
 
-        # Pass 2: Pick cleanly with deduplication & core geometry guarantees (cold-start cap = 10, personal = 14)
-        max_total_cap = 14 if any_personal_signal else 10
+        # Pass 2: Pick cleanly with deduplication & core geometry guarantees (cold-start cap = 10..12, personal = 14)
+        n_core_t1 = sum(1 for e in scored_entries if e["core_tier"] == 1)
+        max_total_cap = 14 if any_personal_signal else (12 if n_core_t1 >= 4 else 10)
         pick_order = sorted(
             scored_entries,
             key=lambda e: (
@@ -3101,22 +3107,32 @@ class V3EngineService:
 
                 i_role = str(it.get("measurement_role") or "").upper()
                 i_nom = float(it.get("nominal_value") or 0.0)
+                # C4-3 Universal ISO Metric Tap Drill <-> Major Diameter Equivalence (e.g. M2*P0.4 core Ø1.60 <-> M2 Ø2.00)
+                eff_i_nom = i_nom
+                if c_dt == "DIAMETER":
+                    c_raw_tap_u = str(c.get("raw_text") or "").upper()
+                    m_gt_tap = re.search(r"(?:^|[^A-Z0-9])M(\d+(?:\.\d+)?)(?:\s*[*×X]\s*P?\d+(?:\.\d+)?)?", c_raw_tap_u)
+                    it_tap_h = str(raw_it_g.get("metric_tap_hint") or it.get("metric_tap_hint") or "").upper()
+                    if m_gt_tap and it_tap_h and not bool(raw_it_g.get("is_blind") or it.get("is_blind")):
+                        m_it_tap = re.match(r"M(\d+(?:\.\d+)?)", it_tap_h)
+                        if m_it_tap and abs(float(m_it_tap.group(1)) - float(m_gt_tap.group(1))) < 0.06:
+                            eff_i_nom = float(m_gt_tap.group(1))
                 i_prio = int(it.get("priority") or 50)
                 target_roles = _target_hist_roles(i_dt, i_role)
                 role_compat = (not is_linear_chamfer_pair) and (c_role in target_roles)
                 role_rank = target_roles.index(c_role) if role_compat else 99
-                nom_err = abs(c_nom - i_nom)
-                ref_nom = max(0.05, min(i_nom, c_nom))
-                rel_err = nom_err / max(1.0, i_nom)
+                nom_err = abs(c_nom - eff_i_nom)
+                ref_nom = max(0.05, min(eff_i_nom, c_nom))
+                rel_err = nom_err / max(1.0, eff_i_nom)
 
                 # V5-M4 Gate 3 + FIX 5A: Tolerance-Aware Nominal Error Cap (kills catastrophic scrap matches!)
                 tol_cap = _tolerance_aware_nominal_cap(
-                    c, c_dt, c_nom, i_nom, is_high_sim_or_twin=_is_high_sim_or_twin
+                    c, c_dt, c_nom, eff_i_nom, is_high_sim_or_twin=_is_high_sim_or_twin
                 )
                 if tol_cap is not None and nom_err > tol_cap:
                     continue
 
-                # V5-M4 Gate 4 (View Ownership compatibility scoring & strict guard)
+                # V5-M4 Gate 4 (View Ownership compatibility scoring & strict guard — includes FRONT/BACK!)
                 view_adj = 0.0
                 if src_vt_c and src_vt_c in recommended_views_set:
                     if cube_so3_active:
@@ -3139,10 +3155,29 @@ class V3EngineService:
                     )
                     if src_vt_c in it_avail_c or sec_compat:
                         view_adj = -0.006
-                    elif src_vt_c in ("top", "bottom", "left", "right", "section"):
+                    elif src_vt_c in ("front", "back", "top", "bottom", "left", "right", "section"):
                         if align_conf_plan >= 0.78:
                             continue
                         view_adj = 0.030
+
+                # C4-3 Universal Placement-Side Spatial Tie-Breaker (disambiguates identical-nominal steps
+                # like lower-lip vs upper-face 2.00 on SECTION using GT placement_side TOP/BOTTOM/LEFT/RIGHT!)
+                g2d_ps = c.get("geometry_2d") if isinstance(c.get("geometry_2d"), dict) else {}
+                ps_tie = str(c.get("placement_side") or g2d_ps.get("placement_side") or "").strip().upper()
+                if ps_tie in ("TOP", "BOTTOM", "LEFT", "RIGHT") and i_dt == "LINEAR":
+                    anc_ps = (raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).get(src_vt_c or "section")
+                    if isinstance(anc_ps, dict) and anc_ps.get("p1") and anc_ps.get("p2"):
+                        my_ps = 0.5 * (float(anc_ps["p1"][1]) + float(anc_ps["p2"][1]))
+                        mx_ps = 0.5 * (float(anc_ps["p1"][0]) + float(anc_ps["p2"][0]))
+                        # Normalized relative position against part center (0, 0) in view coordinates
+                        if ps_tie == "BOTTOM" and my_ps < -0.5:
+                            view_adj -= 0.005
+                        elif ps_tie == "TOP" and my_ps > 0.5:
+                            view_adj -= 0.005
+                        elif ps_tie == "LEFT" and mx_ps < -0.5:
+                            view_adj -= 0.005
+                        elif ps_tie == "RIGHT" and mx_ps > 0.5:
+                            view_adj -= 0.005
 
                 # FIX 5B: Shaft normalized axial coordinate x_norm proximity tie-breaker
                 shaft_x_pen = 0.0
@@ -3247,6 +3282,7 @@ class V3EngineService:
 
         used_cases: set[int] = set()
         used_intents: set[int] = set()
+        used_intent_views: set[tuple[int, str]] = set()
         used_diam_nominals: set[float] = set()  # global tracker for _append_core_supplement only
         used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []  # global tracker for _append_core_supplement only
         # FIX 4: View/Kind/CPK/Pattern-scoped dedup for GT bindings
@@ -3255,7 +3291,7 @@ class V3EngineService:
         matched_items: list[dict[str, Any]] = []
 
         def _try_bind_candidate(ci: int, ii: int, tier_code: str, tier_label: str) -> bool:
-            if ci in used_cases or ii in used_intents:
+            if ci in used_cases:
                 return False
             it = verified_intents[ii]
             c = dedup_cases[ci]
@@ -3304,26 +3340,40 @@ class V3EngineService:
                     # Lock GT view ownership rather than dumping onto FRONT!
                     routed_view = src_vt
 
+            # C4-3 Multi-View Same-Feature Support: on high-sim twins, allow a 3D feature to match a
+            # second GT case ONLY on a STRICTLY DIFFERENT canonical view where it is genuinely visible!
+            if ii in used_intents:
+                allow_second_view = (
+                    _is_high_sim_or_twin
+                    and bool(src_vt)
+                    and src_vt == routed_view
+                    and src_vt in it_avail_views
+                    and (ii, routed_view) not in used_intent_views
+                )
+                if not allow_second_view:
+                    return False
+
             gt_orient_c = _resolve_gt_orientation(c)
             dim_kind_c = _case_dim_kind_family(i_dt_u, gt_orient_c)
             cpk_scope = cpk_sym or ""
 
-            # FIX 4: Scoped dedup — NEVER dedup DIAMETER against LINEAR, NEVER dedup across different views,
-            # and NEVER collapse distinct GT cases with different cpk_symbol or pattern_count!
+            # FIX 4 + C4-3: Precision scoped dedup — NEVER collapse distinct close-nominal dimensions
+            # (e.g. 52.46 vs 52.55, 0.09mm apart!) on the same view when from distinct GT rules!
             if i_dt_u == "DIAMETER":
                 d_scope = (routed_view, cpk_scope, src_pat)
-                if any(abs(i_nom_r - ud) <= 0.05 for ud in used_diam_scoped.get(d_scope, ())):
+                if any(abs(i_nom_r - ud) <= 0.04 for ud in used_diam_scoped.get(d_scope, ())):
                     return False
             elif i_dt_u == "LINEAR" and ax_tup is not None:
                 l_scope = (routed_view, dim_kind_c, cpk_scope, src_pat)
                 for prev_ax, prev_nom in used_linear_scoped.get(l_scope, ()):
                     if prev_ax is not None:
                         dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
-                        if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= max(0.06, i_nom_r * 0.01):
+                        if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= 0.04:
                             return False
 
             used_cases.add(ci)
             used_intents.add(ii)
+            used_intent_views.add((ii, routed_view))
             if i_dt_u == "DIAMETER":
                 used_diam_nominals.add(i_nom_r)
                 used_diam_scoped.setdefault((routed_view, cpk_scope, src_pat), set()).add(i_nom_r)

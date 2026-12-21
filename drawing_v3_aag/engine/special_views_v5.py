@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any, Callable, Mapping, Sequence
 
@@ -978,6 +979,102 @@ def detect_cold_start_extra_views(
 # ---------------------------------------------------------------------------
 
 
+def _build_smooth_tube_spine_3d(
+    tube_spine: Mapping[str, Any],
+    arc_samples: int = 18,
+) -> list[tuple[float, float, float]]:
+    """Construct a continuous 3D centerline path whose straight segments are trimmed at each
+    bend's exact tangent points ``P_in`` / ``P_out`` and joined by true 3D circular arcs ``R`` so
+    the projected red centerline stays strictly inside the curved tube wall across ALL views."""
+    segs = tube_spine.get("segments") or ()
+    bends = tube_spine.get("bends") or ()
+    raw_poly = [tuple(float(c) for c in p) for p in (tube_spine.get("spine_polyline_3d") or ())]
+    if not segs or not bends:
+        return raw_poly
+
+    def _add_s(p: tuple[float, float, float], d: tuple[float, float, float], s: float) -> tuple[float, float, float]:
+        return (p[0] + d[0] * s, p[1] + d[1] * s, p[2] + d[2] * s)
+
+    def _dist3(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+        return math.sqrt((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2)
+
+    bend_by_pair: dict[tuple[int, int], Mapping[str, Any]] = {}
+    for b in bends:
+        try:
+            fi = int(b.get("from_segment") or 0) - 1
+            ti = int(b.get("to_segment") or 0) - 1
+            bend_by_pair[(fi, ti)] = b
+        except Exception:
+            continue
+
+    pts_out: list[tuple[float, float, float]] = []
+
+    def _push(pt: tuple[float, float, float]) -> None:
+        if not pts_out or _dist3(pts_out[-1], pt) >= 0.15:
+            pts_out.append(pt)
+
+    for idx_s, seg in enumerate(segs):
+        ps = tuple(float(c) for c in seg["p_start"])
+        pe = tuple(float(c) for c in seg["p_end"])
+        if idx_s == 0:
+            _push(ps)
+        _push(pe)
+
+        if idx_s + 1 < len(segs):
+            b = bend_by_pair.get((idx_s, idx_s + 1))
+            ns = segs[idx_s + 1]
+            nps = tuple(float(c) for c in ns["p_start"])
+            if b and b.get("bend_radius") and b.get("vertex_3d") and b.get("t_in") and b.get("t_out"):
+                r_b = float(b["bend_radius"])
+                defl_deg = float(b.get("deflection_deg") or 0.0)
+                defl_rad = math.radians(defl_deg)
+                v3 = tuple(float(c) for c in b["vertex_3d"])
+                t_in = _unit(tuple(float(c) for c in b["t_in"]))
+                t_out = _unit(tuple(float(c) for c in b["t_out"]))
+                if 1.5 <= r_b <= 200.0 and 0.05 < defl_rad < math.pi - 0.05:
+                    d_tan = r_b * math.tan(0.5 * defl_rad)
+                    p_in = _add_s(v3, t_in, -d_tan)
+                    p_out = _add_s(v3, t_out, d_tan)
+                    # Build exact in-plane unit radial pointing from P_in toward arc center C
+                    dot_io = _dot(t_out, t_in)
+                    r_vec = (
+                        t_out[0] - dot_io * t_in[0],
+                        t_out[1] - dot_io * t_in[1],
+                        t_out[2] - dot_io * t_in[2],
+                    )
+                    r_norm = math.sqrt(r_vec[0] ** 2 + r_vec[1] ** 2 + r_vec[2] ** 2)
+                    if r_norm > 1e-6:
+                        r_in = (r_vec[0] / r_norm, r_vec[1] / r_norm, r_vec[2] / r_norm)
+                        arc_c = _add_s(p_in, r_in, r_b)
+                        # If previous point (pe) overshot past p_in along t_in, pull it back to p_in
+                        if pts_out and _dot(
+                            (pts_out[-1][0] - p_in[0], pts_out[-1][1] - p_in[1], pts_out[-1][2] - p_in[2]),
+                            t_in,
+                        ) > 0.25:
+                            pts_out[-1] = p_in
+                        else:
+                            _push(p_in)
+                        n_arc = max(8, int(arc_samples))
+                        for k in range(1, n_arc + 1):
+                            th = defl_rad * (k / float(n_arc))
+                            ct, st = math.cos(th), math.sin(th)
+                            ap = (
+                                arc_c[0] + r_b * (-ct * r_in[0] + st * t_in[0]),
+                                arc_c[1] + r_b * (-ct * r_in[1] + st * t_in[1]),
+                                arc_c[2] + r_b * (-ct * r_in[2] + st * t_in[2]),
+                            )
+                            _push(ap)
+                        # Only push nps if it lies strictly forward past p_out along t_out
+                        if _dot(
+                            (nps[0] - p_out[0], nps[1] - p_out[1], nps[2] - p_out[2]),
+                            t_out,
+                        ) > 0.3:
+                            _push(nps)
+                        continue
+            _push(nps)
+    return pts_out if len(pts_out) >= 2 else raw_poly
+
+
 def render_heatpipe_overlays_v5(
     msp: Any,
     tube_spine: Mapping[str, Any] | None,
@@ -993,11 +1090,13 @@ def render_heatpipe_overlays_v5(
     *,
     cjk_style: str = "V3_CJK_NOTE",
 ) -> int:
-    """Render bent heatpipe 3D red centerline spine (all views) plus thermal test-zone overlays
-    (red heating zone box, blue cooling zone box, green T1/T3 thermocouple points, and end-role
-    callouts ``無效端`` / ``基準端``) on primary views where the tube axis projects cleanly.
+    """Render bent heatpipe 3D smooth circular-arc red centerline spine (all views) plus
+    crisp thermal test-zone overlays (red heating zone box, blue cooling zone box, explicit
+    linear dimensions extending toward each reference tube end — e.g. T1 leftward 30.00,
+    30.00加熱區, cooling 80 & T3 25.00 — and end-role callouts ``無效端`` / ``基準端``).
     """
     from .view_alignment import project_point_canonical
+    from .quality_audit import _segments_intersect_box
 
     if not isinstance(tube_spine, Mapping):
         return 0
@@ -1009,27 +1108,205 @@ def render_heatpipe_overlays_v5(
         u, v = project_point_canonical(pt3, canonical_frame or DEFAULT_CANONICAL_FRAME, view_name)
         return (u + ox, v + oy)
 
-    # 1. Project 3D centerline spine as red CENTER polyline across ALL views (FRONT/BOTTOM/LEFT/RIGHT)
-    spine_pts = tube_spine.get("spine_polyline_3d") or ()
+    # 1. Project true 3D smooth tangent-trimmed circular-arc centerline spine across ALL views
+    spine_pts = _build_smooth_tube_spine_3d(tube_spine, arc_samples=18)
     if len(spine_pts) >= 2:
         pts_2d = [_p2(p) for p in spine_pts]
-        # Only draw segments with meaningful 2D length
         clean_pts: list[tuple[float, float]] = [pts_2d[0]]
         for pt in pts_2d[1:]:
-            if math.hypot(pt[0] - clean_pts[-1][0], pt[1] - clean_pts[-1][1]) >= 0.4:
+            if math.hypot(pt[0] - clean_pts[-1][0], pt[1] - clean_pts[-1][1]) >= 0.25:
                 clean_pts.append(pt)
         if len(clean_pts) >= 2:
-            for k in range(len(clean_pts) - 1):
-                msp.add_line(clean_pts[k], clean_pts[k + 1], dxfattribs={"layer": "CENTER"})
-                added += 1
+            msp.add_lwpolyline(clean_pts, dxfattribs={"layer": "CENTER"})
+            added += 1
 
     if view_name not in ("front", "bottom"):
         return added
 
-    # Helper to place a clean non-overlapping text label near an anchor outside pbox
     px0, py0, px1, py1 = pbox
     pcx, pcy = 0.5 * (px0 + px1), 0.5 * (py0 + py1)
     txt_h = 2.0 * inv_s
+    dim_txt_h = 2.15 * inv_s
+
+    def _draw_explicit_thermal_linear_dim(
+        p_a: tuple[float, float],
+        p_b: tuple[float, float],
+        *,
+        orientation: str,
+        side: str,
+        label: str,
+        layer: str = "DIM",
+        base_offset_mm: float = 9.0,
+        step_mm: float = 5.5,
+        extra_sublabel: tuple[str, str] | None = None,
+    ) -> tuple[float, float, float, float] | None:
+        """Draw a clean explicit CAD linear dimension with arrows, extension lines, and
+        collision-free placement registered into occupied_boxes & occupied_segs."""
+        nonlocal added
+        is_horiz = orientation.upper() == "H"
+        span = abs(p_b[0] - p_a[0]) if is_horiz else abs(p_b[1] - p_a[1])
+        if span < 2.0:
+            return None
+        sgn = 1.0 if side.upper() in ("TOP", "RIGHT") else -1.0
+        lbl_w = max(len(label) * 1.45, 5.5) * inv_s
+        arr_l = 2.1 * inv_s
+        arr_w = 0.65 * inv_s
+        exo = 1.0 * inv_s
+        exe = 1.6 * inv_s
+
+        best_cand: tuple[float, float, tuple[float, float, float, float]] | None = None
+        for k_try in range(7):
+            off = (base_offset_mm + k_try * step_mm) * inv_s
+            if is_horiz:
+                y_base = max(p_a[1], p_b[1]) if sgn > 0 else min(p_a[1], p_b[1])
+                d_coord = y_base + sgn * off
+                x0_d, x1_d = min(p_a[0], p_b[0]), max(p_a[0], p_b[0])
+                mx = 0.5 * (x0_d + x1_d)
+                ty = d_coord + (0.65 * inv_s if sgn > 0 else -(dim_txt_h + 0.65 * inv_s))
+                tbox = (mx - 0.5 * lbl_w, ty - 0.25 * inv_s, mx + 0.5 * lbl_w, ty + dim_txt_h + 0.25 * inv_s)
+                c_segs = [
+                    ((p_a[0], p_a[1] + sgn * exo), (p_a[0], d_coord + sgn * exe)),
+                    ((p_b[0], p_b[1] + sgn * exo), (p_b[0], d_coord + sgn * exe)),
+                    ((x0_d, d_coord), (x1_d, d_coord)),
+                ]
+            else:
+                x_base = max(p_a[0], p_b[0]) if sgn > 0 else min(p_a[0], p_b[0])
+                d_coord = x_base + sgn * off
+                y0_d, y1_d = min(p_a[1], p_b[1]), max(p_a[1], p_b[1])
+                my = 0.5 * (y0_d + y1_d)
+                # Vertical text sits neatly just outside the dim line on the side of sgn
+                tx = d_coord + (0.75 * inv_s if sgn > 0 else -(dim_txt_h + 0.75 * inv_s))
+                tbox = (tx - 0.25 * inv_s, my - 0.5 * lbl_w, tx + dim_txt_h + 0.25 * inv_s, my + 0.5 * lbl_w)
+                c_segs = [
+                    ((p_a[0] + sgn * exo, p_a[1]), (d_coord + sgn * exe, p_a[1])),
+                    ((p_b[0] + sgn * exo, p_b[1]), (d_coord + sgn * exe, p_b[1])),
+                    ((d_coord, y0_d), (d_coord, y1_d)),
+                ]
+            ov_box = sum(
+                1 for ob in occupied_boxes
+                if min(tbox[2], ob[2]) > max(tbox[0], ob[0]) - 0.8 * inv_s
+                and min(tbox[3], ob[3]) > max(tbox[1], ob[1]) - 0.8 * inv_s
+            )
+            seg_hit = sum(1 for s0, s1 in occupied_segs if _segments_intersect_box(s0, s1, tbox))
+            line_hit = sum(
+                1 for ob in occupied_boxes
+                for s0, s1 in c_segs
+                if _segments_intersect_box(s0, s1, ob)
+            )
+            pen = ov_box * 1e6 + seg_hit * 8e5 + line_hit * 5e5 + k_try * 25.0
+            if best_cand is None or pen < best_cand[0]:
+                best_cand = (pen, d_coord, tbox)
+            if ov_box == 0 and seg_hit == 0 and line_hit == 0:
+                break
+        if best_cand is None:
+            return None
+        _, d_coord, tbox = best_cand
+
+        def _add_arrow(tip: tuple[float, float], dx_a: float, dy_a: float) -> None:
+            nonlocal added
+            bx = tip[0] + dx_a * arr_l
+            by = tip[1] + dy_a * arr_l
+            nx_a, ny_a = -dy_a * arr_w, dx_a * arr_w
+            msp.add_solid(
+                [tip, (bx + nx_a, by + ny_a), (bx - nx_a, by - ny_a), tip],
+                dxfattribs={"layer": layer},
+            )
+            added += 1
+
+        if is_horiz:
+            x0_d, x1_d = min(p_a[0], p_b[0]), max(p_a[0], p_b[0])
+            e1 = ((p_a[0], p_a[1] + sgn * exo), (p_a[0], d_coord + sgn * exe))
+            e2 = ((p_b[0], p_b[1] + sgn * exo), (p_b[0], d_coord + sgn * exe))
+            dl = ((x0_d, d_coord), (x1_d, d_coord))
+            mx = 0.5 * (x0_d + x1_d)
+            # Place text strictly beyond extension-line exe overhang when label exceeds span (e.g. 12.00MAX on 12mm!)
+            gap_h = (exe + 0.9 * inv_s) if lbl_w > span * 0.85 else (1.05 * inv_s)
+            ty = d_coord + (gap_h if sgn > 0 else -(dim_txt_h + gap_h))
+            t_ent = msp.add_text(
+                label,
+                dxfattribs={
+                    "insert": (mx - 0.5 * lbl_w, ty),
+                    "height": dim_txt_h,
+                    "layer": layer,
+                    "style": cjk_style,
+                },
+            )
+            own_h = t_ent.dxf.handle
+            for seg_pair in (e1, e2, dl):
+                le = msp.add_line(seg_pair[0], seg_pair[1], dxfattribs={"layer": layer})
+                try:
+                    le.set_xdata("DRAWING_V3", [(1000, json.dumps({"entity_role": "THERMAL_DIM_LINE", "owner_handle": own_h}))])
+                except Exception:
+                    pass
+            _add_arrow((x0_d, d_coord), 1.0, 0.0)
+            _add_arrow((x1_d, d_coord), -1.0, 0.0)
+            tbox_real = (mx - 0.5 * lbl_w, ty, mx + 0.5 * lbl_w, ty + dim_txt_h)
+            occupied_boxes.append(tbox_real)
+            occupied_segs.extend([e1, e2, dl])
+            added += 4
+            if extra_sublabel:
+                sub_txt, sub_layer = extra_sublabel
+                sub_w = max(len(sub_txt) * 1.45, 6.0) * inv_s
+                sub_y = ty + (dim_txt_h + 1.1 * inv_s if sgn > 0 else -(dim_txt_h + 1.1 * inv_s))
+                msp.add_text(
+                    sub_txt,
+                    dxfattribs={
+                        "insert": (mx - 0.5 * sub_w, sub_y),
+                        "height": dim_txt_h,
+                        "layer": sub_layer,
+                        "style": cjk_style,
+                    },
+                )
+                occupied_boxes.append((mx - 0.5 * sub_w, sub_y, mx + 0.5 * sub_w, sub_y + dim_txt_h))
+                added += 1
+        else:
+            y0_d, y1_d = min(p_a[1], p_b[1]), max(p_a[1], p_b[1])
+            e1 = ((p_a[0] + sgn * exo, p_a[1]), (d_coord + sgn * exe, p_a[1]))
+            e2 = ((p_b[0] + sgn * exo, p_b[1]), (d_coord + sgn * exe, p_b[1]))
+            dl = ((d_coord, y0_d), (d_coord, y1_d))
+            my = 0.5 * (y0_d + y1_d)
+            # Clean horizontal label positioned strictly clear of the vertical dim shaft (zero axis-aligned bbox overlap!)
+            tx = d_coord + (1.25 * inv_s if sgn > 0 else -(lbl_w + 1.25 * inv_s))
+            ty = my - 0.5 * dim_txt_h
+            t_ent = msp.add_text(
+                label,
+                dxfattribs={
+                    "insert": (tx, ty),
+                    "height": dim_txt_h,
+                    "layer": layer,
+                    "style": cjk_style,
+                },
+            )
+            own_h = t_ent.dxf.handle
+            for seg_pair in (e1, e2, dl):
+                le = msp.add_line(seg_pair[0], seg_pair[1], dxfattribs={"layer": layer})
+                try:
+                    le.set_xdata("DRAWING_V3", [(1000, json.dumps({"entity_role": "THERMAL_DIM_LINE", "owner_handle": own_h}))])
+                except Exception:
+                    pass
+            _add_arrow((d_coord, y0_d), 0.0, 1.0)
+            _add_arrow((d_coord, y1_d), 0.0, -1.0)
+            tbox_real = (tx, ty, tx + lbl_w, ty + dim_txt_h)
+            occupied_boxes.append(tbox_real)
+            occupied_segs.extend([e1, e2, dl])
+            added += 4
+            if extra_sublabel:
+                sub_txt, sub_layer = extra_sublabel
+                sub_w = max(len(sub_txt) * 1.55, 6.0) * inv_s
+                sx = d_coord + (1.25 * inv_s if sgn > 0 else -(sub_w + 1.25 * inv_s))
+                sy = ty + dim_txt_h + 1.15 * inv_s
+                msp.add_text(
+                    sub_txt,
+                    dxfattribs={
+                        "insert": (sx, sy),
+                        "height": dim_txt_h * 0.95,
+                        "layer": sub_layer,
+                        "style": cjk_style,
+                    },
+                )
+                occupied_boxes.append((sx, sy, sx + sub_w, sy + dim_txt_h))
+                added += 1
+        return tbox
 
     def _place_callout(
         anchor_pt: tuple[float, float],
@@ -1038,8 +1315,6 @@ def render_heatpipe_overlays_v5(
         prefer_dir: tuple[float, float],
     ) -> None:
         nonlocal added
-        from .quality_audit import _segments_intersect_box
-
         text_w = max(len(label) * 1.55, 6.0) * inv_s
         ux, uy = prefer_dir
         un = math.hypot(ux, uy)
@@ -1047,7 +1322,6 @@ def render_heatpipe_overlays_v5(
             ux, uy = 0.0, 1.0
         else:
             ux, uy = ux / un, uy / un
-        # Try clean radial distances & angles avoiding existing text boxes, dim lines & part body
         best: tuple[float, tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float, float, float]] | None = None
         for dist_mm in (10.5, 16.0, 22.0, 28.0, 34.0):
             for ang_off in (0.0, 180.0, 32.0, -32.0, 62.0, -62.0, 140.0, -140.0, 95.0, -95.0):
@@ -1066,14 +1340,20 @@ def render_heatpipe_overlays_v5(
                     and min(tbox[3], ob[3]) > max(tbox[1], ob[1]) - 1.2 * inv_s
                 )
                 seg_hit = sum(1 for s0, s1 in occupied_segs if _segments_intersect_box(s0, s1, seg_box))
+                # Also reject callout leader/shoulder crossing ANY existing text box (prevents lti hits!)
+                ldr_box_hit = sum(
+                    1 for ob in occupied_boxes
+                    if _segments_intersect_box(anchor_pt, ep, (ob[0] - 0.8 * inv_s, ob[1] - 0.8 * inv_s, ob[2] + 0.8 * inv_s, ob[3] + 0.8 * inv_s))
+                    or _segments_intersect_box(ep, lp, (ob[0] - 0.8 * inv_s, ob[1] - 0.8 * inv_s, ob[2] + 0.8 * inv_s, ob[3] + 0.8 * inv_s))
+                )
                 in_part = (
                     min(tbox[2], px1 + 1.5 * inv_s) > max(tbox[0], px0 - 1.5 * inv_s)
                     and min(tbox[3], py1 + 1.5 * inv_s) > max(tbox[1], py0 - 1.5 * inv_s)
                 )
-                pen = (1e6 if in_part else 0.0) + ov_occ * 8e5 + seg_hit * 6e5 + dist_mm * 10.0 + abs(ang_off) * 0.4
+                pen = (1e6 if in_part else 0.0) + ov_occ * 8e5 + seg_hit * 6e5 + ldr_box_hit * 7e5 + dist_mm * 10.0 + abs(ang_off) * 0.4
                 if best is None or pen < best[0]:
                     best = (pen, ep, lp, (tx, ty), tbox)
-                if not in_part and ov_occ == 0 and seg_hit == 0:
+                if not in_part and ov_occ == 0 and seg_hit == 0 and ldr_box_hit == 0:
                     break
             if best is not None and best[0] < 600.0:
                 break
@@ -1091,10 +1371,12 @@ def render_heatpipe_overlays_v5(
         occupied_segs.append((ep, lp))
         added += 3
 
-    def _draw_zone_rect(
+    def _draw_zone_rect_and_dim(
         zone: Mapping[str, Any],
         layer: str,
         zone_title: str,
+        *,
+        is_heating: bool,
     ) -> None:
         nonlocal added
         p_s3 = zone.get("p_start_3d")
@@ -1106,76 +1388,134 @@ def render_heatpipe_overlays_v5(
         dx, dy = p1[0] - p0[0], p1[1] - p0[1]
         proj_len = math.hypot(dx, dy)
         if proj_len < 12.0:
-            # Foreshortened end-on in this view; render only in views showing its true length
             return
         ux, uy = dx / proj_len, dy / proj_len
         nx, ny = -uy, ux
-        hw = max(float(zone.get("box_half_width_mm") or 5.0), 3.5)
+        hw = max(float(zone.get("box_half_width_mm") or 5.0), 4.0)
         c0 = (p0[0] - nx * hw, p0[1] - ny * hw)
         c1 = (p1[0] - nx * hw, p1[1] - ny * hw)
         c2 = (p1[0] + nx * hw, p1[1] + ny * hw)
         c3 = (p0[0] + nx * hw, p0[1] + ny * hw)
+        # Clean crisp solid rectangle (matching company GT thermal zone boxes — zero dense transverse clutter!)
         msp.add_lwpolyline([c0, c1, c2, c3, c0], dxfattribs={"layer": layer})
         added += 1
-        # Draw subtle diagonal hatch lines across the thermal zone box
-        n_hatch = max(3, min(14, int(proj_len / max(5.0, hw * 1.1))))
-        for k in range(1, n_hatch):
-            frac = k / float(n_hatch)
-            hx = p0[0] + frac * dx
-            hy = p0[1] + frac * dy
-            msp.add_line(
-                (hx - nx * hw * 0.92, hy - ny * hw * 0.92),
-                (hx + nx * hw * 0.92, hy + ny * hw * 0.92),
-                dxfattribs={"layer": layer},
-            )
-            added += 1
-        # Place clean callout outside the part pointing to the zone box midpoint
-        mid_box = (0.5 * (p0[0] + p1[0]) + nx * hw, 0.5 * (p0[1] + p1[1]) + ny * hw)
-        out_dir = (nx, ny) if ((mid_box[0] - pcx) * nx + (mid_box[1] - pcy) * ny) >= 0.0 else (-nx, -ny)
+
         len_val = float(zone.get("length_mm") or proj_len)
         qin = str(zone.get("qin_text") or "").strip()
-        lbl = f"{len_val:.1f} {zone_title}" + (f" ({qin})" if qin else "")
-        _place_callout(mid_box, lbl, layer, out_dir)
+        is_horiz_z = abs(dx) >= abs(dy)
+        if is_heating and is_horiz_z:
+            # Place explicit horizontal dimension "30.00加熱區" + red "QIN : 38W" cleanly BELOW the red box
+            bot_y = min(c0[1], c1[1], c2[1], c3[1])
+            _draw_explicit_thermal_linear_dim(
+                (p0[0], bot_y),
+                (p1[0], bot_y),
+                orientation="H",
+                side="BOTTOM",
+                label=f"{len_val:.2f}{zone_title}",
+                layer="DIM",
+                base_offset_mm=6.5,
+                extra_sublabel=(qin, layer) if qin else None,
+            )
+        elif (not is_heating) and (not is_horiz_z):
+            # Cooling vertical zone: place explicit vertical dimension "80" + "散熱區" on LEFT (inner bay)
+            left_x = min(c0[0], c1[0], c2[0], c3[0])
+            _draw_explicit_thermal_linear_dim(
+                (left_x, p0[1]),
+                (left_x, p1[1]),
+                orientation="V",
+                side="LEFT",
+                label=f"{len_val:.0f}" if abs(len_val - round(len_val)) < 0.05 else f"{len_val:.2f}",
+                layer="DIM",
+                base_offset_mm=14.5,
+                extra_sublabel=(zone_title, layer),
+            )
+        else:
+            mid_box = (0.5 * (p0[0] + p1[0]) + nx * hw, 0.5 * (p0[1] + p1[1]) + ny * hw)
+            out_dir = (nx, ny) if ((mid_box[0] - pcx) * nx + (mid_box[1] - pcy) * ny) >= 0.0 else (-nx, -ny)
+            lbl = f"{len_val:.1f} {zone_title}" + (f" ({qin})" if qin else "")
+            _place_callout(mid_box, lbl, layer, out_dir)
 
-    # 2. Thermal Test Zones (Heating red box + Cooling blue box + T1/T3 green thermocouple circles)
-    if isinstance(heatpipe_thermal_zones, Mapping):
+    end_roles = tube_spine.get("end_roles") if isinstance(tube_spine.get("end_roles"), Mapping) else {}
+    de = end_roles.get("dead_end") if isinstance(end_roles, Mapping) else None
+    da = end_roles.get("datum_end") if isinstance(end_roles, Mapping) else None
+
+    # 2. Thermal Test Zones & Thermocouples (Explicit linear dims extending toward reference tube ends!)
+    if isinstance(heatpipe_thermal_zones, Mapping) and view_name == "front":
         hz = heatpipe_thermal_zones.get("heating_zone")
-        if isinstance(hz, Mapping) and view_name == "front":
-            _draw_zone_rect(hz, "THERMAL_HEAT", "加熱區")
+        if isinstance(hz, Mapping):
+            _draw_zone_rect_and_dim(hz, "THERMAL_HEAT", "加熱區", is_heating=True)
         cz = heatpipe_thermal_zones.get("cooling_zone")
-        if isinstance(cz, Mapping) and view_name == "front":
-            _draw_zone_rect(cz, "THERMAL_COOL", "散熱區")
+        if isinstance(cz, Mapping):
+            _draw_zone_rect_and_dim(cz, "THERMAL_COOL", "散熱區", is_heating=False)
 
-        # Thermocouple markers T1 / T3 (route to opposite/clear side away from Heating/Cooling box labels!)
-        if view_name == "front":
-            for tc in (heatpipe_thermal_zones.get("thermocouples") or ()):
-                if not isinstance(tc, Mapping) or not tc.get("point_3d"):
-                    continue
-                pt_tc = _p2(tc["point_3d"])
-                r_dot = max(0.9 * inv_s, 1.1)
-                msp.add_circle(pt_tc, r_dot, dxfattribs={"layer": "DIM"})
-                msp.add_circle(pt_tc, r_dot * 0.45, dxfattribs={"layer": "DIM"})
-                added += 2
-                tc_id = str(tc.get("id") or "T").strip()
-                off_mm = tc.get("offset_from_tip_mm")
-                tc_lbl = f"{tc_id} ({float(off_mm):.1f})" if off_mm is not None else tc_id
-                # Prefer opposite inward direction from Heating/Cooling zone callouts (e.g. below tube for T1, left for T3)
-                zone_kind = str(tc.get("zone") or "").upper()
-                out_tc = (0.0, -1.0) if zone_kind == "HEATING" else (-1.0, 0.0)
-                _place_callout(pt_tc, tc_lbl, "DIM", out_tc)
+        for tc in (heatpipe_thermal_zones.get("thermocouples") or ()):
+            if not isinstance(tc, Mapping) or not tc.get("point_3d"):
+                continue
+            pt_tc = _p2(tc["point_3d"])
+            r_dot = max(0.85 * inv_s, 1.0)
+            msp.add_circle(pt_tc, r_dot, dxfattribs={"layer": "DIM"})
+            msp.add_circle(pt_tc, r_dot * 0.42, dxfattribs={"layer": "DIM"})
+            added += 2
+            zone_kind = str(tc.get("zone") or "").upper()
+            off_mm = tc.get("offset_from_tip_mm")
+            if zone_kind == "HEATING" and isinstance(de, Mapping) and de.get("point_3d"):
+                # Universal rule: T1 extends LEFTWARD (toward dead_end tip) with explicit horizontal linear dim (30.00)!
+                p_tip = _p2(de["point_3d"])
+                val_lbl = f"{float(off_mm):.2f}" if off_mm is not None else f"{abs(pt_tc[0] - p_tip[0]):.2f}"
+                _draw_explicit_thermal_linear_dim(
+                    p_tip,
+                    pt_tc,
+                    orientation="H",
+                    side="TOP",
+                    label=val_lbl,
+                    layer="DIM",
+                    base_offset_mm=10.5,
+                )
+            elif zone_kind == "COOLING" and isinstance(da, Mapping) and da.get("point_3d"):
+                # Universal rule: T3 extends DOWNWARD (toward datum_end tip) with nested vertical linear dim (25.00) on LEFT!
+                p_tip = _p2(da["point_3d"])
+                val_lbl = f"{float(off_mm):.2f}" if off_mm is not None else f"{abs(pt_tc[1] - p_tip[1]):.2f}"
+                _draw_explicit_thermal_linear_dim(
+                    p_tip,
+                    pt_tc,
+                    orientation="V",
+                    side="LEFT",
+                    label=val_lbl,
+                    layer="DIM",
+                    base_offset_mm=8.5,
+                )
 
-    # 3. Tube End Roles: 無效端 (crimped dead end) & 基準端 (flat datum end) on FRONT view
-    end_roles = tube_spine.get("end_roles")
-    if view_name == "front" and isinstance(end_roles, Mapping):
-        de = end_roles.get("dead_end")
+    # 3. Tube End Roles: 無效端 (crimped dead end) & 基準端 (flat datum end)
+    if view_name == "front":
         if isinstance(de, Mapping) and de.get("point_3d"):
             p_de = _p2(de["point_3d"])
             taper_mm = float(de.get("taper_shoulder_mm") or 12.0)
             de_lbl = f"無效端 {max(12.0, round(taper_mm, 1)):.0f}MAX"
-            _place_callout(p_de, de_lbl, "CALLOUT", (p_de[0] - pcx, p_de[1] - pcy))
-        da = end_roles.get("datum_end")
+            _place_callout(p_de, de_lbl, "CALLOUT", (-1.0, 0.35))
         if isinstance(da, Mapping) and da.get("point_3d"):
             p_da = _p2(da["point_3d"])
-            _place_callout(p_da, "基準端 平頭3mmMAX", "CALLOUT", (p_da[0] - pcx, p_da[1] - pcy))
+            _place_callout(p_da, "基準端 平頭3mmMAX", "CALLOUT", (-1.0, -0.15))
+    elif view_name == "bottom" and isinstance(de, Mapping) and de.get("point_3d") and de.get("inward_dir"):
+        # Explicit 12.00MAX dead-end crimp dimension grounded directly at the local left tube bottom edge
+        p_de3 = tuple(float(c) for c in de["point_3d"])
+        in_d3 = _unit(tuple(float(c) for c in de["inward_dir"]))
+        taper_len = max(12.0, round(float(de.get("taper_shoulder_mm") or 12.0), 1))
+        p_sh3 = (p_de3[0] + in_d3[0] * taper_len, p_de3[1] + in_d3[1] * taper_len, p_de3[2] + in_d3[2] * taper_len)
+        p_de2 = _p2(p_de3)
+        p_sh2 = _p2(p_sh3)
+        if abs(p_sh2[0] - p_de2[0]) >= 5.0:
+            # Ground to local flattened-tube bottom wall (not global py0 which may be lower due to bend tilt)
+            local_hw = 4.6
+            y_wall = max(py0, min(p_de2[1], p_sh2[1]) - local_hw)
+            _draw_explicit_thermal_linear_dim(
+                (p_de2[0], y_wall),
+                (p_sh2[0], y_wall),
+                orientation="H",
+                side="BOTTOM",
+                label=f"{taper_len:.2f}MAX",
+                layer="DIM",
+                base_offset_mm=7.5,
+                extra_sublabel=("無效端", "CALLOUT"),
+            )
 
     return added

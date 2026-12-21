@@ -927,6 +927,22 @@ def audit_v3_dxf(
         if dl_role == "DIAM_LANDING":
             all_leader_segments.append((str(dl_meta.get("owner_handle") or lh), p1, p2, "DIAM_LANDING"))
             continue
+        if dl_role == "THERMAL_DIM_LINE":
+            all_leader_segments.append((str(dl_meta.get("owner_handle") or lh), p1, p2, "DIM_LINE"))
+            continue
+        if dl_role == "DIM_SHOULDER":
+            all_leader_segments.append((str(dl_meta.get("owner_handle") or lh), p1, p2, "DIM_SHOULDER"))
+            if len_mm > max_shoulder_len_mm:
+                max_shoulder_len_mm = len_mm
+            if len_mm > 19.0:
+                long_leaders.append({
+                    "kind": "SHOULDER",
+                    "owner_id": str(dl_meta.get("owner_handle") or lh),
+                    "paper_len_mm": round(len_mm, 2),
+                    "p1": [round(p1[0], 3), round(p1[1], 3)],
+                    "p2": [round(p2[0], 3), round(p2[1], 3)],
+                })
+            continue
         if dl_role == "DIAM_LEADER":
             is_axis = False
         rc_owner = _is_horizontal_underline_of(p1, p2, radius_chamfer_boxes)
@@ -1053,15 +1069,52 @@ def audit_v3_dxf(
                     "text_kind": t_kind,
                 })
 
-    # R2-3 + R3-1: Check ALL annotation kinds (DIM including DIAMETER, RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL,
+    # R2-3 + R3-1 + C4-1: Check ALL annotation kinds (DIM including DIAMETER, RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL,
     # and "DETAIL B" CUTLINE labels) against part body!
+    # For concave L/C/U-shaped views where visible geometry fills < 35% of the rectangular bbox
+    # (e.g. thin bent heatpipes with a huge open air bay inside the L-bend), check actual visible-edge
+    # proximity (<= 1.2 mm) instead of penalizing clean open-bay engineering dimensions.
     if view_part_bboxes:
+        view_is_sparse_concave: dict[str, bool] = {}
+        view_vis_segs_map: dict[str, list[tuple[tuple[float, float], tuple[float, float]]]] = {}
+        for vn_p, pb_p in view_part_bboxes.items():
+            pw_p = max(pb_p[2] - pb_p[0], 1e-3)
+            ph_p = max(pb_p[3] - pb_p[1], 1e-3)
+            v_segs = [
+                ((sx0, sy0), (sx1, sy1)) for sx0, sy0, sx1, sy1 in vis_segs
+                if (min(sx0, sx1) <= pb_p[2] + 1.0 and max(sx0, sx1) >= pb_p[0] - 1.0
+                    and min(sy0, sy1) <= pb_p[3] + 1.0 and max(sy0, sy1) >= pb_p[1] - 1.0)
+            ]
+            view_vis_segs_map[vn_p] = v_segs
+            if len(v_segs) >= 4 and pw_p > 15.0 and ph_p > 15.0:
+                grid_n = 10
+                hit_cells: set[tuple[int, int]] = set()
+                for sa, sb in v_segs:
+                    steps_g = max(2, int(math.hypot(sb[0] - sa[0], sb[1] - sa[1]) / max(min(pw_p, ph_p) / grid_n, 1.0)) + 1)
+                    steps_g = min(steps_g, 24)
+                    for kg in range(steps_g + 1):
+                        t_g = kg / float(steps_g)
+                        gx = sa[0] + t_g * (sb[0] - sa[0])
+                        gy = sa[1] + t_g * (sb[1] - sa[1])
+                        ci = max(0, min(grid_n - 1, int((gx - pb_p[0]) / pw_p * grid_n)))
+                        cj = max(0, min(grid_n - 1, int((gy - pb_p[1]) / ph_p * grid_n)))
+                        hit_cells.add((ci, cj))
+                # Only treat as concave open-bay when occupancy < 32% AND part spans a large 2D L-envelope (not thin strip)
+                aspect_p = max(pw_p, ph_p) / max(min(pw_p, ph_p), 1e-3)
+                view_is_sparse_concave[vn_p] = (len(hit_cells) / float(grid_n * grid_n)) < 0.32 and aspect_p < 2.2
+            else:
+                view_is_sparse_concave[vn_p] = False
+
         for aid, abox, akind, vn_a, tp_a, _oid in all_annotation_boxes:
             is_detail_lbl = (akind == "CUTLINE" and "DETAIL" in str(tp_a or "").upper())
             if akind not in ("DIM", "RADIUS_CHAMFER", "CALLOUT", "CPK_SYMBOL") and not is_detail_lbl:
                 continue
             for vn_p, pb_p in view_part_bboxes.items():
                 if _box_inside_part_body(abox, pb_p):
+                    if view_is_sparse_concave.get(vn_p):
+                        ab_pad = (abox[0] - 1.2 * inv_s, abox[1] - 1.2 * inv_s, abox[2] + 1.2 * inv_s, abox[3] + 1.2 * inv_s)
+                        if not any(_segments_intersect_box(sa, sb, ab_pad) for sa, sb in view_vis_segs_map.get(vn_p, ())):
+                            continue
                     if aid not in inside_body_handles:
                         inside_body_handles.append(aid)
                     break
