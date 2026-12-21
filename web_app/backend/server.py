@@ -5566,6 +5566,23 @@ def tolerance_audit_v2_page():
     return FileResponse(public_page, media_type="text/html")
 
 
+@app.get("/convergence", include_in_schema=False)
+@app.get("/convergence/", include_in_schema=False)
+def v5_convergence_monitor_page():
+    """Serve the live V5.1 autonomous convergence monitor (lab sandbox only)."""
+    if os.environ.get("CAD_V4_LAB_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=404, detail="Convergence monitor is only available in lab sandbox mode")
+    public_page = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "frontend",
+        "public",
+        "v5-convergence-monitor.html",
+    )
+    if not os.path.exists(public_page):
+        raise HTTPException(status_code=404, detail="Convergence monitor page is not installed")
+    return FileResponse(public_page, media_type="text/html")
+
+
 FRONTEND_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "frontend", "dist")
 if os.path.exists(FRONTEND_DIR):
     @app.get("/admin", include_in_schema=False)

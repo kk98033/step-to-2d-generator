@@ -121,6 +121,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_2afa4c1b92",
+      "to": "backend:server:v5_convergence_monitor_page",
+      "type": "handled_by"
+    },
+    {
       "from": "api_2b568c441b",
       "to": "backend:server:get_drawing_pdf",
       "type": "handled_by"
@@ -458,6 +463,11 @@
     {
       "from": "api_bf0ac6bf96",
       "to": "backend:account_api:list_personal_tolerance_cases",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_c0021d513f",
+      "to": "backend:server:v5_convergence_monitor_page",
       "type": "handled_by"
     },
     {
@@ -3727,7 +3737,7 @@
       "path": "/admin",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3738,7 +3748,7 @@
       "path": "/admin/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3749,7 +3759,7 @@
       "path": "/admin/accounts",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3760,7 +3770,7 @@
       "path": "/admin/accounts/import",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3771,7 +3781,7 @@
       "path": "/admin/accounts/passwords",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3782,7 +3792,7 @@
       "path": "/admin/api-graph",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5590,
+        "line": 5607,
         "symbol": "admin_api_graph_page"
       }
     },
@@ -3793,7 +3803,7 @@
       "path": "/admin/knowledge-base",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5602,
+        "line": 5619,
         "symbol": "admin_knowledge_base_page"
       }
     },
@@ -3804,7 +3814,7 @@
       "path": "/admin/logs",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3815,7 +3825,7 @@
       "path": "/admin/operations/{operation_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5606,
+        "line": 5623,
         "symbol": "admin_operation_replay_page"
       }
     },
@@ -3826,7 +3836,7 @@
       "path": "/admin/presence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3837,7 +3847,7 @@
       "path": "/admin/service-control",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3848,7 +3858,7 @@
       "path": "/admin/settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3859,7 +3869,7 @@
       "path": "/admin/stress-test",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5594,
+        "line": 5611,
         "symbol": "admin_stress_test_page"
       }
     },
@@ -3870,7 +3880,7 @@
       "path": "/admin/system",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5598,
+        "line": 5615,
         "symbol": "admin_system_page"
       }
     },
@@ -3881,7 +3891,7 @@
       "path": "/admin/tags",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3892,7 +3902,7 @@
       "path": "/admin/trash",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5582,
+        "line": 5599,
         "symbol": "admin_accounts_page"
       }
     },
@@ -5118,6 +5128,28 @@
       }
     },
     {
+      "handler": "v5_convergence_monitor_page",
+      "id": "api_2afa4c1b92",
+      "method": "GET",
+      "path": "/convergence",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5571,
+        "symbol": "v5_convergence_monitor_page"
+      }
+    },
+    {
+      "handler": "v5_convergence_monitor_page",
+      "id": "api_c0021d513f",
+      "method": "GET",
+      "path": "/convergence/",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5571,
+        "symbol": "v5_convergence_monitor_page"
+      }
+    },
+    {
       "handler": "tolerance_audit_v2_page",
       "id": "api_49c71db6a1",
       "method": "GET",
@@ -5142,7 +5174,7 @@
   ],
   "schema_version": 1,
   "summary": {
-    "backend_routes": 129,
+    "backend_routes": 131,
     "frontend_http_calls": 130,
     "unresolved_frontend_calls": 32,
     "worker_actions": 11

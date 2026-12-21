@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>V5.1 自主閉環收斂即時監控看板 — FORCECON CAD Lab</title>
+  <style>
+    :root {
+      --bg-root: #171717;
+      --bg-panel: #1f1f1f;
+      --bg-card: #262626;
+      --bg-hover: #2e2e2e;
+      --border: #363636;
+      --border-strong: #4a4a4a;
+      --text-main: #f3f4f6;
+      --text-sub: #a3a3a3;
+      --text-muted: #737373;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+      --orange: #ea580c;
+      --mono: Consolas, "Cascadia Code", "Fira Code", monospace;
+      --sans: "Microsoft JhengHei", "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg-root);
+      color: var(--text-main);
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    a { color: #93c5fd; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: #141414;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 3px;
+      font-size: 11px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-blue { background: var(--accent); color: #fff; }
+    .badge-dark { background: var(--bg-card); border-color: var(--border-strong); color: #d4d4d8; }
+    .badge-green { background: #14532d; border-color: #16a34a; color: #bbf7d0; }
+    .badge-amber { background: #451a03; border-color: #d97706; color: #fde68a; }
+    .badge-red { background: #450a0a; border-color: #dc2626; color: #fecaca; }
+    .badge-orange { background: #431407; border-color: #ea580c; color: #fed7aa; }
+    .badge-info { background: #172554; border-color: #2563eb; color: #bfdbfe; }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 4px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-main);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--bg-hover); }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-active {
+      background: #1e3a8a;
+      border-color: #3b82f6;
+      color: #dbeafe;
+    }
+
+    .container {
+      max-width: 1760px;
+      margin: 0 auto;
+      padding: 16px 18px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Solid Panels */
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 14px 16px;
+    }
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #fff;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    /* Live Activity Banner */
+    .live-banner {
+      border-left: 4px solid var(--accent);
+      background: var(--bg-panel);
+    }
+    .live-task-text {
+      font-size: 15px;
+      font-weight: 700;
+      color: #ffffff;
+      margin: 4px 0 8px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .roadmap-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+    @media (max-width: 1200px) {
+      .roadmap-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      .roadmap-grid { grid-template-columns: 1fr; }
+    }
+    .roadmap-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-top: 3px solid #404040;
+      border-radius: 4px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+    }
+    .roadmap-item.done { border-top-color: var(--green); }
+    .roadmap-item.in_progress { border-top-color: var(--accent); background: #1e2533; }
+    .roadmap-item .rm-id { font-family: var(--mono); font-weight: 700; color: #93c5fd; margin-bottom: 2px; }
+    .roadmap-item.done .rm-id { color: #86efac; }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 1100px) {
+      .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 11px 13px;
+    }
+    .kpi-label { font-size: 11px; color: var(--text-sub); margin-bottom: 4px; }
+    .kpi-value { font-family: var(--mono); font-size: 22px; font-weight: 700; color: #fff; }
+    .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+
+    /* Two-column middle: Clusters + Live Events */
+    .mid-grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 14px;
+    }
+    @media (max-width: 1100px) {
+      .mid-grid { grid-template-columns: 1fr; }
+    }
+    .cluster-row {
+      margin-bottom: 10px;
+    }
+    .cluster-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      margin-bottom: 4px;
+    }
+    .bar-multi {
+      display: flex;
+      height: 10px;
+      background: #141414;
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .bar-closed { background: var(--green); }
+    .bar-fixed { background: var(--amber); }
+    .bar-open { background: var(--red); }
+
+    .event-list {
+      max-height: 215px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      background: #141414;
+      border-radius: 4px;
+    }
+    .event-row {
+      padding: 6px 10px;
+      border-bottom: 1px solid #232323;
+      font-size: 11.5px;
+      display: grid;
+      grid-template-columns: 142px 92px 1fr;
+      gap: 8px;
+      align-items: start;
+    }
+    .event-row:last-child { border-bottom: none; }
+    .event-ts { font-family: var(--mono); color: var(--text-muted); font-size: 11px; }
+
+    /* Scoreboard Table */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      border-bottom: 1px solid var(--border);
+      padding: 7px 9px;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #181818;
+      color: var(--text-sub);
+      font-weight: 600;
+      font-size: 11px;
+      text-transform: uppercase;
+    }
+    tr:hover td { background: #242424; }
+    .mono { font-family: var(--mono); }
+
+    /* Main Model + View Visual Inspector */
+    .inspector-grid {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 1100px) {
+      .inspector-grid { grid-template-columns: 1fr; }
+    }
+    .model-list {
+      max-height: 760px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .model-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 8px 10px;
+      cursor: pointer;
+    }
+    .model-item:hover { background: var(--bg-hover); }
+    .model-item.selected {
+      background: #1e293b;
+      border-color: var(--accent);
+      border-left-color: var(--accent);
+    }
+    .model-item.v-pass { border-left-color: var(--green); }
+    .model-item.v-warn { border-left-color: var(--amber); }
+    .model-item.v-fail { border-left-color: var(--red); }
+
+    .view-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 10px 0;
+    }
+    .view-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 4px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-main);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .view-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    .dot-PASS { background: var(--green); }
+    .dot-WARN { background: var(--amber); }
+    .dot-FAIL { background: var(--red); }
+    .dot-MISSING { background: var(--orange); }
+    .dot-UNMODELED_IN_3D { background: #60a5fa; }
+
+    .img-stage {
+      background: #0d1015;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 10px;
+      text-align: center;
+    }
+    .img-stage img {
+      max-width: 100%;
+      max-height: 540px;
+      object-fit: contain;
+      cursor: zoom-in;
+      border: 1px solid #27272a;
+    }
+    .compare-dual {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 900px) {
+      .compare-dual { grid-template-columns: 1fr; }
+    }
+    .defect-card {
+      background: #1a1a1a;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--red);
+      border-radius: 4px;
+      padding: 8px 10px;
+      margin-bottom: 6px;
+      font-size: 12px;
+    }
+    .defect-card.closed { border-left-color: var(--green); opacity: 0.78; }
+    .defect-card.fixed { border-left-color: var(--amber); }
+    .defect-card.unmodeled { border-left-color: var(--accent); }
+
+    .ok-card {
+      background: #142219;
+      border: 1px solid #166534;
+      border-radius: 4px;
+      padding: 6px 10px;
+      margin-bottom: 5px;
+      font-size: 12px;
+      color: #dcfce7;
+    }
+
+    /* Fullscreen Lightbox */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.92);
+      z-index: 100;
+      display: none;
+      flex-direction: column;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .modal-body {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .modal-body img {
+      max-width: none;
+      max-height: none;
+      transform-origin: center center;
+    }
+
+    .auth-box {
+      max-width: 520px;
+      margin: 80px auto;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 24px;
+      text-align: center;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #22c55e;
+      display: inline-block;
+    }
+    .pulse-dot.paused { background: #737373; }
+    .filter-strip {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+      </svg>
+      <span class="brand-title">V5.1 自主 Auditor 閉環收斂即時監控看板</span>
+      <span class="badge badge-blue">SANDBOX :8004</span>
+      <span id="git-badge" class="badge badge-dark mono">branch · commit</span>
+    </div>
+    <div class="controls">
+      <span id="sync-status" class="badge badge-dark">
+        <span id="pulse-dot" class="pulse-dot"></span>
+        <span id="sync-text">連線中...</span>
+      </span>
+      <button id="btn-toggle-poll" class="btn btn-active" type="button">自動刷新 5s: 開</button>
+      <button id="btn-refresh-now" class="btn" type="button">立即刷新</button>
+      <a href="/" class="btn btn-primary">返回 CAD 實機工作台</a>
+    </div>
+  </header>
+
+  <main id="app-root" class="container">
+    <div class="panel">正在載入 V5.1 閉環監控資料...</div>
+  </main>
+
+  <div id="lightbox" class="modal-backdrop">
+    <div class="modal-bar">
+      <div id="lightbox-title" style="font-weight:700;font-size:13px;">圖片檢視</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn" type="button" onclick="zoomModal(-0.25)">縮小 -</button>
+        <button class="btn" type="button" onclick="resetModalZoom()">100% 原始尺寸</button>
+        <button class="btn" type="button" onclick="zoomModal(0.25)">放大 +</button>
+        <button class="btn btn-primary" type="button" onclick="closeModal()">關閉 (ESC)</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <img id="lightbox-img" src="" alt="放大預覽" />
+    </div>
+  </div>
+
+  <script>
+    const STATE = {
+      data: null,
+      autoPoll: true,
+      pollTimer: null,
+      selectedModelId: null,
+      selectedViewKey: '__FULL__',
+      imageMode: 'latest', // 'latest' | 'baseline' | 'compare'
+      modelFilter: 'all',  // 'all' | 'p0' | 'anchor' | 'blind'
+      defectFilter: 'open', // 'open' | 'all' | 'closed'
+      modalZoom: 1.0,
+      cacheBust: Date.now(),
+    };
+
+    const PHASE_BADGE = {
+      INFRA_SETUP: ['badge-info', '環境建置 INFRA'],
+      CODING: ['badge-amber', '根因開發 CODING'],
+      EVALUATING: ['badge-blue', '預設產圖評估 EVALUATING'],
+      AUDITING: ['badge-orange', '獨立像素審核 AUDITING'],
+      VERIFYING: ['badge-amber', '回歸驗證 VERIFYING'],
+      CHECKPOINT_READY: ['badge-green', '階段收斂就緒 CHECKPOINT'],
+      IDLE: ['badge-dark', '待命 IDLE'],
+    };
+
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function verdictBadge(v) {
+      const k = String(v || 'WARN').toUpperCase();
+      if (k === 'PASS') return '<span class="badge badge-green">PASS</span>';
+      if (k === 'WARN') return '<span class="badge badge-amber">WARN</span>';
+      if (k === 'MISSING') return '<span class="badge badge-orange">MISSING</span>';
+      if (k === 'UNMODELED_IN_3D') return '<span class="badge badge-info">UNMODELED 3D</span>';
+      return '<span class="badge badge-red">FAIL</span>';
+    }
+
+    function defectStatusBadge(st) {
+      if (st === 'PIXEL_VERIFIED_CLOSED') return '<span class="badge badge-green">PIXEL_VERIFIED_CLOSED</span>';
+      if (st === 'FIXED_UNVERIFIED') return '<span class="badge badge-amber">FIXED_UNVERIFIED</span>';
+      if (st === 'REGRESSION_OPEN') return '<span class="badge badge-red">REGRESSION_OPEN</span>';
+      if (st === 'UNMODELED_IN_3D') return '<span class="badge badge-info">UNMODELED_IN_3D</span>';
+      return '<span class="badge badge-red">OPEN</span>';
+    }
+
+    async function fetchState() {
+      const syncText = document.getElementById('sync-text');
+      try {
+        const res = await fetch('/api/v4/convergence/state', { credentials: 'include', cache: 'no-store' });
+        if (res.status === 401 || res.status === 403) {
+          renderAuthRequired();
+          syncText.textContent = '需要登入';
+          return;
+        }
+        if (!res.ok) {
+          throw new Error('HTTP ' + res.status);
+        }
+        const json = await res.json();
+        STATE.data = json;
+        STATE.cacheBust = Date.now();
+        const models = (json.ledger && json.ledger.models) ? Object.keys(json.ledger.models) : [];
+        if (!STATE.selectedModelId || !models.includes(STATE.selectedModelId)) {
+          STATE.selectedModelId = models[0] || null;
+        }
+        const ls = json.live_status || {};
+        document.getElementById('git-badge').textContent =
+          (ls.git_branch || json.ledger?.active_branch || 'v5.1') + ' @ ' + (ls.git_commit || json.ledger?.active_commit || 'HEAD');
+        syncText.textContent = '已同步 ' + (ls.updated_display || new Date().toLocaleTimeString());
+        renderAll();
+      } catch (err) {
+        syncText.textContent = '連線異常: ' + err.message;
+      }
+    }
+
+    function renderAuthRequired() {
+      document.getElementById('app-root').innerHTML = `
+        <div class="auth-box">
+          <h2 style="margin-top:0;font-size:17px;">需要登入 V5 Lab 工作帳號</h2>
+          <p style="color:#a3a3a3;margin-bottom:18px;">
+            即時收斂監控看板與 CAD 實驗沙盒共用登入工作階段。請先於主頁完成登入，再重新整理本頁。
+          </p>
+          <a href="/" class="btn btn-primary">前往 http://127.0.0.1:8004 登入</a>
+        </div>`;
+    }
+
+    function renderAll() {
+      const data = STATE.data;
+      if (!data) return;
+      const ls = data.live_status || {};
+      const ledger = data.ledger || {};
+      const summary = ledger.summary || {};
+      const modelsMap = ledger.models || {};
+      const defects = ledger.defects || [];
+      const history = data.scoreboard_history || [];
+      const latestSb = history.length ? history[history.length - 1] : {};
+      const baseSb = history.length ? history[0] : {};
+
+      const phaseInfo = PHASE_BADGE[ls.phase] || PHASE_BADGE.IDLE;
+      const roadmap = ls.sprint_roadmap || [];
+      const events = ls.recent_events || [];
+
+      const bySt = summary.by_status || {};
+      const bySev = summary.by_severity_open || {};
+      const vc = summary.view_counts || {};
+      const openTotal = (bySt.OPEN || 0) + (bySt.REGRESSION_OPEN || 0);
+      const closedTotal = bySt.PIXEL_VERIFIED_CLOSED || 0;
+      const actTotal = summary.actionable_defects_total || 0;
+
+      const recallDelta = (latestSb.avg_modelable_recall_pct != null && baseSb.avg_modelable_recall_pct != null)
+        ? (latestSb.avg_modelable_recall_pct - baseSb.avg_modelable_recall_pct).toFixed(1)
+        : '0.0';
+
+      // Build cluster bars
+      const clusters = summary.by_cluster || {};
+      const clusterHtml = Object.entries(clusters).map(([k, c]) => {
+        const tot = Math.max(c.total || 0, 1);
+        const wClosed = (100 * (c.closed || 0) / tot).toFixed(1);
+        const wFixed = (100 * (c.fixed_unverified || 0) / tot).toFixed(1);
+        const wOpen = (100 * (c.open || 0) / tot).toFixed(1);
+        return `
+          <div class="cluster-row">
+            <div class="cluster-head">
+              <span><strong>${esc(c.label || k)}</strong> <span class="mono" style="color:#737373;">(${esc(k)})</span></span>
+              <span class="mono">OPEN ${c.open || 0} · FIXED ${c.fixed_unverified || 0} · CLOSED ${c.closed || 0} / ${c.total || 0}</span>
+            </div>
+            <div class="bar-multi">
+              <div class="bar-closed" style="width:${wClosed}%"></div>
+              <div class="bar-fixed" style="width:${wFixed}%"></div>
+              <div class="bar-open" style="width:${wOpen}%"></div>
+            </div>
+          </div>`;
+      }).join('');
+
+      // Live events
+      const eventsHtml = events.length
+        ? events.map(ev => `
+            <div class="event-row">
+              <span class="event-ts">${esc(ev.ts || '')}</span>
+              <span class="mono" style="color:#93c5fd;">${esc(ev.sprint || '')} #${ev.iteration ?? 0}</span>
+              <span>${esc(ev.message || '')}</span>
+            </div>`).join('')
+        : '<div style="padding:12px;color:#737373;">尚無即時日誌</div>';
+
+      // Scoreboard rows
+      const sbRows = history.slice().reverse().map(r => `
+        <tr>
+          <td class="mono">${esc(r.sprint || '-')} · #${r.iteration ?? 0}</td>
+          <td class="mono">${esc(r.git_commit || '-')}</td>
+          <td>${esc(r.subset || 'all14')} (${r.models_evaluated ?? 0})</td>
+          <td class="mono">${r.db_top1_hits ?? 0}/${r.db_total ?? 11}</td>
+          <td class="mono"><strong>${r.avg_modelable_recall_pct ?? 0}%</strong> <span style="color:#737373;">(全圖 ${r.avg_full_recall_pct ?? 0}%)</span></td>
+          <td class="mono">${r.gates_14_pass_count ?? 0}/${r.gates_14_total_models ?? 14}</td>
+          <td class="mono">P0=${r.open_defects_p0 ?? 0} / OPEN=${r.open_defects_total ?? 0} / CLOSED=${r.closed_defects_total ?? 0}</td>
+          <td>${r.regression_detected ? '<span class="badge badge-red">REGRESSION</span>' : '<span class="badge badge-green">CLEAN</span>'}</td>
+          <td class="mono" style="color:#a3a3a3;">${esc(r.display_time || '')}</td>
+        </tr>`).join('');
+
+      // Model filter list
+      const modelIds = Object.keys(modelsMap).filter(mid => {
+        const m = modelsMap[mid];
+        if (STATE.modelFilter === 'anchor') return m.is_anchor;
+        if (STATE.modelFilter === 'blind') return m.is_blind;
+        if (STATE.modelFilter === 'p0') {
+          return defects.some(d => d.model_id === mid && d.severity === 'P0' && (d.status === 'OPEN' || d.status === 'REGRESSION_OPEN'));
+        }
+        return true;
+      });
+
+      const modelListHtml = modelIds.map(mid => {
+        const m = modelsMap[mid];
+        const mOpen = defects.filter(d => d.model_id === mid && (d.status === 'OPEN' || d.status === 'REGRESSION_OPEN')).length;
+        const mP0 = defects.filter(d => d.model_id === mid && d.severity === 'P0' && (d.status === 'OPEN' || d.status === 'REGRESSION_OPEN')).length;
+        const met = m.metrics || {};
+        const vCls = m.overall_verdict === 'PASS' ? 'v-pass' : (m.overall_verdict === 'WARN' ? 'v-warn' : 'v-fail');
+        const selCls = mid === STATE.selectedModelId ? 'selected' : '';
+        return `
+          <div class="model-item ${vCls} ${selCls}" onclick="selectModel('${esc(mid)}')">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <span style="font-weight:700;font-size:12px;">${esc(m.category)}</span>
+              ${verdictBadge(m.overall_verdict)}
+            </div>
+            <div class="mono" style="font-size:11px;color:#a3a3a3;margin-top:3px;">${esc(mid)}</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px;font-size:11px;">
+              <span class="badge badge-dark mono">14G: ${met.gates_passed_count ?? 0}/${met.gates_total ?? 14}</span>
+              <span class="badge badge-dark mono">召回: ${met.modelable_drawn_recall_pct ?? met.drawn_recall_pct ?? 0}%</span>
+              ${mP0 > 0 ? `<span class="badge badge-red mono">P0:${mP0} / 總:${mOpen}</span>` : `<span class="badge badge-green mono">P0:0 / 總:${mOpen}</span>`}
+              ${m.is_anchor ? '<span class="badge badge-info">錨點</span>' : ''}
+              ${m.is_blind ? '<span class="badge badge-amber">盲測</span>' : ''}
+            </div>
+          </div>`;
+      }).join('');
+
+      const detailHtml = renderModelDetail(modelsMap[STATE.selectedModelId], defects);
+
+      document.getElementById('app-root').innerHTML = `
+        <section class="panel live-banner">
+          <div class="panel-header" style="margin-bottom:4px;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="badge badge-blue mono">${esc(ls.current_sprint || 'Sprint C0')} · Iter #${ls.current_iteration ?? 0}</span>
+              <span class="badge ${phaseInfo[0]}">${phaseInfo[1]}</span>
+              <span style="font-size:11.5px;color:#a3a3a3;">即時工作狀態（每 5 秒自動同步）</span>
+            </div>
+            <span class="mono" style="font-size:11.5px;color:#a3a3a3;">更新於 ${esc(ls.updated_display || '-')}</span>
+          </div>
+          <div class="live-task-text">${esc(ls.active_task || '等待執行任務...')}</div>
+          ${(ls.active_models && ls.active_models.length) ? `
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+              <span style="color:#a3a3a3;font-size:11px;">目前處理中模型:</span>
+              ${ls.active_models.map(x => `<span class="badge badge-dark mono">${esc(x)}</span>`).join('')}
+            </div>` : ''}
+          <div class="progress-track"><div class="progress-fill" style="width:${ls.progress_pct ?? 0}%"></div></div>
+          <div class="roadmap-grid">
+            ${roadmap.map(rm => `
+              <div class="roadmap-item ${esc(rm.status || 'pending')}">
+                <div class="rm-id">${esc(rm.id)} · ${esc(String(rm.status || 'pending').toUpperCase())}</div>
+                <div style="color:#d4d4d8;">${esc(rm.title)}</div>
+              </div>`).join('')}
+          </div>
+        </section>
+
+        <section class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">缺陷帳本像素驗證關單進度</div>
+            <div class="kpi-value">${summary.closed_pct ?? 0}%</div>
+            <div class="kpi-sub mono">CLOSED ${closedTotal} / ${actTotal} · P0剩餘=${bySev.P0 ?? 0} · FIXED待審=${bySt.FIXED_UNVERIFIED ?? 0}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">庫內 11 類真實預設 Top-1 檢索</div>
+            <div class="kpi-value">${latestSb.db_top1_hits ?? 0} / ${latestSb.db_total ?? 11}</div>
+            <div class="kpi-sub">嚴格 --mode real_top1（零作弊）</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">3D 可建模平均召回率</div>
+            <div class="kpi-value">${latestSb.avg_modelable_recall_pct ?? 0}%</div>
+            <div class="kpi-sub mono">全圖口徑 ${latestSb.avg_full_recall_pct ?? 0}% · vs 基線 ${Number(recallDelta) >= 0 ? '+' : ''}${recallDelta}%</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">14-Gate 品質閘門全過模型</div>
+            <div class="kpi-value">${latestSb.gates_14_pass_count ?? 0} / ${latestSb.gates_14_total_models ?? 14}</div>
+            <div class="kpi-sub">零碰撞 / 零引線穿字 / 零 DXF 錯誤</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">79 視圖像素審核分布</div>
+            <div class="kpi-value" style="font-size:17px;">P:${vc.PASS ?? 0} · W:${vc.WARN ?? 0} · F:${vc.FAIL ?? 0}</div>
+            <div class="kpi-sub mono">MISSING:${vc.MISSING ?? 0} · UNMODELED_3D:${vc.UNMODELED_IN_3D ?? 0}</div>
+          </div>
+        </section>
+
+        <section class="mid-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">通用架構根因群組收斂進度 (C1–C4)</div>
+              <span style="font-size:11px;color:#a3a3a3;">綠=像素驗證關單 · 黃=待審 · 紅=OPEN</span>
+            </div>
+            ${clusterHtml}
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">即時作業動態時間軸 (Live Activity Log)</div>
+              <span class="mono" style="font-size:11px;color:#737373;">最近 ${events.length} 筆</span>
+            </div>
+            <div class="event-list">${eventsHtml}</div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div class="panel-title">各輪收斂記分板歷史 (SCOREBOARD_HISTORY)</div>
+            <span style="font-size:11px;color:#a3a3a3;">由新到舊排序</span>
+          </div>
+          <div style="overflow-x:auto;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sprint / 輪次</th>
+                  <th>Commit</th>
+                  <th>測試子集</th>
+                  <th>Top-1</th>
+                  <th>3D可建模均召回</th>
+                  <th>14-Gate</th>
+                  <th>缺陷統計</th>
+                  <th>回歸檢查</th>
+                  <th>時間</th>
+                </tr>
+              </thead>
+              <tbody>${sbRows || '<tr><td colspan="9" style="color:#737373;">尚無歷史記錄</td></tr>'}</tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div class="panel-title">14 類別逐視圖視覺對照與 Auditor 缺陷帳本檢視器</div>
+            <div class="filter-strip" style="margin:0;">
+              <button class="btn ${STATE.modelFilter === 'all' ? 'btn-active' : ''}" onclick="setModelFilter('all')">全部 (14)</button>
+              <button class="btn ${STATE.modelFilter === 'p0' ? 'btn-active' : ''}" onclick="setModelFilter('p0')">僅看含 P0</button>
+              <button class="btn ${STATE.modelFilter === 'anchor' ? 'btn-active' : ''}" onclick="setModelFilter('anchor')">零回歸錨點 (3)</button>
+              <button class="btn ${STATE.modelFilter === 'blind' ? 'btn-active' : ''}" onclick="setModelFilter('blind')">零洩漏盲測 (3)</button>
+            </div>
+          </div>
+          <div class="inspector-grid">
+            <div class="model-list">${modelListHtml}</div>
+            <div>${detailHtml}</div>
+          </div>
+        </section>
+      `;
+    }
+
+    function renderModelDetail(m, allDefects) {
+      if (!m) return '<div class="panel" style="color:#737373;">請從左側選擇一個模型檢視</div>';
+      const met = m.metrics || {};
+      const views = m.views || [];
+      const validKeys = ['__FULL__', ...views.map(v => v.view_key)];
+      if (!validKeys.includes(STATE.selectedViewKey)) {
+        STATE.selectedViewKey = '__FULL__';
+      }
+
+      const tabsHtml = `
+        <button class="view-tab ${STATE.selectedViewKey === '__FULL__' ? 'active' : ''}" onclick="selectView('__FULL__')">
+          全圖對照 (FULL)
+        </button>
+        ${views.map(v => `
+          <button class="view-tab ${STATE.selectedViewKey === v.view_key ? 'active' : ''}" onclick="selectView('${esc(v.view_key)}')">
+            <span class="dot dot-${esc(v.status)}"></span>
+            ${esc(v.view_key.toUpperCase())} (${esc(v.status)})
+          </button>`).join('')}
+      `;
+
+      let latestUrl = m.latest_full_url;
+      let baseUrl = m.baseline_full_url;
+      let activeViewObj = null;
+      if (STATE.selectedViewKey !== '__FULL__') {
+        activeViewObj = views.find(v => v.view_key === STATE.selectedViewKey) || null;
+        if (activeViewObj) {
+          latestUrl = activeViewObj.latest_pair_url || m.latest_full_url;
+          baseUrl = activeViewObj.baseline_pair_url || m.baseline_full_url;
+        }
+      }
+
+      const bust = '?t=' + STATE.cacheBust;
+      let imgStageHtml = '<div style="padding:36px;color:#737373;">此視圖尚無對照圖（MISSING 或尚未產出）</div>';
+      if (STATE.imageMode === 'compare' && latestUrl && baseUrl) {
+        imgStageHtml = `
+          <div class="compare-dual">
+            <div>
+              <div style="font-size:11px;color:#a3a3a3;margin-bottom:5px;">V5.0 基線 (Baseline)</div>
+              <img src="${baseUrl}${bust}" onclick="openModal('${baseUrl}${bust}', '${esc(m.id)} Baseline')" />
+            </div>
+            <div>
+              <div style="font-size:11px;color:#86efac;margin-bottom:5px;">最新收斂版本 (Latest)</div>
+              <img src="${latestUrl}${bust}" onclick="openModal('${latestUrl}${bust}', '${esc(m.id)} Latest')" />
+            </div>
+          </div>`;
+      } else {
+        const chosenUrl = (STATE.imageMode === 'baseline' ? baseUrl : latestUrl) || latestUrl || baseUrl;
+        if (chosenUrl) {
+          const cap = STATE.imageMode === 'baseline' ? 'V5.0 基線對照' : '最新生成 vs 公司原圖 (點擊可放大檢視)';
+          imgStageHtml = `
+            <div style="font-size:11px;color:#a3a3a3;margin-bottom:6px;">${cap}</div>
+            <img src="${chosenUrl}${bust}" onclick="openModal('${chosenUrl}${bust}', '${esc(m.id)} / ${esc(STATE.selectedViewKey)}')" />`;
+        }
+      }
+
+      const scopedDefects = allDefects.filter(d =>
+        d.model_id === m.id && (STATE.selectedViewKey === '__FULL__' || d.view_key === STATE.selectedViewKey)
+      );
+      const filteredDefects = scopedDefects.filter(d => {
+        if (STATE.defectFilter === 'open') return d.status === 'OPEN' || d.status === 'REGRESSION_OPEN' || d.status === 'FIXED_UNVERIFIED';
+        if (STATE.defectFilter === 'closed') return d.status === 'PIXEL_VERIFIED_CLOSED';
+        return true;
+      });
+
+      const defectsHtml = filteredDefects.length
+        ? filteredDefects.map(d => {
+            const cls = d.status === 'PIXEL_VERIFIED_CLOSED' ? 'closed' : (d.status === 'FIXED_UNVERIFIED' ? 'fixed' : (d.status === 'UNMODELED_IN_3D' ? 'unmodeled' : ''));
+            return `
+              <div class="defect-card ${cls}">
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px;">
+                  <span class="mono" style="color:#93c5fd;font-weight:700;">${esc(d.defect_id)}</span>
+                  <span class="badge badge-dark mono">${esc(d.view_key.toUpperCase())}</span>
+                  <span class="badge ${d.severity === 'P0' ? 'badge-red' : 'badge-amber'}">${esc(d.severity)}</span>
+                  <span class="badge badge-dark mono">RC:${esc(d.root_cause)}</span>
+                  <span class="badge badge-info mono">${esc(d.cluster)}</span>
+                  ${defectStatusBadge(d.status)}
+                </div>
+                <div>${esc(d.description)}</div>
+              </div>`;
+          }).join('')
+        : '<div style="padding:10px;color:#86efac;background:#142219;border:1px solid #166534;border-radius:4px;">此篩選範圍下無待處理缺陷</div>';
+
+      return `
+        <div style="background:#1a1a1a;border:1px solid var(--border);border-radius:5px;padding:12px 14px;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;">
+            <div>
+              <div style="font-size:15px;font-weight:700;">${esc(m.category)} <span class="mono" style="font-size:12px;color:#a3a3a3;">(${esc(m.id)})</span></div>
+              <div style="color:#d4d4d8;margin-top:4px;font-size:12px;">${esc(m.executive_summary)}</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${verdictBadge(m.overall_verdict)}
+              <span class="badge badge-dark mono">Top-1: ${esc(met.top1_file || '-')} (${met.top1_sim ?? 0})</span>
+              <span class="badge badge-dark mono">比例 ${esc(met.paper_scale_label || '-')}</span>
+              <span class="badge badge-dark mono">lti=${met.lti ?? 0} dib=${met.dib ?? 0} dt=${met.dt ?? 0} col=${met.col ?? 0}</span>
+            </div>
+          </div>
+
+          <div class="view-tabs">${tabsHtml}</div>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:12px;color:#a3a3a3;">
+              ${activeViewObj
+                ? `<strong>${esc(activeViewObj.view_label)}</strong> · 極性: ${esc(activeViewObj.polarity_status)} · 命中: ${esc(activeViewObj.hits_label)}`
+                : `<strong>像素實效摘要</strong>: ${esc(m.pixel_recall_label)}`}
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn ${STATE.imageMode === 'latest' ? 'btn-active' : ''}" onclick="setImageMode('latest')">最新圖 (Latest)</button>
+              <button class="btn ${STATE.imageMode === 'baseline' ? 'btn-active' : ''}" onclick="setImageMode('baseline')">V5.0 基線</button>
+              <button class="btn ${STATE.imageMode === 'compare' ? 'btn-active' : ''}" onclick="setImageMode('compare')">雙版並排</button>
+            </div>
+          </div>
+
+          <div class="img-stage">${imgStageHtml}</div>
+
+          ${activeViewObj && activeViewObj.ok_points && activeViewObj.ok_points.length ? `
+            <div style="margin-top:12px;">
+              <div style="font-size:11.5px;font-weight:700;color:#86efac;margin-bottom:5px;">AUDITOR 確認正確項目 (${activeViewObj.ok_points.length})</div>
+              ${activeViewObj.ok_points.map(ok => `<div class="ok-card">${esc(ok)}</div>`).join('')}
+            </div>` : ''}
+
+          <div style="margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+              <div style="font-size:11.5px;font-weight:700;color:#fca5a5;">缺陷帳本明細 (${filteredDefects.length} / ${scopedDefects.length})</div>
+              <div style="display:flex;gap:5px;">
+                <button class="btn ${STATE.defectFilter === 'open' ? 'btn-active' : ''}" onclick="setDefectFilter('open')">待修 / 待複審</button>
+                <button class="btn ${STATE.defectFilter === 'closed' ? 'btn-active' : ''}" onclick="setDefectFilter('closed')">已關單</button>
+                <button class="btn ${STATE.defectFilter === 'all' ? 'btn-active' : ''}" onclick="setDefectFilter('all')">全部</button>
+              </div>
+            </div>
+            ${defectsHtml}
+          </div>
+        </div>`;
+    }
+
+    function selectModel(mid) { STATE.selectedModelId = mid; STATE.selectedViewKey = '__FULL__'; renderAll(); }
+    function selectView(vk) { STATE.selectedViewKey = vk; renderAll(); }
+    function setImageMode(mode) { STATE.imageMode = mode; renderAll(); }
+    function setModelFilter(f) { STATE.modelFilter = f; renderAll(); }
+    function setDefectFilter(f) { STATE.defectFilter = f; renderAll(); }
+
+    function openModal(src, title) {
+      STATE.modalZoom = 1.0;
+      const img = document.getElementById('lightbox-img');
+      img.src = src;
+      img.style.transform = 'scale(1)';
+      document.getElementById('lightbox-title').textContent = title;
+      document.getElementById('lightbox').classList.add('open');
+    }
+    function closeModal() { document.getElementById('lightbox').classList.remove('open'); }
+    function zoomModal(delta) {
+      STATE.modalZoom = Math.max(0.4, Math.min(4.0, STATE.modalZoom + delta));
+      document.getElementById('lightbox-img').style.transform = `scale(${STATE.modalZoom})`;
+    }
+    function resetModalZoom() {
+      STATE.modalZoom = 1.0;
+      document.getElementById('lightbox-img').style.transform = 'scale(1)';
+    }
+
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+    document.getElementById('btn-refresh-now').addEventListener('click', fetchState);
+    document.getElementById('btn-toggle-poll').addEventListener('click', () => {
+      STATE.autoPoll = !STATE.autoPoll;
+      const btn = document.getElementById('btn-toggle-poll');
+      const dot = document.getElementById('pulse-dot');
+      btn.textContent = STATE.autoPoll ? '自動刷新 5s: 開' : '自動刷新 5s: 關';
+      btn.classList.toggle('btn-active', STATE.autoPoll);
+      dot.classList.toggle('paused', !STATE.autoPoll);
+    });
+
+    fetchState();
+    STATE.pollTimer = setInterval(() => { if (STATE.autoPoll) fetchState(); }, 5000);
+  </script>
+</body>
+</html>

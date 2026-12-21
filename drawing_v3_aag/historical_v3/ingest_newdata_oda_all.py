@@ -42,7 +42,10 @@ from drawing_v3_aag.historical_v3.geometry_2d_infer_v3 import Geometry2DInferV3
 from drawing_v3_aag.historical_v3.schema_store import DEFAULT_V3_HIST_DB, HistoricalToleranceStoreV3
 
 ODA_EXE = Path(r"C:\Program Files\ODA\ODAFileConverter 27.11.0\ODAFileConverter.exe")
-NEW_DATA_ROOT = Path(r"D:\School\力致\new_data")
+NEW_DATA_ROOT = Path(
+    os.environ.get("CAD_NEWDATA_ROOT")
+    or str(V3_ROOT.parent / "web_app" / "backend" / "data" / "exp_v4_sandbox" / "newdata_root")
+)
 HIST_RUNS = V3_ROOT / "runs" / "historical_v3"
 BACKUP_DB_PATH = HIST_RUNS / "v3_historical_tolerances.backup_pre_oda_1401.db"
 OUT_DXF_DIR = HIST_RUNS / "ingested_oda_newdata_dxf"

@@ -43,7 +43,10 @@ from drawing_v3_aag.historical_v3.schema_store import (
 LEGACY_CASE_BASE_PATH = _REPO_ROOT / "auto_2d_drawing" / "tolerance" / "data" / "feature_case_base.json"
 LEGACY_MANIFEST_PATH = _REPO_ROOT / "auto_2d_drawing" / "tolerance" / "data" / "historical_pair_manifest.json"
 SVG_CACHE_DIR = _REPO_ROOT / "auto_2d_drawing" / "tolerance" / "data" / "svg_cache"
-DEFAULT_DXF_CACHE_DIR = Path(r"D:\School\力致\力致_ref\temp_dxf_cache_ref")
+DEFAULT_DXF_CACHE_DIR = Path(
+    os.environ.get("CAD_REFERENCE_DIR")
+    or str(_REPO_ROOT / "auto_2d_drawing" / "tolerance" / "data" / "dxf_cache")
+)
 
 
 def _stem_base(name: str) -> str:

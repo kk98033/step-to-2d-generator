@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -30,7 +31,10 @@ from drawing_v3_aag.historical_v3.schema_store import DEFAULT_V3_HIST_DB, Histor
 CODE_RE = re.compile(r"([0-9][A-Z0-9]{8,11}(?:-R\d\d)?)", re.I)
 
 REF_DXF_ROOT = REPO_ROOT / "auto_2d_drawing" / "output" / "fan_20260625_autodraw"
-STEP_SRC_ROOT = Path(r"D:\School\力致\new_data\Maildir\FCN\FAN\20260625")
+STEP_SRC_ROOT = Path(
+    os.environ.get("CAD_NEWDATA_STEP_ROOT")
+    or str(REPO_ROOT / "web_app" / "backend" / "data" / "exp_v4_sandbox" / "newdata_steps")
+)
 
 INGESTED_DXF_DIR = V3_ROOT / "runs" / "historical_v3" / "ingested_20260625_dxf"
 HELDOUT_DXF_DIR = V3_ROOT / "runs" / "historical_v3" / "heldout_ground_truth_dxf"

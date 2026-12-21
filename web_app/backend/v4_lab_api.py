@@ -684,3 +684,173 @@ def download_companion_pack_v4(
         out_zip_path=zip_path,
     )
     return FileResponse(str(zip_path), media_type="application/zip", filename=f"{safe_pack_name}.zip")
+
+
+# ---------------------------------------------------------------------------
+# 6. V5.1 Live Autonomous Convergence Monitor (Lab Sandbox Only)
+# ---------------------------------------------------------------------------
+
+
+def _require_v4_lab_sandbox() -> Path:
+    if os.environ.get("CAD_V4_LAB_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        raise HTTPException(status_code=404, detail="V5 convergence monitor is only enabled in isolated lab mode")
+    conv_dir = (_DEFAULT_SANDBOX_DIR / "v5_1_convergence").resolve()
+    return conv_dir
+
+
+def _is_inside_sandbox(candidate: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(_DEFAULT_SANDBOX_DIR.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _read_convergence_json(path: Path, default: Any = None) -> Any:
+    if not path.is_file():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _sanitize_ledger_for_web(ledger: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip host filesystem paths and replace image pointers with safe API URLs."""
+    if not isinstance(ledger, dict):
+        return {}
+    models_raw = ledger.get("models") or {}
+    models_clean: Dict[str, Any] = {}
+    for mid, m in models_raw.items():
+        if not isinstance(m, dict):
+            continue
+        views_clean: List[Dict[str, Any]] = []
+        for vw in m.get("views") or []:
+            vk = str(vw.get("view_key") or "unknown").lower()
+            has_latest = bool(vw.get("latest_pair_png") and Path(str(vw["latest_pair_png"])).is_file())
+            has_base = bool(vw.get("baseline_pair_png") and Path(str(vw["baseline_pair_png"])).is_file())
+            views_clean.append({
+                "view_key": vk,
+                "view_label": vw.get("view_label") or vk.upper(),
+                "status": vw.get("status") or "WARN",
+                "polarity_status": vw.get("polarity_status") or "",
+                "hits_label": vw.get("hits_label") or "",
+                "root_cause": vw.get("root_cause") or "-",
+                "verdict_summary": vw.get("verdict_summary") or "",
+                "ok_points": list(vw.get("ok_points") or []),
+                "defects": list(vw.get("defects") or []),
+                "defect_ids": list(vw.get("defect_ids") or []),
+                "latest_pair_url": f"/api/v4/convergence/image/{mid}/view_latest__{vk}" if has_latest else None,
+                "baseline_pair_url": f"/api/v4/convergence/image/{mid}/view_baseline__{vk}" if has_base else None,
+            })
+
+        has_latest_full = bool(m.get("latest_full_png") and Path(str(m["latest_full_png"])).is_file())
+        has_base_full = bool(m.get("baseline_full_png") and Path(str(m["baseline_full_png"])).is_file())
+        has_gt_full = bool(m.get("gt_full_png") and Path(str(m["gt_full_png"])).is_file())
+        models_clean[mid] = {
+            "id": mid,
+            "category": m.get("category") or mid,
+            "is_blind": bool(m.get("is_blind")),
+            "is_anchor": bool(m.get("is_anchor")),
+            "overall_verdict": m.get("overall_verdict") or "FAIL",
+            "pixel_recall_label": m.get("pixel_recall_label") or "",
+            "executive_summary": m.get("executive_summary") or "",
+            "metrics": m.get("metrics") or {},
+            "baseline_metrics": m.get("baseline_metrics") or {},
+            "latest_full_url": f"/api/v4/convergence/image/{mid}/latest_full" if has_latest_full else None,
+            "baseline_full_url": f"/api/v4/convergence/image/{mid}/baseline_full" if has_base_full else None,
+            "gt_full_url": f"/api/v4/convergence/image/{mid}/gt_full" if has_gt_full else None,
+            "views": views_clean,
+        }
+
+    return {
+        "schema_version": ledger.get("schema_version") or "1.0",
+        "baseline_commit": ledger.get("baseline_commit") or "",
+        "active_branch": ledger.get("active_branch") or "",
+        "active_commit": ledger.get("active_commit") or "",
+        "current_iteration": ledger.get("current_iteration", 0),
+        "updated_at": ledger.get("updated_at") or "",
+        "updated_display": ledger.get("updated_display") or "",
+        "summary": ledger.get("summary") or {},
+        "models": models_clean,
+        "defects": ledger.get("defects") or [],
+    }
+
+
+@router.get("/convergence/state")
+def get_v5_convergence_state(current_user: CurrentUser = Depends(require_user)):
+    """Return real-time V5.1 convergence live status, defect ledger, and scoreboard history."""
+    conv_dir = _require_v4_lab_sandbox()
+    live_status = _read_convergence_json(conv_dir / "LIVE_STATUS.json", {}) or {}
+    ledger_raw = _read_convergence_json(conv_dir / "DEFECT_LEDGER.json", {}) or {}
+    ledger_clean = _sanitize_ledger_for_web(ledger_raw)
+
+    history: List[Dict[str, Any]] = []
+    sb_path = conv_dir / "SCOREBOARD_HISTORY.jsonl"
+    if sb_path.is_file():
+        for line in sb_path.read_text(encoding="utf-8").splitlines()[-50:]:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+                row.pop("run_dir", None)
+                history.append(row)
+            except Exception:
+                continue
+
+    brief_path = conv_dir / "NEXT_DISPATCH_BRIEF.md"
+    brief_md = brief_path.read_text(encoding="utf-8") if brief_path.is_file() else ""
+
+    return {
+        "initialized": bool(ledger_clean.get("models")),
+        "live_status": live_status,
+        "ledger": ledger_clean,
+        "scoreboard_history": history,
+        "next_dispatch_brief": brief_md,
+    }
+
+
+@router.get("/convergence/image/{model_id}/{slot}")
+def get_v5_convergence_image(
+    model_id: str,
+    slot: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Stream a server-resolved convergence comparison PNG strictly inside exp_v4_sandbox."""
+    conv_dir = _require_v4_lab_sandbox()
+    safe_mid = _safe_id(model_id, "model_id")
+    safe_slot = _safe_id(slot, "slot")
+    ledger_raw = _read_convergence_json(conv_dir / "DEFECT_LEDGER.json", {}) or {}
+    model_obj = (ledger_raw.get("models") or {}).get(safe_mid)
+    if not isinstance(model_obj, dict):
+        raise HTTPException(status_code=404, detail="Model not found in convergence ledger")
+
+    target_path_str: Optional[str] = None
+    if safe_slot == "latest_full":
+        target_path_str = model_obj.get("latest_full_png")
+    elif safe_slot == "baseline_full":
+        target_path_str = model_obj.get("baseline_full_png")
+    elif safe_slot == "gt_full":
+        target_path_str = model_obj.get("gt_full_png")
+    elif safe_slot.startswith("view_latest__"):
+        vk = safe_slot.removeprefix("view_latest__").lower()
+        for vw in model_obj.get("views") or []:
+            if str(vw.get("view_key") or "").lower() == vk:
+                target_path_str = vw.get("latest_pair_png")
+                break
+    elif safe_slot.startswith("view_baseline__"):
+        vk = safe_slot.removeprefix("view_baseline__").lower()
+        for vw in model_obj.get("views") or []:
+            if str(vw.get("view_key") or "").lower() == vk:
+                target_path_str = vw.get("baseline_pair_png")
+                break
+
+    if not target_path_str:
+        raise HTTPException(status_code=404, detail="Convergence image slot not available")
+
+    resolved = Path(str(target_path_str)).resolve()
+    if not resolved.is_file() or not _is_inside_sandbox(resolved) or resolved.suffix.lower() != ".png":
+        raise HTTPException(status_code=404, detail="Convergence image not accessible")
+
+    return FileResponse(str(resolved), media_type="image/png")

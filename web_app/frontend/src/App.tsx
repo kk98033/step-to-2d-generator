@@ -4,7 +4,7 @@ import {
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
   Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw, RefreshCw,
-  Cpu, Database, ExternalLink, FlaskConical, X, UserRound, ShieldCheck
+  Cpu, Database, ExternalLink, FlaskConical, Activity, X, UserRound, ShieldCheck
 } from 'lucide-react';
 import axios from 'axios';
 import { AnalysisCache } from './analysisCache';
@@ -5122,6 +5122,31 @@ function App() {
                 </span>
               )}
             </span>
+          )}
+          {(v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
+            <a
+              href="/convergence"
+              target="_blank"
+              rel="noreferrer"
+              title="開啟 V5.1 自主閉環即時收斂監控看板"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '2px 8px',
+                borderRadius: 4,
+                background: '#262626',
+                border: '1px solid #3f3f46',
+                color: '#e5e7eb',
+                fontSize: 11,
+                fontWeight: 600,
+                textDecoration: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Activity size={12} color="#60a5fa" />
+              <span>收斂監控</span>
+            </a>
           )}
         </div>
         <SystemStatus onFrontendBuildOutdated={handleFrontendBuildOutdated} />
