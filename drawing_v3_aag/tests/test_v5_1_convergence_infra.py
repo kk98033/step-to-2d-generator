@@ -146,9 +146,18 @@ def test_workbench_ledger_clustering_and_pixel_close_lifecycle(tmp_path: Path):
     ])
     assert rc3 == 0
     ledger3 = json.loads((conv_dir / "DEFECT_LEDGER.json").read_text(encoding="utf-8"))
-    assert ledger3["summary"]["by_status"]["PIXEL_VERIFIED_CLOSED"] == 1
+    assert ledger3["summary"]["by_status"]["AUDITOR_VERIFIED"] == 1
     assert ledger3["summary"]["by_status"]["OPEN"] == 1
     assert ledger3["summary"]["closed_pct"] == 50.0
+
+    # Human-in-the-loop: user approves the AUDITOR_VERIFIED view AND injects a personal feedback item
+    r_app = wb.record_user_review(conv_dir, model_id="08_FIN_STACK_2DM391070H", view_key="front", action="approve_view", note="OK!", reviewer="CCY")
+    assert r_app["summary"]["by_status"]["USER_APPROVED"] == 1
+    fb = wb.add_user_feedback_defect(conv_dir, model_id="08_FIN_STACK_2DM391070H", view_key="front", severity="P0", description="把 94.30 移到上方", reviewer="CCY")
+    assert fb["defect_id"].startswith("U-")
+    brief = (conv_dir / "NEXT_DISPATCH_BRIEF.md").read_text(encoding="utf-8")
+    assert "使用者個人修改建議與退回項目" in brief
+    assert "把 94.30 移到上方" in brief
 
 
 def test_prepare_cad_audit_packet_hungarian_and_unmodeled_metrics():

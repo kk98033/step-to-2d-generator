@@ -505,10 +505,14 @@
       selectedModelId: null,
       selectedViewKey: '__FULL__',
       imageMode: 'latest', // 'latest' | 'baseline' | 'compare'
-      modelFilter: 'all',  // 'all' | 'p0' | 'anchor' | 'blind'
-      defectFilter: 'open', // 'open' | 'all' | 'closed'
+      modelFilter: 'all',  // 'all' | 'p0' | 'awaiting_user' | 'user_fb' | 'anchor' | 'blind'
+      defectFilter: 'open', // 'open' | 'awaiting_user' | 'approved' | 'all'
       modalZoom: 1.0,
       cacheBust: Date.now(),
+      isTyping: false,
+      draftText: '',
+      draftSeverity: 'P0',
+      toastMsg: '',
     };
 
     const PHASE_BADGE = {
@@ -539,14 +543,17 @@
     }
 
     function defectStatusBadge(st) {
-      if (st === 'PIXEL_VERIFIED_CLOSED') return '<span class="badge badge-green">PIXEL_VERIFIED_CLOSED</span>';
+      if (st === 'USER_APPROVED') return '<span class="badge badge-green">USER_APPROVED (已核准結案)</span>';
+      if (st === 'AUDITOR_VERIFIED' || st === 'PIXEL_VERIFIED_CLOSED') return '<span class="badge badge-info">AUDITOR_VERIFIED (待您簽核)</span>';
+      if (st === 'USER_REJECTED') return '<span class="badge badge-red">USER_REJECTED (已退回重修)</span>';
       if (st === 'FIXED_UNVERIFIED') return '<span class="badge badge-amber">FIXED_UNVERIFIED</span>';
       if (st === 'REGRESSION_OPEN') return '<span class="badge badge-red">REGRESSION_OPEN</span>';
-      if (st === 'UNMODELED_IN_3D') return '<span class="badge badge-info">UNMODELED_IN_3D</span>';
+      if (st === 'UNMODELED_IN_3D') return '<span class="badge badge-dark">UNMODELED_IN_3D</span>';
       return '<span class="badge badge-red">OPEN</span>';
     }
 
     async function fetchState() {
+      if (STATE.isTyping) return;
       const syncText = document.getElementById('sync-text');
       try {
         const res = await fetch('/api/v4/convergence/state', { credentials: 'include', cache: 'no-store' });
@@ -605,9 +612,13 @@
       const bySt = summary.by_status || {};
       const bySev = summary.by_severity_open || {};
       const vc = summary.view_counts || {};
-      const openTotal = (bySt.OPEN || 0) + (bySt.REGRESSION_OPEN || 0);
-      const closedTotal = bySt.PIXEL_VERIFIED_CLOSED || 0;
+      const openTotal = (bySt.OPEN || 0) + (bySt.REGRESSION_OPEN || 0) + (bySt.USER_REJECTED || 0);
+      const auditorReady = (bySt.AUDITOR_VERIFIED || 0) + (bySt.PIXEL_VERIFIED_CLOSED || 0);
+      const userApproved = bySt.USER_APPROVED || 0;
+      const closedTotal = auditorReady + userApproved;
       const actTotal = summary.actionable_defects_total || 0;
+      const userFbOpen = summary.user_feedback_open_count || 0;
+      const viewsAwaitingUser = summary.views_awaiting_user || 0;
 
       const recallDelta = (latestSb.avg_modelable_recall_pct != null && baseSb.avg_modelable_recall_pct != null)
         ? (latestSb.avg_modelable_recall_pct - baseSb.avg_modelable_recall_pct).toFixed(1)
@@ -663,8 +674,16 @@
         const m = modelsMap[mid];
         if (STATE.modelFilter === 'anchor') return m.is_anchor;
         if (STATE.modelFilter === 'blind') return m.is_blind;
+        if (STATE.modelFilter === 'awaiting_user') {
+          const hasAudDef = defects.some(d => d.model_id === mid && (d.status === 'AUDITOR_VERIFIED' || d.status === 'PIXEL_VERIFIED_CLOSED'));
+          const hasPassView = (m.views || []).some(v => v.status === 'PASS' && !(v.user_signoff && v.user_signoff.status === 'APPROVED'));
+          return hasAudDef || hasPassView;
+        }
+        if (STATE.modelFilter === 'user_fb') {
+          return defects.some(d => d.model_id === mid && (d.source === 'USER_FEEDBACK' || d.status === 'USER_REJECTED'));
+        }
         if (STATE.modelFilter === 'p0') {
-          return defects.some(d => d.model_id === mid && d.severity === 'P0' && (d.status === 'OPEN' || d.status === 'REGRESSION_OPEN'));
+          return defects.some(d => d.model_id === mid && d.severity === 'P0' && (d.status === 'OPEN' || d.status === 'REGRESSION_OPEN' || d.status === 'USER_REJECTED'));
         }
         return true;
       });
@@ -723,9 +742,9 @@
 
         <section class="kpi-grid">
           <div class="kpi-card">
-            <div class="kpi-label">缺陷帳本像素驗證關單進度</div>
+            <div class="kpi-label">雙段閉環進度 (Auditor 驗證 / 您核准)</div>
             <div class="kpi-value">${summary.closed_pct ?? 0}%</div>
-            <div class="kpi-sub mono">CLOSED ${closedTotal} / ${actTotal} · P0剩餘=${bySev.P0 ?? 0} · FIXED待審=${bySt.FIXED_UNVERIFIED ?? 0}</div>
+            <div class="kpi-sub mono">待您審核=${auditorReady}項/${viewsAwaitingUser}視圖 · 已核准=${userApproved} · P0剩=${bySev.P0 ?? 0}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">庫內 11 類真實預設 Top-1 檢索</div>
@@ -796,9 +815,11 @@
             <div class="panel-title">14 類別逐視圖視覺對照與 Auditor 缺陷帳本檢視器</div>
             <div class="filter-strip" style="margin:0;">
               <button class="btn ${STATE.modelFilter === 'all' ? 'btn-active' : ''}" onclick="setModelFilter('all')">全部 (14)</button>
+              <button class="btn ${STATE.modelFilter === 'awaiting_user' ? 'btn-active' : ''}" onclick="setModelFilter('awaiting_user')">待我審核 (${auditorReady + viewsAwaitingUser})</button>
+              <button class="btn ${STATE.modelFilter === 'user_fb' ? 'btn-active' : ''}" onclick="setModelFilter('user_fb')">我的建議 (${userFbOpen})</button>
               <button class="btn ${STATE.modelFilter === 'p0' ? 'btn-active' : ''}" onclick="setModelFilter('p0')">僅看含 P0</button>
-              <button class="btn ${STATE.modelFilter === 'anchor' ? 'btn-active' : ''}" onclick="setModelFilter('anchor')">零回歸錨點 (3)</button>
-              <button class="btn ${STATE.modelFilter === 'blind' ? 'btn-active' : ''}" onclick="setModelFilter('blind')">零洩漏盲測 (3)</button>
+              <button class="btn ${STATE.modelFilter === 'anchor' ? 'btn-active' : ''}" onclick="setModelFilter('anchor')">錨點 (3)</button>
+              <button class="btn ${STATE.modelFilter === 'blind' ? 'btn-active' : ''}" onclick="setModelFilter('blind')">盲測 (3)</button>
             </div>
           </div>
           <div class="inspector-grid">
@@ -868,28 +889,46 @@
         d.model_id === m.id && (STATE.selectedViewKey === '__FULL__' || d.view_key === STATE.selectedViewKey)
       );
       const filteredDefects = scopedDefects.filter(d => {
-        if (STATE.defectFilter === 'open') return d.status === 'OPEN' || d.status === 'REGRESSION_OPEN' || d.status === 'FIXED_UNVERIFIED';
-        if (STATE.defectFilter === 'closed') return d.status === 'PIXEL_VERIFIED_CLOSED';
+        if (STATE.defectFilter === 'open') return d.status === 'OPEN' || d.status === 'REGRESSION_OPEN' || d.status === 'USER_REJECTED' || d.status === 'FIXED_UNVERIFIED';
+        if (STATE.defectFilter === 'awaiting_user') return d.status === 'AUDITOR_VERIFIED' || d.status === 'PIXEL_VERIFIED_CLOSED';
+        if (STATE.defectFilter === 'approved') return d.status === 'USER_APPROVED';
         return true;
       });
 
       const defectsHtml = filteredDefects.length
         ? filteredDefects.map(d => {
-            const cls = d.status === 'PIXEL_VERIFIED_CLOSED' ? 'closed' : (d.status === 'FIXED_UNVERIFIED' ? 'fixed' : (d.status === 'UNMODELED_IN_3D' ? 'unmodeled' : ''));
+            const cls = (d.status === 'USER_APPROVED' || d.status === 'AUDITOR_VERIFIED' || d.status === 'PIXEL_VERIFIED_CLOSED')
+              ? 'closed' : (d.status === 'FIXED_UNVERIFIED' ? 'fixed' : (d.status === 'UNMODELED_IN_3D' ? 'unmodeled' : ''));
+            const canSign = d.status === 'AUDITOR_VERIFIED' || d.status === 'PIXEL_VERIFIED_CLOSED' || d.status === 'OPEN' || d.status === 'FIXED_UNVERIFIED';
             return `
               <div class="defect-card ${cls}">
-                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px;">
-                  <span class="mono" style="color:#93c5fd;font-weight:700;">${esc(d.defect_id)}</span>
-                  <span class="badge badge-dark mono">${esc(d.view_key.toUpperCase())}</span>
-                  <span class="badge ${d.severity === 'P0' ? 'badge-red' : 'badge-amber'}">${esc(d.severity)}</span>
-                  <span class="badge badge-dark mono">RC:${esc(d.root_cause)}</span>
-                  <span class="badge badge-info mono">${esc(d.cluster)}</span>
-                  ${defectStatusBadge(d.status)}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    <span class="mono" style="color:#93c5fd;font-weight:700;">${esc(d.defect_id)}</span>
+                    ${d.source === 'USER_FEEDBACK' ? '<span class="badge badge-blue">我的建議</span>' : ''}
+                    <span class="badge badge-dark mono">${esc(d.view_key.toUpperCase())}</span>
+                    <span class="badge ${d.severity === 'P0' ? 'badge-red' : 'badge-amber'}">${esc(d.severity)}</span>
+                    <span class="badge badge-dark mono">RC:${esc(d.root_cause)}</span>
+                    <span class="badge badge-info mono">${esc(d.cluster)}</span>
+                    ${defectStatusBadge(d.status)}
+                  </div>
+                  ${canSign ? `
+                    <div style="display:flex;gap:5px;">
+                      <button class="btn" style="padding:2px 8px;font-size:11px;border-color:#16a34a;color:#bbf7d0;" onclick="submitReview('${esc(m.id)}','${esc(d.view_key)}','approve_defect','${esc(d.defect_id)}')">核准結案</button>
+                      <button class="btn" style="padding:2px 8px;font-size:11px;border-color:#dc2626;color:#fecaca;" onclick="rejectDefectPrompt('${esc(m.id)}','${esc(d.view_key)}','${esc(d.defect_id)}')">退回重修</button>
+                    </div>` : ''}
                 </div>
                 <div>${esc(d.description)}</div>
+                ${d.user_note ? `<div style="margin-top:4px;font-size:11.5px;color:#fde68a;">使用者備註 (${esc(d.user_reviewed_at || '')}): ${esc(d.user_note)}</div>` : ''}
               </div>`;
           }).join('')
-        : '<div style="padding:10px;color:#86efac;background:#142219;border:1px solid #166534;border-radius:4px;">此篩選範圍下無待處理缺陷</div>';
+        : '<div style="padding:10px;color:#86efac;background:#142219;border:1px solid #166534;border-radius:4px;">此篩選範圍下無待處理項目</div>';
+
+      const signoffBadge = (activeViewObj && activeViewObj.user_signoff)
+        ? (activeViewObj.user_signoff.status === 'APPROVED'
+            ? `<span class="badge badge-green">您已核准 (${esc(activeViewObj.user_signoff.at || '')})</span>`
+            : `<span class="badge badge-red">您已退回 (${esc(activeViewObj.user_signoff.at || '')})</span>`)
+        : '';
 
       return `
         <div style="background:#1a1a1a;border:1px solid var(--border);border-radius:5px;padding:12px 14px;">
@@ -923,6 +962,30 @@
 
           <div class="img-stage">${imgStageHtml}</div>
 
+          <div style="margin-top:12px;background:#141414;border:1px solid #363636;border-left:3px solid #2563eb;border-radius:4px;padding:10px 12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <strong style="font-size:12px;color:#ffffff;">工程師人工終審與個人修改建議</strong>
+                <span class="badge badge-dark mono">${esc(STATE.selectedViewKey === '__FULL__' ? 'FULL SHEET' : STATE.selectedViewKey.toUpperCase())}</span>
+                ${signoffBadge}
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn" style="background:#14532d;border-color:#16a34a;color:#dcfce7;" onclick="submitReview('${esc(m.id)}','${esc(STATE.selectedViewKey)}','approve_view',null)">核准此視圖通過 (USER_APPROVED)</button>
+                <button class="btn" style="background:#450a0a;border-color:#dc2626;color:#fecaca;" onclick="rejectViewWithDraft('${esc(m.id)}','${esc(STATE.selectedViewKey)}')">退回此視圖重修</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">
+              <select id="fb-severity" onchange="STATE.draftSeverity=this.value" style="background:#262626;border:1px solid #404040;color:#fff;padding:6px 8px;border-radius:4px;font-size:12px;">
+                <option value="P0" ${STATE.draftSeverity==='P0'?'selected':''}>P0 必須修正</option>
+                <option value="P1" ${STATE.draftSeverity==='P1'?'selected':''}>P1 重要改善</option>
+                <option value="P2" ${STATE.draftSeverity==='P2'?'selected':''}>P2 排版微調</option>
+              </select>
+              <textarea id="fb-text" rows="2" placeholder="輸入您的個人修改建議（例如：此處引線過長應改右上象限、這組螺孔距漏標…），輸入期間自動暫停畫面刷新..." onfocus="STATE.isTyping=true" onblur="STATE.isTyping=false" oninput="STATE.draftText=this.value" style="flex:1;min-width:260px;background:#1f1f1f;border:1px solid #404040;color:#fff;padding:6px 9px;border-radius:4px;font-family:inherit;font-size:12px;resize:vertical;">${esc(STATE.draftText)}</textarea>
+              <button class="btn btn-primary" type="button" onclick="submitUserFeedback('${esc(m.id)}','${esc(STATE.selectedViewKey)}')">送出個人建議至帳本</button>
+            </div>
+            ${STATE.toastMsg ? `<div style="margin-top:6px;font-size:11.5px;color:#93c5fd;">${esc(STATE.toastMsg)}</div>` : ''}
+          </div>
+
           ${activeViewObj && activeViewObj.ok_points && activeViewObj.ok_points.length ? `
             <div style="margin-top:12px;">
               <div style="font-size:11.5px;font-weight:700;color:#86efac;margin-bottom:5px;">AUDITOR 確認正確項目 (${activeViewObj.ok_points.length})</div>
@@ -933,8 +996,9 @@
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
               <div style="font-size:11.5px;font-weight:700;color:#fca5a5;">缺陷帳本明細 (${filteredDefects.length} / ${scopedDefects.length})</div>
               <div style="display:flex;gap:5px;">
-                <button class="btn ${STATE.defectFilter === 'open' ? 'btn-active' : ''}" onclick="setDefectFilter('open')">待修 / 待複審</button>
-                <button class="btn ${STATE.defectFilter === 'closed' ? 'btn-active' : ''}" onclick="setDefectFilter('closed')">已關單</button>
+                <button class="btn ${STATE.defectFilter === 'open' ? 'btn-active' : ''}" onclick="setDefectFilter('open')">待修 / 退回</button>
+                <button class="btn ${STATE.defectFilter === 'awaiting_user' ? 'btn-active' : ''}" onclick="setDefectFilter('awaiting_user')">Auditor 已修待審</button>
+                <button class="btn ${STATE.defectFilter === 'approved' ? 'btn-active' : ''}" onclick="setDefectFilter('approved')">我已核准</button>
                 <button class="btn ${STATE.defectFilter === 'all' ? 'btn-active' : ''}" onclick="setDefectFilter('all')">全部</button>
               </div>
             </div>
@@ -948,6 +1012,74 @@
     function setImageMode(mode) { STATE.imageMode = mode; renderAll(); }
     function setModelFilter(f) { STATE.modelFilter = f; renderAll(); }
     function setDefectFilter(f) { STATE.defectFilter = f; renderAll(); }
+
+    async function submitReview(modelId, viewKey, action, defectId, noteOverride) {
+      const note = noteOverride !== undefined ? noteOverride : (STATE.draftText || '').trim();
+      try {
+        const res = await fetch('/api/v4/convergence/review', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model_id: modelId, view_key: viewKey, action, defect_id: defectId, note }),
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        STATE.draftText = '';
+        STATE.isTyping = false;
+        STATE.toastMsg = '已更新終審簽核狀態 (' + action + ') 並同步寫入缺陷帳本。';
+        await fetchState();
+      } catch (err) {
+        STATE.toastMsg = '簽核提交失敗: ' + err.message;
+        renderAll();
+      }
+    }
+
+    function rejectDefectPrompt(modelId, viewKey, defectId) {
+      const reason = window.prompt('請輸入退回重修的具體原因或修改建議：', STATE.draftText || '');
+      if (reason === null) return;
+      submitReview(modelId, viewKey, 'reject_defect', defectId, reason);
+    }
+
+    function rejectViewWithDraft(modelId, viewKey) {
+      let reason = (STATE.draftText || '').trim();
+      if (!reason) {
+        const entered = window.prompt('請輸入退回此視圖重修的修改建議：', '');
+        if (!entered || !entered.trim()) return;
+        reason = entered.trim();
+      }
+      submitReview(modelId, viewKey, 'reject_view', null, reason);
+    }
+
+    async function submitUserFeedback(modelId, viewKey) {
+      const el = document.getElementById('fb-text');
+      const desc = (el ? el.value : STATE.draftText || '').trim();
+      if (!desc) {
+        STATE.toastMsg = '請先輸入個人修改建議內容再送出。';
+        renderAll();
+        return;
+      }
+      try {
+        const res = await fetch('/api/v4/convergence/feedback', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model_id: modelId,
+            view_key: viewKey,
+            severity: STATE.draftSeverity || 'P0',
+            description: desc,
+          }),
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const out = await res.json();
+        STATE.draftText = '';
+        STATE.isTyping = false;
+        STATE.toastMsg = '已新增個人修改建議 ' + (out.defect ? out.defect.defect_id : '') + '，將以最高優先級納入下一輪通用演算法收斂！';
+        await fetchState();
+      } catch (err) {
+        STATE.toastMsg = '建議送出失敗: ' + err.message;
+        renderAll();
+      }
+    }
 
     function openModal(src, title) {
       STATE.modalZoom = 1.0;

@@ -197,54 +197,70 @@ def _compute_ledger_summary(defects: List[Dict[str, Any]], models: Dict[str, Any
     by_status: Dict[str, int] = {
         "OPEN": 0,
         "FIXED_UNVERIFIED": 0,
+        "AUDITOR_VERIFIED": 0,
         "PIXEL_VERIFIED_CLOSED": 0,
+        "USER_APPROVED": 0,
+        "USER_REJECTED": 0,
         "REGRESSION_OPEN": 0,
         "UNMODELED_IN_3D": 0,
     }
     by_severity_open: Dict[str, int] = {"P0": 0, "P1": 0, "P2": 0, "INFO": 0}
     by_cluster: Dict[str, Dict[str, Any]] = {
-        k: {"label": v, "open": 0, "fixed_unverified": 0, "closed": 0, "total": 0}
+        k: {"label": v, "open": 0, "fixed_unverified": 0, "auditor_verified": 0, "closed": 0, "total": 0}
         for k, v in CLUSTER_LABELS.items()
     }
+    user_feedback_open = 0
     for d in defects:
         st = str(d.get("status") or "OPEN")
         by_status[st] = by_status.get(st, 0) + 1
         cl = str(d.get("cluster") or "ANCHORING_POLARITY_14GATE")
         if cl not in by_cluster:
-            by_cluster[cl] = {"label": cl, "open": 0, "fixed_unverified": 0, "closed": 0, "total": 0}
+            by_cluster[cl] = {"label": cl, "open": 0, "fixed_unverified": 0, "auditor_verified": 0, "closed": 0, "total": 0}
         by_cluster[cl]["total"] += 1
-        if st in ("OPEN", "REGRESSION_OPEN"):
+        if st in ("OPEN", "REGRESSION_OPEN", "USER_REJECTED"):
             by_cluster[cl]["open"] += 1
             sev = str(d.get("severity") or "P1")
             by_severity_open[sev] = by_severity_open.get(sev, 0) + 1
+            if d.get("source") == "USER_FEEDBACK" or st == "USER_REJECTED":
+                user_feedback_open += 1
         elif st == "FIXED_UNVERIFIED":
             by_cluster[cl]["fixed_unverified"] += 1
-        elif st == "PIXEL_VERIFIED_CLOSED":
+        elif st in ("AUDITOR_VERIFIED", "PIXEL_VERIFIED_CLOSED"):
+            by_cluster[cl]["auditor_verified"] += 1
+            by_cluster[cl]["closed"] += 1
+        elif st == "USER_APPROVED":
             by_cluster[cl]["closed"] += 1
 
     view_counts = {"PASS": 0, "WARN": 0, "FAIL": 0, "MISSING": 0, "UNMODELED_IN_3D": 0}
+    views_awaiting_user = 0
+    views_user_approved = 0
     for m in models.values():
         for v in m.get("views") or []:
             vs = str(v.get("status") or "WARN").upper()
             view_counts[vs] = view_counts.get(vs, 0) + 1
+            us = (v.get("user_signoff") or {}).get("status")
+            if us == "APPROVED":
+                views_user_approved += 1
+            elif vs == "PASS":
+                views_awaiting_user += 1
 
-    actionable_total = (
-        by_status["OPEN"]
-        + by_status["FIXED_UNVERIFIED"]
-        + by_status["PIXEL_VERIFIED_CLOSED"]
-        + by_status["REGRESSION_OPEN"]
-    )
-    closed_pct = (
-        round(100.0 * by_status["PIXEL_VERIFIED_CLOSED"] / actionable_total, 1)
-        if actionable_total > 0
-        else 100.0
-    )
+    auditor_done = by_status["AUDITOR_VERIFIED"] + by_status["PIXEL_VERIFIED_CLOSED"]
+    user_approved = by_status["USER_APPROVED"]
+    open_like = by_status["OPEN"] + by_status["REGRESSION_OPEN"] + by_status["USER_REJECTED"]
+    actionable_total = open_like + by_status["FIXED_UNVERIFIED"] + auditor_done + user_approved
+    closed_pct = round(100.0 * (auditor_done + user_approved) / actionable_total, 1) if actionable_total > 0 else 100.0
+    user_approved_pct = round(100.0 * user_approved / actionable_total, 1) if actionable_total > 0 else 0.0
     return {
         "models_total": len(models),
         "views_total": sum(view_counts.values()),
         "view_counts": view_counts,
+        "views_awaiting_user": views_awaiting_user,
+        "views_user_approved": views_user_approved,
+        "awaiting_user_review_defects": auditor_done,
+        "user_feedback_open_count": user_feedback_open,
         "actionable_defects_total": actionable_total,
         "closed_pct": closed_pct,
+        "user_approved_pct": user_approved_pct,
         "by_status": by_status,
         "by_severity_open": by_severity_open,
         "by_cluster": by_cluster,
@@ -387,23 +403,45 @@ def _extract_model_metrics_from_packet(packet_path: Path) -> Dict[str, Any]:
 def _write_next_dispatch_brief(conv_dir: Path, ledger: Dict[str, Any]) -> Path:
     out_md = conv_dir / "NEXT_DISPATCH_BRIEF.md"
     summary = ledger.get("summary") or {}
+    bs = summary.get("by_status") or {}
     lines: List[str] = [
         f"# V5.1 自主閉環下一輪派工簡報（更新：{ledger.get('updated_display')}）",
         "",
         f"- **總可行動缺陷**：`{summary.get('actionable_defects_total')}` · "
-        f"**OPEN**：`{summary.get('by_status', {}).get('OPEN', 0)}` · "
-        f"**REGRESSION_OPEN**：`{summary.get('by_status', {}).get('REGRESSION_OPEN', 0)}` · "
-        f"**FIXED_UNVERIFIED**：`{summary.get('by_status', {}).get('FIXED_UNVERIFIED', 0)}` · "
-        f"**PIXEL_VERIFIED_CLOSED**：`{summary.get('by_status', {}).get('PIXEL_VERIFIED_CLOSED', 0)}` ({summary.get('closed_pct', 0)}%)",
+        f"**OPEN**：`{bs.get('OPEN', 0)}` · "
+        f"**USER_REJECTED**：`{bs.get('USER_REJECTED', 0)}` · "
+        f"**REGRESSION_OPEN**：`{bs.get('REGRESSION_OPEN', 0)}` · "
+        f"**FIXED_UNVERIFIED**：`{bs.get('FIXED_UNVERIFIED', 0)}` · "
+        f"**AUDITOR_VERIFIED(待使用者簽核)**：`{bs.get('AUDITOR_VERIFIED', 0) + bs.get('PIXEL_VERIFIED_CLOSED', 0)}` · "
+        f"**USER_APPROVED**：`{bs.get('USER_APPROVED', 0)}` ({summary.get('closed_pct', 0)}%)",
         f"- **視圖分布**：`{summary.get('view_counts')}`",
-        "",
-        "## 按通用架構根因群組派工清單（禁止針對單一料號寫死特例）",
         "",
     ]
 
+    user_items = [
+        d for d in (ledger.get("defects") or [])
+        if d.get("status") in ("OPEN", "USER_REJECTED", "REGRESSION_OPEN")
+        and (d.get("source") == "USER_FEEDBACK" or d.get("status") == "USER_REJECTED")
+    ]
+    if user_items:
+        lines.append("## [最高優先級] 使用者個人修改建議與退回項目（必須以通用幾何原則優先修復）")
+        lines.append("")
+        for it in user_items:
+            note_extra = f" | 退回理由: {it.get('user_note')}" if it.get("user_note") else ""
+            lines.append(
+                f"- `{it['defect_id']}` [{it['severity']}][{it['status']}] "
+                f"`{it['model_id']}` / `{it['view_key']}` (`{it['cluster']}`): {it['description']}{note_extra}"
+            )
+        lines.append("")
+
+    lines.extend([
+        "## 按通用架構根因群組派工清單（禁止針對單一料號寫死特例）",
+        "",
+    ])
+
     by_cl: Dict[str, List[Dict[str, Any]]] = {}
     for d in ledger.get("defects") or []:
-        if d.get("status") in ("OPEN", "REGRESSION_OPEN"):
+        if d.get("status") in ("OPEN", "REGRESSION_OPEN", "USER_REJECTED"):
             by_cl.setdefault(str(d.get("cluster") or "ANCHORING_POLARITY_14GATE"), []).append(d)
 
     for cl_key, cl_label in CLUSTER_LABELS.items():
@@ -414,14 +452,212 @@ def _write_next_dispatch_brief(conv_dir: Path, ledger: Dict[str, Any]) -> Path:
         lines.append(f"### `{cl_key}` — {cl_label}（OPEN={len(items)}｜P0={p0_cnt}）")
         lines.append("")
         for it in items:
+            src_tag = "[USER]" if (it.get("source") == "USER_FEEDBACK" or it.get("status") == "USER_REJECTED") else ""
             lines.append(
-                f"- `{it['defect_id']}` [{it['severity']}][{it['root_cause']}] "
+                f"- `{it['defect_id']}` {src_tag}[{it['severity']}][{it['root_cause']}] "
                 f"`{it['model_id']}` / `{it['view_key']}`: {it['description']}"
             )
         lines.append("")
 
     out_md.write_text("\n".join(lines), encoding="utf-8")
     return out_md
+
+
+def record_user_review(
+    conv_dir: Path,
+    *,
+    model_id: str,
+    view_key: str,
+    action: str,
+    defect_id: Optional[str] = None,
+    note: str = "",
+    reviewer: str = "engineer",
+) -> Dict[str, Any]:
+    """Apply Human-in-the-Loop user approval or rejection onto DEFECT_LEDGER.json."""
+    ledger_path = conv_dir / "DEFECT_LEDGER.json"
+    ledger = _read_json(ledger_path)
+    if not ledger:
+        raise FileNotFoundError("DEFECT_LEDGER.json not found")
+    models_map = ledger.get("models") or {}
+    if model_id not in models_map:
+        raise KeyError(f"Unknown model_id: {model_id}")
+
+    m = models_map[model_id]
+    defects: List[Dict[str, Any]] = ledger.get("defects") or []
+    vk = str(view_key or "__FULL__").lower()
+    now_disp = _now_display()
+    note_clean = str(note or "").strip()
+    changed = 0
+    created_id: Optional[str] = None
+
+    if action == "approve_defect":
+        for d in defects:
+            if d.get("defect_id") == defect_id:
+                d["status"] = "USER_APPROVED"
+                d["user_reviewer"] = reviewer
+                d["user_reviewed_at"] = now_disp
+                if note_clean:
+                    d["user_note"] = note_clean
+                changed += 1
+                break
+    elif action == "reject_defect":
+        for d in defects:
+            if d.get("defect_id") == defect_id:
+                d["status"] = "USER_REJECTED"
+                d["severity"] = "P0"
+                d["user_reviewer"] = reviewer
+                d["user_reviewed_at"] = now_disp
+                if note_clean:
+                    d["user_note"] = note_clean
+                changed += 1
+                break
+    elif action == "approve_view":
+        for vw in m.get("views") or []:
+            if vk == "__full__" or str(vw.get("view_key") or "").lower() == vk:
+                vw["user_signoff"] = {"status": "APPROVED", "by": reviewer, "at": now_disp, "note": note_clean}
+        for d in defects:
+            if d.get("model_id") == model_id and (vk == "__full__" or d.get("view_key") == vk):
+                if d.get("status") in ("AUDITOR_VERIFIED", "PIXEL_VERIFIED_CLOSED"):
+                    d["status"] = "USER_APPROVED"
+                    d["user_reviewer"] = reviewer
+                    d["user_reviewed_at"] = now_disp
+                    if note_clean:
+                        d["user_note"] = note_clean
+                    changed += 1
+    elif action == "reject_view":
+        for vw in m.get("views") or []:
+            if vk == "__full__" or str(vw.get("view_key") or "").lower() == vk:
+                vw["user_signoff"] = {"status": "REJECTED", "by": reviewer, "at": now_disp, "note": note_clean}
+        desc = note_clean or f"使用者退回視圖 {vk.upper()}，請重新檢查並修正"
+        fb = add_user_feedback_defect(
+            conv_dir,
+            model_id=model_id,
+            view_key="front" if vk == "__full__" else vk,
+            severity="P0",
+            description=desc,
+            reviewer=reviewer,
+            status_override="USER_REJECTED",
+            _ledger_in=ledger,
+        )
+        created_id = fb["defect_id"]
+        changed += 1
+    else:
+        raise ValueError(f"Unsupported review action: {action}")
+
+    ledger["summary"] = _compute_ledger_summary(defects, models_map)
+    ledger["updated_at"] = _now_iso()
+    ledger["updated_display"] = now_disp
+    _atomic_write_json(ledger_path, ledger)
+    _write_next_dispatch_brief(conv_dir, ledger)
+
+    # Append audit trail
+    fb_log = conv_dir / "USER_FEEDBACK.jsonl"
+    with fb_log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({
+            "ts": now_disp,
+            "type": "REVIEW",
+            "action": action,
+            "model_id": model_id,
+            "view_key": vk,
+            "defect_id": defect_id or created_id,
+            "note": note_clean,
+            "reviewer": reviewer,
+        }, ensure_ascii=False) + "\n")
+
+    update_live_status(
+        conv_dir,
+        event_message=f"使用者簽核 [{action}] {model_id}/{vk.upper()}" + (f"：{note_clean[:80]}" if note_clean else ""),
+    )
+    return {"ok": True, "action": action, "changed": changed, "created_defect_id": created_id, "summary": ledger["summary"]}
+
+
+def add_user_feedback_defect(
+    conv_dir: Path,
+    *,
+    model_id: str,
+    view_key: str,
+    severity: str = "P0",
+    description: str,
+    reviewer: str = "engineer",
+    status_override: str = "OPEN",
+    _ledger_in: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Inject a user-authored modification suggestion directly into DEFECT_LEDGER.json."""
+    ledger_path = conv_dir / "DEFECT_LEDGER.json"
+    ledger = _ledger_in if _ledger_in is not None else _read_json(ledger_path)
+    if not ledger:
+        raise FileNotFoundError("DEFECT_LEDGER.json not found")
+    models_map = ledger.get("models") or {}
+    if model_id not in models_map:
+        raise KeyError(f"Unknown model_id: {model_id}")
+
+    desc_clean = str(description or "").strip()
+    if not desc_clean:
+        raise ValueError("Feedback description cannot be empty")
+    sev = str(severity or "P0").upper()
+    if sev not in ("P0", "P1", "P2"):
+        sev = "P0"
+
+    m = models_map[model_id]
+    vk = str(view_key or "front").lower()
+    if vk == "__full__":
+        vk = "full"
+    cur_iter = int(ledger.get("current_iteration") or 0)
+    now_disp = _now_display()
+    cl = _classify_defect_cluster(desc_clean, vk, "FAIL", "B")
+    prefix = model_id.split("_")[0][:4].upper()
+    sig_hex = hashlib.sha1(f"USER|{model_id}|{vk}|{desc_clean}|{time.time()}".encode("utf-8")).hexdigest()[:6].upper()
+    did = f"U-{prefix}-{re.sub(r'[^A-Za-z0-9]+', '', vk.upper())[:6]}-{sig_hex}"
+
+    rec = {
+        "defect_id": did,
+        "source": "USER_FEEDBACK",
+        "model_id": model_id,
+        "category": m.get("category") or model_id,
+        "view_key": vk,
+        "view_label": vk.upper(),
+        "severity": sev,
+        "root_cause": "USER",
+        "cluster": cl,
+        "description": f"[使用者建議] {desc_clean}",
+        "signature": _normalize_text_signature(desc_clean),
+        "status": status_override,
+        "first_seen_iter": cur_iter,
+        "last_seen_iter": cur_iter,
+        "closed_iter": None,
+        "closed_by": None,
+        "user_reviewer": reviewer,
+        "user_reviewed_at": now_disp,
+        "user_note": desc_clean,
+    }
+    ledger.setdefault("defects", []).insert(0, rec)
+
+    if _ledger_in is None:
+        ledger["summary"] = _compute_ledger_summary(ledger["defects"], models_map)
+        ledger["updated_at"] = _now_iso()
+        ledger["updated_display"] = now_disp
+        _atomic_write_json(ledger_path, ledger)
+        _write_next_dispatch_brief(conv_dir, ledger)
+
+        fb_log = conv_dir / "USER_FEEDBACK.jsonl"
+        with fb_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "ts": now_disp,
+                "type": "FEEDBACK",
+                "defect_id": did,
+                "model_id": model_id,
+                "view_key": vk,
+                "severity": sev,
+                "cluster": cl,
+                "description": desc_clean,
+                "reviewer": reviewer,
+            }, ensure_ascii=False) + "\n")
+
+        update_live_status(
+            conv_dir,
+            event_message=f"收到使用者個人修改建議 [{did}][{sev}] {model_id}/{vk.upper()}：{desc_clean[:80]}",
+        )
+    return rec
 
 
 def cmd_init_ledger(args: argparse.Namespace) -> int:
@@ -892,7 +1128,7 @@ def cmd_update_ledger(args: argparse.Namespace) -> int:
             existing_for_view = [d for d in defects if d["model_id"] == mid and d["view_key"] == vk]
             matched_new_sigs: set[str] = set()
             for d in existing_for_view:
-                if d["status"] == "UNMODELED_IN_3D":
+                if d["status"] in ("UNMODELED_IN_3D", "USER_APPROVED"):
                     continue
                 sig = d.get("signature") or _normalize_text_signature(d.get("description", ""))
                 still_present = (vst != "PASS") and any(
@@ -904,14 +1140,14 @@ def cmd_update_ledger(args: argparse.Namespace) -> int:
                             matched_new_sigs.add(ns)
                             break
                     d["last_seen_iter"] = args.iter
-                    if d["status"] == "PIXEL_VERIFIED_CLOSED":
+                    if d["status"] in ("AUDITOR_VERIFIED", "PIXEL_VERIFIED_CLOSED"):
                         d["status"] = "REGRESSION_OPEN"
                         reopened_cnt += 1
                     elif d["status"] == "FIXED_UNVERIFIED":
                         d["status"] = "OPEN"
                 else:
-                    if d["status"] in ("OPEN", "FIXED_UNVERIFIED", "REGRESSION_OPEN"):
-                        d["status"] = "PIXEL_VERIFIED_CLOSED"
+                    if d["status"] in ("OPEN", "FIXED_UNVERIFIED", "REGRESSION_OPEN", "USER_REJECTED"):
+                        d["status"] = "AUDITOR_VERIFIED"
                         d["closed_iter"] = args.iter
                         d["closed_by"] = f"cad-drawing-auditor-v2@iter_{args.iter:02d}"
                         closed_cnt += 1

@@ -740,6 +740,7 @@ def _sanitize_ledger_for_web(ledger: Dict[str, Any]) -> Dict[str, Any]:
                 "ok_points": list(vw.get("ok_points") or []),
                 "defects": list(vw.get("defects") or []),
                 "defect_ids": list(vw.get("defect_ids") or []),
+                "user_signoff": vw.get("user_signoff"),
                 "latest_pair_url": f"/api/v4/convergence/image/{mid}/view_latest__{vk}" if has_latest else None,
                 "baseline_pair_url": f"/api/v4/convergence/image/{mid}/view_baseline__{vk}" if has_base else None,
             })
@@ -854,3 +855,70 @@ def get_v5_convergence_image(
         raise HTTPException(status_code=404, detail="Convergence image not accessible")
 
     return FileResponse(str(resolved), media_type="image/png")
+
+
+@router.post("/convergence/review")
+def post_v5_convergence_user_review(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Record Human-in-the-Loop user approval or rejection for a view or defect."""
+    conv_dir = _require_v4_lab_sandbox()
+    model_id = _safe_id(str(body.get("model_id") or ""), "model_id")
+    view_key = str(body.get("view_key") or "__FULL__").strip()
+    action = str(body.get("action") or "").strip()
+    defect_id = str(body.get("defect_id") or "").strip() or None
+    note = str(body.get("note") or "").strip()[:1000]
+    if action not in {"approve_defect", "reject_defect", "approve_view", "reject_view"}:
+        raise HTTPException(status_code=400, detail="Unsupported review action")
+
+    from tools.v5_convergence_workbench import record_user_review
+
+    reviewer = getattr(current_user, "display_name", None) or getattr(current_user, "email", None) or "engineer"
+    try:
+        return record_user_review(
+            conv_dir,
+            model_id=model_id,
+            view_key=view_key,
+            action=action,
+            defect_id=defect_id,
+            note=note,
+            reviewer=str(reviewer),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/convergence/feedback")
+def post_v5_convergence_user_feedback(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Add a user-authored personal engineering modification suggestion to DEFECT_LEDGER."""
+    conv_dir = _require_v4_lab_sandbox()
+    model_id = _safe_id(str(body.get("model_id") or ""), "model_id")
+    view_key = str(body.get("view_key") or "front").strip()
+    severity = str(body.get("severity") or "P0").strip().upper()
+    description = str(body.get("description") or "").strip()[:1200]
+    if not description:
+        raise HTTPException(status_code=400, detail="Feedback description is required")
+
+    from tools.v5_convergence_workbench import add_user_feedback_defect
+
+    reviewer = getattr(current_user, "display_name", None) or getattr(current_user, "email", None) or "engineer"
+    try:
+        rec = add_user_feedback_defect(
+            conv_dir,
+            model_id=model_id,
+            view_key=view_key,
+            severity=severity,
+            description=description,
+            reviewer=str(reviewer),
+        )
+        return {"ok": True, "defect": rec}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
