@@ -1820,7 +1820,7 @@ def _snap_linear_pair_to_silhouette(
         if not is_envelope_role:
             for cx_c, cy_c, _r_c in full_circles:
                 if math.hypot(pt[0] - cx_c, pt[1] - cy_c) <= 1.25:
-                    if _r_c >= 2.5:
+                    if _r_c >= 3.5:
                         return (cx_c + nx * (_r_c + 0.8), cy_c + ny * (_r_c + 0.8))
                     return (cx_c, cy_c)
             # 2. Universal Local-Step & Section-Core Grounding:
@@ -5870,7 +5870,7 @@ def _draw_cpk_symbol_badge(
     kind, inner = parsed
     inv_s = 1.0 / max(paper_scale, 0.05)
     r = (1.80 if len(inner) <= 1 else 2.10) * inv_s
-    x0, y0, x1, y1 = text_box[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s
+    x0, y0, x1, y1 = text_box[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s
     cx_t = 0.5 * (x0 + x1)
     cy_t = 0.5 * (y0 + y1)
 

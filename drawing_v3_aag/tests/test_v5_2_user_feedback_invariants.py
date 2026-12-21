@@ -58,3 +58,22 @@ def test_v3_renderer_monochrome_multi_solid_and_integrity() -> None:
     assert "truncated for diff preview" not in txt
     assert '"VISIBLE_SOLID_1": "#ffffff"' in txt
     assert '"VISIBLE_SOLID_1": "#00e5ff"' not in txt
+
+
+def test_draw_cpk_symbol_badge_renders_without_unpack_error() -> None:
+    import ezdxf
+    from drawing_v3_aag.engine.v3_renderer import _draw_cpk_symbol_badge
+
+    doc = ezdxf.new("R2010")
+    doc.layers.add("CPK_SYMBOL")
+    msp = doc.modelspace()
+    ents = _draw_cpk_symbol_badge(
+        msp,
+        (10.0, 20.0, 22.0, 24.0),
+        "(18)",
+        paper_scale=0.5,
+        occupied_text_boxes=[(10.0, 20.0, 22.0, 24.0)],
+        part_bbox=(0.0, 0.0, 80.0, 15.0),
+    )
+    assert len(ents) >= 2
+
