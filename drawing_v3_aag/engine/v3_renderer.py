@@ -5222,10 +5222,16 @@ def _draw_linear_dimension_outside(
     max_part_proj = max((c[0] - p1[0]) * nx + (c[1] - p1[1]) * ny for c in corners)
 
     inv_s = 1.0 / max(paper_scale, 0.05)
-    txt_h = 2.25 * inv_s
-    asz = 2.25 * inv_s
-    base_margin = 4.6 * inv_s
-    rail_step = max(4.5 * inv_s, 2.15 * txt_h) if occupied_dim_tracks is not None else (4.5 * inv_s)
+    _dense_track_cnt = sum(len(v_tr) for v_tr in (occupied_dim_tracks or {}).values()) if isinstance(occupied_dim_tracks, Mapping) else 0
+    _is_dense_view_dim = (_dense_track_cnt >= 6) or (len(occupied_text_boxes) >= 8)
+    txt_h = (2.25 if _is_dense_view_dim else 2.5) * inv_s
+    asz = (2.25 if _is_dense_view_dim else 2.6) * inv_s
+    base_margin = (4.8 if _is_dense_view_dim else 5.8) * inv_s
+    rail_step = (
+        max(4.6 * inv_s, 2.25 * txt_h)
+        if _is_dense_view_dim
+        else (max(5.5 * inv_s, 2.7 * txt_h) if occupied_dim_tracks is not None else (5.5 * inv_s))
+    )
     max_along_shift = 13.5 * inv_s
     max_shoulder_len = 18.0 * inv_s
 
@@ -5668,7 +5674,7 @@ def _draw_linear_dimension_outside(
                 self_pad = 0.45 * inv_s
                 tbox_self = (tbox[0] - self_pad, tbox[1] - self_pad, tbox[2] + self_pad, tbox[3] + self_pad)
                 self_cut_cnt = sum(1 for s, en in virt_lines if _segments_intersect_box(s, en, tbox_self))
-                ob_pad_cc = 0.22 * inv_s
+                ob_pad_cc = 0.60 * inv_s
                 cross_cut_cnt = sum(
                     1 for ob in occupied_text_boxes
                     if any(
@@ -5749,7 +5755,7 @@ def _draw_linear_dimension_outside(
             break
         # Strict GT side lock: if s_idx == 0 (explicit GT side!) has a text-collision-free candidate
         # outside the body, DO NOT jump to the opposite side and inflate viewport height!
-        if s_idx == 0 and _has_ref_pside_m and best_fallback is not None and best_fallback[0] < 1.2e6:
+        if s_idx == 0 and _has_ref_pside_m and best_fallback is not None and best_fallback[0] < 4.5e5:
             break
 
     if dim_entity is None:
