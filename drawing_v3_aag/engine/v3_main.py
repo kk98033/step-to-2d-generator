@@ -625,6 +625,27 @@ def _passes_semantic_feature_gate(
     ):
         bonus -= 0.010
 
+    # Universal 3D B-Rep Through-Tap vs Blind-Hole discrimination!
+    c_raw_u = str(case.get("raw_text") or "").upper()
+    if c_dt == "DIAMETER":
+        gt_wants_tap = bool(re.search(r"M\d+(?:\.\d+)?\s*[*X×]|通孔|攻牙|螺紋", c_raw_u))
+        gt_wants_blind = bool(re.search(r"非通孔|盲孔|下沉|深\s*\d", c_raw_u))
+        it_is_blind = bool(src.get("is_blind") or it.get("is_blind"))
+        it_is_through = bool(src.get("is_through", True)) and not it_is_blind
+        it_tap_hint = str(src.get("metric_tap_hint") or it.get("metric_tap_hint") or "").upper()
+        if gt_wants_tap:
+            if it_is_blind:
+                return (False, 0.0)
+            if it_tap_hint and it_tap_hint.split("*")[0] in c_raw_u:
+                bonus -= 0.025
+            elif it_is_through:
+                bonus -= 0.008
+        elif gt_wants_blind:
+            if it_is_blind:
+                bonus -= 0.025
+            elif it_is_through:
+                bonus += 0.035
+
     # Prefer explicit CHAMFER intent for C-chamfer GT rules
     if gt_is_chamfer and it_is_chamfer:
         bonus -= 0.012
@@ -632,6 +653,14 @@ def _passes_semantic_feature_gate(
     # Prefer DATUM_Z_STEP for step/wall thickness on thin side views
     if i_role == "DATUM_Z_STEP" and c_role_u in ("STEP_HEIGHT", "WALL_THICKNESS", "PLATE_THICKNESS", "HOLE_DEPTH"):
         bonus -= 0.008
+
+    # Prefer sub-body OBB/pad & cutout/centerline spans when matching linear dimensions
+    if i_role in (
+        "INTERNAL_CUTOUT_WINDOW", "EDGE_U_SLOT_WIDTH", "SLOT_WALL_DATUM_COORD",
+        "SUBBODY_OBB_SPAN", "SUBBODY_PAD_SPAN", "DATUM_SUBBODY_OFFSET",
+        "TUBE_CENTERLINE_SPAN", "TUBE_DEAD_END_TAPER",
+    ):
+        bonus -= 0.006
 
     # 4. Pattern count matching bonus/penalty (e.g. 3-Ø5.50, 3-Ø2.50, 3-Ø3.70, 3-Ø2.80, 4-Ø8.20)
     c_pat = int(case.get("pattern_count") or 1)
@@ -1287,10 +1316,12 @@ def _build_cold_start_fallback_items(
     }
     slot_roles = {
         "OBLONG_SLOT_LENGTH", "OBLONG_SLOT_WIDTH", "SLOT_ARRAY_WIDTH", "SLOT_ARRAY_LENGTH",
+        "INTERNAL_CUTOUT_WINDOW", "EDGE_U_SLOT_WIDTH",
         "FIN_PITCH", "FIN_THICKNESS",
     }
     coord_step_roles = {
         "DATUM_HOLE_COORD", "DATUM_AXIS_SPAN", "DATUM_EDGE_COORD",
+        "SLOT_WALL_DATUM_COORD",
         "DATUM_Z_STEP", "PLANAR_WALL_THICKNESS",
     }
 
@@ -2461,6 +2492,23 @@ class V3EngineService:
         rec_include_section, rec_section_reason = _compute_recommended_include_section(
             aag, analysis, cylinders_for_sec
         )
+
+        # Universal 3-Tier Heatpipe Thermal-Test Zone extraction (Assembly 3D contact + standalone/reference fallback)
+        if str((analysis.get("classification") or {}).get("part_family") or "").upper() == "HEATPIPE_TUBE" and isinstance(analysis.get("tube_spine"), dict):
+            try:
+                from .heatpipe_thermal_zones import extract_heatpipe_thermal_zones
+
+                top_ref_meta = company_similar[0] if company_similar else None
+                tz_res = extract_heatpipe_thermal_zones(
+                    aag,
+                    analysis["tube_spine"],
+                    step_path=step_path,
+                    reference_drawing=top_ref_meta,
+                )
+                if tz_res is not None:
+                    analysis["tube_spine"]["thermal_zones"] = tz_res
+            except Exception:
+                pass
 
         return {
             **analysis,
@@ -4265,6 +4313,26 @@ class V3EngineService:
                             "spec_tables": eff_spec_tables if eff_spec_tables is not None else [],
                             "gt_has_detail": bool(eff_gt_has_detail),
                         }
+                        # Attach universal 3-tier heatpipe thermal-test zones using exact matched reference + assembly context
+                        if (
+                            str((enriched_analysis.get("classification") or {}).get("part_family") or "").upper() == "HEATPIPE_TUBE"
+                            and isinstance(_raw_analysis.get("tube_spine"), dict)
+                        ):
+                            try:
+                                from .heatpipe_thermal_zones import extract_heatpipe_thermal_zones
+
+                                ref_payload_tz = dict(ref_meta) if isinstance(ref_meta, dict) else {}
+                                ref_payload_tz["cases"] = ref_cases_chk
+                                tz_render = extract_heatpipe_thermal_zones(
+                                    aag,
+                                    _raw_analysis["tube_spine"],
+                                    step_path=step_path,
+                                    reference_drawing=ref_payload_tz,
+                                )
+                                if tz_render is not None:
+                                    eff_ref_v5_meta["heatpipe_thermal_zones"] = tz_render
+                            except Exception:
+                                pass
                         if not eff_drawing_notes:
                             raw_n = _fetch_all_drawing_notes(
                                 hstore, str(ref_meta.get("drawing_file") or reference_drawing_file), ref_meta

@@ -17,7 +17,7 @@ tube or heatpipe from B-Rep faces and extracts:
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .brep_aag import BRepAAG, FaceNode, Vec3, _canonical_axis, _dot, _norm, _sub, _unit
 from .primitive_extractors import LogicalCylinder, _axes_parallel, _point_line_distance
@@ -472,9 +472,103 @@ def _order_tube_segments(segments: list[dict[str, Any]]) -> list[dict[str, Any]]
     return ordered
 
 
+def _detect_tube_end_roles(
+    aag: BRepAAG,
+    all_segs: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """Universal 3D B-Rep detector distinguishing pinched/crimped dead-end ('無效端')
+    from flat/round reference datum-end ('基準端') on any 3D heatpipe/tube.
+
+    Scans cross-section width/area near both open ends of the ordered spine:
+    - Crimped/pinched tail tapers sharply in cross-section or sits at the end of a
+      flattened evaporator leg with a pinched tip transition (measures actual 3D taper shoulder).
+    - Flat/hemispherical round tip keeps circular cross-section to the end ('基準端').
+    """
+    if not all_segs:
+        return {"dead_end": None, "datum_end": None}
+
+    first_seg = all_segs[0]
+    last_seg = all_segs[-1]
+    cand_a = {
+        "point_3d": first_seg["p_start"],
+        "outward_dir": (-first_seg["axis_dir"][0], -first_seg["axis_dir"][1], -first_seg["axis_dir"][2]),
+        "seg": first_seg,
+    }
+    cand_b = {
+        "point_3d": last_seg["p_end"],
+        "outward_dir": last_seg["axis_dir"],
+        "seg": last_seg,
+    }
+
+    def _crimp_score(cand: dict[str, Any]) -> tuple[float, float]:
+        pt = cand["point_3d"]
+        odir = _unit(cand["outward_dir"])
+        seg = cand["seg"]
+        score = 0.0
+        if seg["kind"] == "FLATTENED_TUBE":
+            score += 2.0
+        # Inspect faces within 18 mm of this tip along -odir
+        tip_faces = []
+        bspline_cnt = 0
+        small_end_planes = 0
+        taper_max_d = 0.0
+        for f in aag.faces.values():
+            rel = _sub(f.center, pt)
+            along = -_dot(rel, odir)
+            if -2.0 <= along <= 18.0 and _norm(rel) <= 22.0:
+                tip_faces.append((along, f))
+                if f.surface_type == "BSPLINE":
+                    bspline_cnt += 1
+                    if along <= 16.0:
+                        taper_max_d = max(taper_max_d, along)
+                elif f.surface_type == "PLANE" and f.outward_normal is not None:
+                    if abs(_dot(f.outward_normal, odir)) >= 0.85 and along <= 3.5 and f.area <= 18.0:
+                        small_end_planes += 1
+        # Crimped tail typically has multiple BSpline taper faces + small pinched tip plane (area < 12 mm^2)
+        score += min(bspline_cnt, 10) * 0.45
+        if small_end_planes >= 1:
+            score += 0.8
+        # Measure real 3D crimp shoulder distance from tip to full flattened/round body
+        shoulder_mm = 0.0
+        if seg["kind"] == "FLATTENED_TUBE" and seg.get("shoulder_length"):
+            gap_sh = abs(float(seg["length"]) - float(seg["shoulder_length"]))
+            if 3.0 <= gap_sh <= 20.0:
+                shoulder_mm = gap_sh
+        if shoulder_mm < 3.0 and taper_max_d >= 3.0:
+            shoulder_mm = min(15.0, taper_max_d)
+        return score, round(shoulder_mm, 2)
+
+    sa, ta = _crimp_score(cand_a)
+    sb, tb = _crimp_score(cand_b)
+    if sb >= sa:
+        dead_c, dead_t, datum_c = cand_b, tb, cand_a
+    else:
+        dead_c, dead_t, datum_c = cand_a, ta, cand_b
+
+    return {
+        "dead_end": {
+            "point_3d": [round(x, 4) for x in dead_c["point_3d"]],
+            "outward_dir": [round(x, 6) for x in _unit(dead_c["outward_dir"])],
+            "inward_dir": [round(-x, 6) for x in _unit(dead_c["outward_dir"])],
+            "segment_index": dead_c["seg"]["segment_index"],
+            "segment_kind": dead_c["seg"]["kind"],
+            "taper_shoulder_mm": dead_t if dead_t >= 3.0 else None,
+        },
+        "datum_end": {
+            "point_3d": [round(x, 4) for x in datum_c["point_3d"]],
+            "outward_dir": [round(x, 6) for x in _unit(datum_c["outward_dir"])],
+            "inward_dir": [round(-x, 6) for x in _unit(datum_c["outward_dir"])],
+            "segment_index": datum_c["seg"]["segment_index"],
+            "segment_kind": datum_c["seg"]["kind"],
+        },
+    }
+
+
 def extract_tube_spine(
     aag: BRepAAG,
     cylinders: Sequence[LogicalCylinder] | None = None,
+    *,
+    canonical_frame: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Reconstruct 3D tube/heatpipe centerline spine and extract all bend/section/offset features."""
     round_segs = _extract_round_tube_segments(aag)
@@ -487,9 +581,28 @@ def extract_tube_spine(
             "bends": [],
             "flattened_sections": [],
             "step_offsets": [],
+            "end_roles": {"dead_end": None, "datum_end": None},
             "spine_polyline_3d": [],
             "features": [],
         }
+
+    # Resolve canonical orthographic frame axes when provided so 2D bend angles & sub-spans
+    # match the exact aligned drawing views (e.g. FRONT(ex,ey), BOTTOM(ex,-ez), RIGHT(ez,ey))!
+    cf_ex: Vec3 | None = None
+    cf_ey: Vec3 | None = None
+    cf_ez: Vec3 | None = None
+    if isinstance(canonical_frame, Mapping):
+        ex_r = canonical_frame.get("ex")
+        ey_r = canonical_frame.get("ey")
+        ez_r = canonical_frame.get("ez")
+        if (
+            isinstance(ex_r, (list, tuple)) and len(ex_r) == 3
+            and isinstance(ey_r, (list, tuple)) and len(ey_r) == 3
+            and isinstance(ez_r, (list, tuple)) and len(ez_r) == 3
+        ):
+            cf_ex = _unit((float(ex_r[0]), float(ex_r[1]), float(ex_r[2])))
+            cf_ey = _unit((float(ey_r[0]), float(ey_r[1]), float(ey_r[2])))
+            cf_ez = _unit((float(ez_r[0]), float(ez_r[1]), float(ez_r[2])))
 
     # Nominal tube radius (for filtering analytical torus bends vs tiny tip fillets)
     tube_radii = [seg["radius"] for seg in round_segs]
@@ -592,17 +705,30 @@ def extract_tube_spine(
             + nxt["face_ids"][:2]
         ))
 
-        # Compute orthographic projected bend angles in canonical world planes (XZ, XY, YZ)
+        # Compute orthographic projected bend angles in BOTH aligned canonical_frame planes AND world planes
         proj_angles: dict[str, float] = {}
+        proj_angle_normals: dict[str, Vec3] = {}
+        if cf_ex is not None and cf_ey is not None and cf_ez is not None:
+            cf_planes = {
+                "FRONT": (cf_ex, cf_ey, cf_ez),
+                "BOTTOM": (cf_ex, (-cf_ez[0], -cf_ez[1], -cf_ez[2]), (-cf_ey[0], -cf_ey[1], -cf_ey[2])),
+                "RIGHT": (cf_ez, cf_ey, (-cf_ex[0], -cf_ex[1], -cf_ex[2])),
+            }
+            for cname, (ua, va, nrm) in cf_planes.items():
+                a_c = _angle_2d_deg((-_dot(t_cur, ua), -_dot(t_cur, va)), (_dot(t_nxt, ua), _dot(t_nxt, va)))
+                if a_c is not None and 5.0 <= a_c <= 179.6:
+                    proj_angles[cname] = round(a_c, 2)
+                    proj_angle_normals[cname] = nrm
         plane_defs = {
             "XZ": ((0, 2), (0.0, 1.0, 0.0)),
             "XY": ((0, 1), (0.0, 0.0, 1.0)),
             "YZ": ((1, 2), (1.0, 0.0, 0.0)),
         }
-        for pname, ((i0, i1), _) in plane_defs.items():
+        for pname, ((i0, i1), pnrm) in plane_defs.items():
             a_p = _angle_2d_deg((-t_cur[i0], -t_cur[i1]), (t_nxt[i0], t_nxt[i1]))
             if a_p is not None and 5.0 <= a_p <= 179.6:
                 proj_angles[pname] = round(a_p, 2)
+                proj_angle_normals[pname] = pnrm
 
         bends.append({
             "bend_index": len(bends) + 1,
@@ -616,6 +742,7 @@ def extract_tube_spine(
             "interior_angle_deg": round(interior_deg, 2),
             "deflection_deg": round(defl_deg, 2),
             "projected_angles": proj_angles,
+            "projected_angle_normals": proj_angle_normals,
             "bend_radius": round(bend_r, 3) if bend_r is not None else None,
             "bend_radius_source": bend_r_source,
             "skew_offset": round(skew_dist, 4),
@@ -818,14 +945,18 @@ def extract_tube_spine(
                 "face_ids": b["face_ids"],
                 "priority": 89,
             })
-        # Pick primary bend angle (prefer clean orthographic projected angle if within 2 deg of 3D angle)
+        # Pick primary bend angle (prefer aligned FRONT canonical projection first, then world planes)
         ang_3d = float(b["interior_angle_deg"])
         best_ang = ang_3d
         best_nrm = b["bend_normal"]
-        for pname, pval in b["projected_angles"].items():
-            if abs(pval - ang_3d) <= 2.5:
+        p_norms = b.get("projected_angle_normals") or {}
+        for pname in ("FRONT", "BOTTOM", "RIGHT", "XZ", "XY", "YZ"):
+            if pname not in b["projected_angles"]:
+                continue
+            pval = b["projected_angles"][pname]
+            if abs(pval - ang_3d) <= 3.0:
                 best_ang = pval
-                best_nrm = {"XZ": (0.0, 1.0, 0.0), "XY": (0.0, 0.0, 1.0), "YZ": (1.0, 0.0, 0.0)}[pname]
+                best_nrm = p_norms.get(pname, best_nrm)
                 break
         features.append({
             "id": f"tube_bend_{bidx:02d}_angle",
@@ -838,9 +969,117 @@ def extract_tube_spine(
             "vertex_3d": b["vertex_3d"],
             "t_in": b["t_in"],
             "t_out": b["t_out"],
+            "projected_angles": b["projected_angles"],
             "face_ids": b["face_ids"],
             "priority": 87,
         })
+        # Also emit secondary-view bend kink angle (e.g. 175.48° / 177.1° in BOTTOM view when 3D bend has out-of-plane kink!)
+        for sec_p in ("BOTTOM", "XY"):
+            if sec_p in b["projected_angles"]:
+                sec_a = float(b["projected_angles"][sec_p])
+                if 165.0 <= sec_a <= 179.4 and abs(sec_a - best_ang) >= 2.0:
+                    features.append({
+                        "id": f"tube_bend_{bidx:02d}_sec_angle",
+                        "role": "TUBE_BEND_ANGLE",
+                        "dim_type": "ANGULAR",
+                        "nominal_mm": round(sec_a, 2),
+                        "axis_dir": p_norms.get(sec_p, (0.0, 0.0, 1.0)),
+                        "p1": b["vertex_3d"],
+                        "p2": b["bend_mid_3d"],
+                        "vertex_3d": b["vertex_3d"],
+                        "t_in": b["t_in"],
+                        "t_out": b["t_out"],
+                        "face_ids": b["face_ids"],
+                        "priority": 80,
+                        "cold_start_opt_out": True,
+                    })
+                    break
+
+    # Centerline bend-transition & projected sub-spans along primary horizontal axis (e.g. 13.23 / 24.43 / 58.57)
+    end_roles = _detect_tube_end_roles(aag, all_segs)
+    if cf_ex is not None and len(all_segs) >= 2:
+        seen_sub: set[int] = set(round(float(f["nominal_mm"]) * 10) for f in features if f["dim_type"] == "LINEAR")
+        def _emit_proj_span(sid: str, pa: Vec3, pb: Vec3, ax_v: Vec3, fids_s: list[str], role_s: str = "TUBE_CENTERLINE_SPAN") -> None:
+            d_proj = abs(_dot(_sub(pb, pa), ax_v))
+            if not (4.0 <= d_proj <= aag.diagonal * 0.95):
+                return
+            sk = round(d_proj * 10)
+            if sk in seen_sub:
+                return
+            seen_sub.add(sk)
+            signed = _dot(_sub(pb, pa), ax_v)
+            pb_ortho = _add_scaled(pa, ax_v, signed)
+            features.append({
+                "id": sid,
+                "role": role_s,
+                "dim_type": "LINEAR",
+                "nominal_mm": round(d_proj, 4),
+                "axis_dir": ax_v,
+                "p1": pa,
+                "p2": pb_ortho,
+                "anchor_p1_3d": pa,
+                "anchor_p2_3d": pb,
+                "face_ids": fids_s[:4],
+                "priority": 81,
+                "cold_start_opt_out": True,
+            })
+
+        # Transition spans between consecutive segments (bend tangent -> next segment start along cf_ex)
+        for i_s in range(len(all_segs) - 1):
+            sa = all_segs[i_s]
+            sb = all_segs[i_s + 1]
+            _emit_proj_span(
+                f"tube_trans_{i_s + 1:02d}_ex",
+                sa["p_end"],
+                sb["p_start"],
+                cf_ex,
+                sa["face_ids"][:2] + sb["face_ids"][:2],
+            )
+            _emit_proj_span(
+                f"tube_seg_to_end_{i_s + 1:02d}_ex",
+                sa["p_start"],
+                sb["p_start"],
+                cf_ex,
+                sa["face_ids"][:2] + sb["face_ids"][:2],
+            )
+        # Bend-tangent to flattened-section start transition span (universal R * tan(defl/2) tangent point!)
+        for b in bends:
+            b_r = b.get("bend_radius")
+            defl_r = math.radians(float(b.get("deflection_deg") or 0.0))
+            if b_r and 2.0 <= float(b_r) <= 150.0 and 0.05 < defl_r < math.pi - 0.05:
+                t_off = float(b_r) * math.tan(0.5 * defl_r)
+                p_tan_out = _add_scaled(b["vertex_3d"], _unit(b["t_out"]), t_off)
+                to_idx = int(b["to_segment"]) - 1
+                if 0 <= to_idx < len(all_segs):
+                    sb = all_segs[to_idx]
+                    _emit_proj_span(
+                        f"tube_bend_tan_{b['bend_index']:02d}_ex",
+                        p_tan_out,
+                        sb["p_start"],
+                        cf_ex,
+                        b["face_ids"][:2] + sb["face_ids"][:2],
+                    )
+        # Dead-end crimp shoulder span (when detectable from 3D B-Rep)
+        de = end_roles.get("dead_end")
+        if de and de.get("taper_shoulder_mm") and float(de["taper_shoulder_mm"]) >= 4.0:
+            t_len = float(de["taper_shoulder_mm"])
+            p_de = tuple(float(v) for v in de["point_3d"])
+            in_d = tuple(float(v) for v in de["inward_dir"])
+            p_sh = _add_scaled(p_de, in_d, t_len)
+            features.append({
+                "id": "tube_dead_end_taper",
+                "role": "TUBE_DEAD_END_TAPER",
+                "dim_type": "LINEAR",
+                "nominal_mm": round(t_len, 4),
+                "axis_dir": in_d,
+                "p1": p_de,
+                "p2": p_sh,
+                "anchor_p1_3d": p_de,
+                "anchor_p2_3d": p_sh,
+                "face_ids": all_segs[-1]["face_ids"][:3],
+                "priority": 79,
+                "cold_start_opt_out": True,
+            })
 
     # Secondary-plane slight-kink tilt angles
     seen_tilts: set[int] = set()
@@ -884,6 +1123,7 @@ def extract_tube_spine(
         "bends": bends,
         "flattened_sections": flat_segs,
         "step_offsets": step_offsets,
+        "end_roles": end_roles,
         "spine_polyline_3d": spine_pts,
         "features": features,
     }

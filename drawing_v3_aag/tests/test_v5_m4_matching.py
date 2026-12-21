@@ -497,8 +497,10 @@ class TestV5M4RealModelsMatching(unittest.TestCase):
         res = self._audit_real_pair(_FIN_1070, "2DM391070H-R00.dxf")
         self.assertGreaterEqual(res["matched_count"], 13)
         self.assertGreater(len(res["all_notes"]), 6)
-        # Round-2 FIX 1: V5 orthogonal datum face frame used (upright 0° roll)
-        self.assertEqual(res["view_alignment_plan"].get("alignment_method_v5"), "DOMINANT_DATUM_FACE_EDGES")
+        # Round-2 FIX 1 + Sprint C1 SO(3): V5 orthogonal datum face frame used (upright 0° roll)
+        self.assertTrue(
+            str(res["view_alignment_plan"].get("alignment_method_v5") or "").startswith("DOMINANT_DATUM_FACE_EDGES")
+        )
         self.assertEqual(res["view_alignment_plan"].get("front_rot_deg"), 0)
 
     @unittest.skipUnless(_V4_DB.exists() and _U06_COVER.exists(), "Real U06 DB/STEP not present")
@@ -548,7 +550,9 @@ class TestV5M4RealModelsMatching(unittest.TestCase):
                 shp, aag, vap["canonical_axes"], classification=raw["classification"]
             )
             self.assertLessEqual(roll_err, 0.05, f"Expected ~0° roll on PLATE, got {roll_err}°")
-            self.assertEqual(vap.get("alignment_method_v5"), "DOMINANT_DATUM_FACE_EDGES")
+            self.assertTrue(
+                str(vap.get("alignment_method_v5") or "").startswith("DOMINANT_DATUM_FACE_EDGES")
+            )
 
             d2_items = [m for m in res["matched_items"] if m["dim_type"] == "DIAMETER" and abs(m["intent_nominal"] - 2.0) < 0.05]
             self.assertEqual(len(d2_items), 1)

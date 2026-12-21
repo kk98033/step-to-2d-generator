@@ -572,9 +572,122 @@ def extract_oblong_slots(
     return slots
 
 
+_ISO_COARSE_TAP_DRILLS: tuple[tuple[str, float, float], ...] = (
+    ("M1.4*P0.3", 1.10, 0.06),
+    ("M1.6*P0.35", 1.25, 0.07),
+    ("M2*P0.4", 1.60, 0.08),
+    ("M2.5*P0.45", 2.05, 0.08),
+    ("M3*P0.5", 2.50, 0.09),
+    ("M3.5*P0.6", 2.90, 0.09),
+    ("M4*P0.7", 3.30, 0.10),
+    ("M5*P0.8", 4.20, 0.10),
+    ("M6*P1.0", 5.00, 0.12),
+)
+
+
+def _classify_hole_station_depth_and_tap(
+    aag: BRepAAG | None,
+    cyl: LogicalCylinder,
+) -> dict[str, Any]:
+    """Universal 3D B-Rep classifier distinguishing THROUGH holes (+ ISO tap-drill hints)
+    from BLIND holes (planar/conical closed bottom cap with depth < solid thickness along hole axis).
+    """
+    ax = _unit(cyl.axis_dir)
+    depth_mm = float(cyl.axial_length)
+    is_blind = False
+    is_through = True
+    tap_hint: str | None = None
+
+    if aag is not None:
+        # Estimate owning solid's extent along hole axis
+        s_lo, s_hi = float("inf"), float("-inf")
+        for f in aag.faces.values():
+            if f.solid_index != cyl.solid_index:
+                continue
+            bx0, by0, bz0 = f.bbox_min
+            bx1, by1, bz1 = f.bbox_max
+            lo_f = (
+                (bx0 if ax[0] >= 0 else bx1) * ax[0]
+                + (by0 if ax[1] >= 0 else by1) * ax[1]
+                + (bz0 if ax[2] >= 0 else bz1) * ax[2]
+            )
+            hi_f = (
+                (bx1 if ax[0] >= 0 else bx0) * ax[0]
+                + (by1 if ax[1] >= 0 else by0) * ax[1]
+                + (bz1 if ax[2] >= 0 else bz0) * ax[2]
+            )
+            if lo_f < s_lo:
+                s_lo = lo_f
+            if hi_f > s_hi:
+                s_hi = hi_f
+        solid_span = max(s_hi - s_lo, 0.0) if math.isfinite(s_lo) else 0.0
+
+        # Check cylinder endpoints along hole axis
+        h_lo = _dot(cyl.endpoint_3d(False), ax)
+        h_hi = _dot(cyl.endpoint_3d(True), ax)
+        if h_lo > h_hi:
+            h_lo, h_hi = h_hi, h_lo
+
+        # Inspect adjacent faces of cylinder faces for an interior closed bottom cap (PLANE/CONE)
+        has_interior_bottom_cap = False
+        for fid in cyl.face_ids:
+            for nb_item in aag.get_neighbors(fid):
+                nb_raw = nb_item[0] if isinstance(nb_item, tuple) else nb_item
+                nb = nb_raw if hasattr(nb_raw, "face_id") else aag.faces.get(str(nb_raw))
+                if nb is None or nb.face_id in cyl.face_ids:
+                    continue
+                if nb.surface_type == "PLANE" and nb.outward_normal is not None:
+                    if abs(_dot(nb.outward_normal, ax)) >= 0.96:
+                        nb_pos = _dot(nb.center, ax)
+                        # Interior cap: strictly inside solid extent AND small circular bottom area (<= 3.5x hole area)
+                        hole_area = math.pi * (cyl.radius ** 2)
+                        if (
+                            solid_span > 0.3
+                            and (nb_pos > s_lo + 0.22 and nb_pos < s_hi - 0.22)
+                            and nb.area <= max(hole_area * 4.0, 12.0)
+                        ):
+                            has_interior_bottom_cap = True
+                            break
+                elif nb.surface_type == "CONE" and nb.axis_dir is not None:
+                    if abs(_dot(nb.axis_dir, ax)) >= 0.94 and (nb.min_radius or 0.0) <= 0.15:
+                        # Drill-point conical bottom!
+                        has_interior_bottom_cap = True
+                        break
+            if has_interior_bottom_cap:
+                break
+
+        if has_interior_bottom_cap:
+            is_blind = True
+            is_through = False
+        elif solid_span >= 0.8 and solid_span <= 30.0 and depth_mm < solid_span * 0.84:
+            # Single-block fallback (never fires on tall stacked-fin assemblies where each sheet is 0.3mm!)
+            inset_lo = max(0.0, h_lo - s_lo)
+            inset_hi = max(0.0, s_hi - h_hi)
+            if max(inset_lo, inset_hi) >= 0.35 and min(inset_lo, inset_hi) <= 0.45:
+                is_blind = True
+                is_through = False
+
+    # Match ISO metric coarse tap-drill diameter ONLY when hole is a real small-diameter tap candidate
+    if is_through and 0.95 <= cyl.diameter <= 5.25:
+        for label, drill_d, tol in _ISO_COARSE_TAP_DRILLS:
+            if abs(cyl.diameter - drill_d) <= tol:
+                tap_hint = label
+                break
+
+    return {
+        "hole_depth_type": "BLIND" if is_blind else "THROUGH",
+        "is_through": is_through,
+        "is_blind": is_blind,
+        "blind_depth_mm": round(depth_mm, 3) if is_blind else None,
+        "metric_tap_hint": tap_hint,
+    }
+
+
 def extract_hole_patterns(
     cylinders: Sequence[LogicalCylinder],
     skip_cylinder_ids: Sequence[str] = (),
+    *,
+    aag: BRepAAG | None = None,
 ) -> list[dict[str, Any]]:
     """Cluster same-radius parallel holes (including cross-solid holes in sub-assemblies)
     into PCD (bolt circle), rectangular grid, or linear pitch patterns.
@@ -608,21 +721,27 @@ def extract_hole_patterns(
             merged = True
             break
         if not merged:
+            depth_meta = _classify_hole_station_depth_and_tap(aag, h)
             stations.append({
                 "rep": h,
                 "members": [h],
                 "solid_indices": {h.solid_index},
                 "face_ids": list(h.face_ids),
                 "cylinder_ids": [h.cylinder_id],
+                "depth_meta": depth_meta,
             })
 
     # Step 2: Cluster non-coaxial equal-radius parallel physical hole stations across solids
+    # Keep THROUGH and BLIND holes separated so e.g. 6-M2*P0.4 through holes never merge with Ø2.00 blind holes!
     clusters: list[list[dict[str, Any]]] = []
     for st in stations:
         h = st["rep"]
+        st_dt = st["depth_meta"]["hole_depth_type"]
         placed = False
         for cl in clusters:
             ref = cl[0]["rep"]
+            if cl[0]["depth_meta"]["hole_depth_type"] != st_dt:
+                continue
             if abs(ref.radius - h.radius) > max(0.03, ref.radius * 0.015):
                 continue
             if not _axes_parallel(ref.axis_dir, h.axis_dir):
@@ -768,6 +887,8 @@ def extract_hole_patterns(
         )
         face_ids = list(dict.fromkeys(fid for st in cl for fid in st["face_ids"]))
         cyl_ids = list(dict.fromkeys(cid for st in cl for cid in st["cylinder_ids"]))
+        dmeta0 = cl[0]["depth_meta"]
+        blind_depths = [st["depth_meta"]["blind_depth_mm"] for st in cl if st["depth_meta"]["blind_depth_mm"] is not None]
         info: dict[str, Any] = {
             "id": f"hole_pattern_{p_idx:03d}",
             "pattern_kind": pattern_kind,
@@ -776,6 +897,11 @@ def extract_hole_patterns(
             "solid_indices": sorted(cl_solid_set),
             "count": len(cl),
             "hole_diameter": rep_cyls[0].diameter,
+            "hole_depth_type": dmeta0["hole_depth_type"],
+            "is_through": bool(dmeta0["is_through"]),
+            "is_blind": bool(dmeta0["is_blind"]),
+            "blind_depth_mm": round(sum(blind_depths) / len(blind_depths), 3) if blind_depths else None,
+            "metric_tap_hint": dmeta0.get("metric_tap_hint"),
             "axis_dir": ax,
             "centers_3d": pts_3d,
             "face_ids": face_ids,
@@ -852,15 +978,21 @@ def extract_conical_end_circles(
         fb = aag.faces.get(edge.face_b)
         if fa is None or fb is None:
             continue
-        if {fa.surface_type, fb.surface_type} != {"CONE", "PLANE"}:
+        pair_types = {fa.surface_type, fb.surface_type}
+        if "CONE" not in pair_types or not (pair_types <= {"CONE", "PLANE", "TORUS"}):
             continue
         cone = fa if fa.surface_type == "CONE" else fb
-        plane = fb if fa.surface_type == "CONE" else fa
-        if not cone.axis_dir or not plane.outward_normal:
+        other = fb if fa.surface_type == "CONE" else fa
+        if not cone.axis_dir:
             continue
         ax = _canonical_axis(cone.axis_dir)
-        if abs(_dot(ax, _unit(plane.outward_normal))) < 0.94:
-            continue
+        if other.surface_type == "PLANE":
+            if not other.outward_normal or abs(_dot(ax, _unit(other.outward_normal))) < 0.94:
+                continue
+        elif other.surface_type == "TORUS":
+            if other.axis_dir and abs(_dot(ax, _unit(other.axis_dir))) < 0.94:
+                continue
+        plane = other
 
         c = edge.circle_center
         placed = False
@@ -1870,6 +2002,187 @@ def extract_fin_stack_features(aag: BRepAAG) -> dict[str, Any] | None:
     return best
 
 
+def extract_internal_cutout_windows(
+    aag: BRepAAG,
+    max_windows: int = 8,
+) -> dict[str, Any]:
+    """Universal 3D extractor for:
+      1. Large central hollow cutout windows (opposing CONCAVE walls facing across empty space
+         up to 96% of part span, e.g. 105.07 x 57.57 cooling baseplate frame aperture).
+      2. Thin-sheet edge U-slots / notches and their datum-edge wall coordinates
+         (e.g. 4-22.00 U-slots and 39.60 / 87.20 outer-edge-to-slot-wall coords on 1.0mm sheets).
+    """
+    max_dim = max(aag.size)
+    if max_dim < 5.0:
+        return {"windows": [], "u_slot_coords": []}
+    thin_ax = min(range(3), key=lambda k: aag.size[k])
+    thin_span = max(float(aag.size[thin_ax]), 0.1)
+    max_wall_h = max(6.0, thin_span * 1.02)
+
+    wall_buckets: dict[tuple[int, int, int, int], list[Any]] = {}
+    for f in aag.faces_by_type("PLANE"):
+        n = f.outward_normal
+        if n is None:
+            continue
+        if abs(n[thin_ax]) > 0.08:
+            continue
+        if float(f.size[thin_ax]) > max_wall_h or f.area < max(0.08, thin_span * 0.15):
+            continue
+        lat_len = math.hypot(*[float(f.size[k]) for k in range(3) if k != thin_ax])
+        if lat_len < 1.5:
+            continue
+        ax_c = _canonical_axis(n)
+        bk = (f.solid_index, round(ax_c[0] * 10), round(ax_c[1] * 10), round(ax_c[2] * 10))
+        wall_buckets.setdefault(bk, []).append(f)
+
+    windows: list[dict[str, Any]] = []
+    u_slot_coords: list[dict[str, Any]] = []
+    seen_win: set[tuple[int, int, int]] = set()
+    seen_uslot: set[tuple[int, int]] = set()
+
+    for _, walls in wall_buckets.items():
+        if len(walls) < 2:
+            continue
+        if len(walls) > 120:
+            walls = sorted(walls, key=lambda x: -x.area)[:120]
+        ref_n = _canonical_axis(walls[0].outward_normal)
+        pos_w = [w for w in walls if _dot(w.outward_normal, ref_n) > 0.99]
+        neg_w = [w for w in walls if _dot(w.outward_normal, ref_n) < -0.99]
+        if not pos_w or not neg_w:
+            continue
+        # Skip periodic stacked-fin blade arrays (>= 12 parallel opposing sheets along one axis)
+        if len(pos_w) >= 12 and len(neg_w) >= 12:
+            continue
+        thin_vec = tuple(1.0 if k == thin_ax else 0.0 for k in range(3))
+        tang = _unit((
+            thin_vec[1] * ref_n[2] - thin_vec[2] * ref_n[1],
+            thin_vec[2] * ref_n[0] - thin_vec[0] * ref_n[2],
+            thin_vec[0] * ref_n[1] - thin_vec[1] * ref_n[0],
+        ))
+        # Global part bounds along ref_n
+        p_nvals = [
+            _dot((x, y, z), ref_n)
+            for x in (aag.bbox_min[0], aag.bbox_max[0])
+            for y in (aag.bbox_min[1], aag.bbox_max[1])
+            for z in (aag.bbox_min[2], aag.bbox_max[2])
+        ]
+        part_n0, part_n1 = min(p_nvals), max(p_nvals)
+        part_n_span = max(part_n1 - part_n0, 1.0)
+
+        # Pair opposing CONCAVE walls (outward normals pointing toward each other across empty space!)
+        for fa in pos_w:
+            na = fa.outward_normal
+            a_tvals = [
+                _dot((x, y, z), tang)
+                for x in (fa.bbox_min[0], fa.bbox_max[0])
+                for y in (fa.bbox_min[1], fa.bbox_max[1])
+                for z in (fa.bbox_min[2], fa.bbox_max[2])
+            ]
+            ta0, ta1 = min(a_tvals), max(a_tvals)
+            la = max(ta1 - ta0, 1e-4)
+            za0, za1 = fa.bbox_min[thin_ax], fa.bbox_max[thin_ax]
+
+            best_fb = None
+            best_gap = float("inf")
+            for fb in neg_w:
+                gap = -_dot(_sub(fa.center, fb.center), na)
+                if not (2.0 <= gap <= part_n_span * 0.96) or gap >= best_gap:
+                    continue
+                zb0, zb1 = fb.bbox_min[thin_ax], fb.bbox_max[thin_ax]
+                z_ov = min(za1, zb1) - max(za0, zb0)
+                if min(za1 - za0, zb1 - zb0) > 0.05 and z_ov < min(za1 - za0, zb1 - zb0) * 0.45:
+                    continue
+                b_tvals = [
+                    _dot((x, y, z), tang)
+                    for x in (fb.bbox_min[0], fb.bbox_max[0])
+                    for y in (fb.bbox_min[1], fb.bbox_max[1])
+                    for z in (fb.bbox_min[2], fb.bbox_max[2])
+                ]
+                tb0, tb1 = min(b_tvals), max(b_tvals)
+                lb = max(tb1 - tb0, 1e-4)
+                t_ov = min(ta1, tb1) - max(ta0, tb0)
+                if t_ov < min(la, lb) * 0.50:
+                    continue
+                # Must be strictly inside part outer envelope (not exterior walls!)
+                na_pos = _dot(fa.center, ref_n)
+                nb_pos = _dot(fb.center, ref_n)
+                if min(abs(na_pos - part_n0), abs(part_n1 - na_pos)) < 0.35:
+                    continue
+                if min(abs(nb_pos - part_n0), abs(part_n1 - nb_pos)) < 0.35:
+                    continue
+                best_gap = gap
+                best_fb = fb
+
+            if best_fb is None:
+                continue
+            mid_t = 0.5 * (max(ta0, min(_dot((x, y, z), tang) for x in (best_fb.bbox_min[0], best_fb.bbox_max[0]) for y in (best_fb.bbox_min[1], best_fb.bbox_max[1]) for z in (best_fb.bbox_min[2], best_fb.bbox_max[2]))) + min(ta1, max(_dot((x, y, z), tang) for x in (best_fb.bbox_min[0], best_fb.bbox_max[0]) for y in (best_fb.bbox_min[1], best_fb.bbox_max[1]) for z in (best_fb.bbox_min[2], best_fb.bbox_max[2]))))
+            mid_z = 0.5 * (max(za0, best_fb.bbox_min[thin_ax]) + min(za1, best_fb.bbox_max[thin_ax]))
+            na_pos = _dot(fa.center, ref_n)
+            nb_pos = _dot(best_fb.center, ref_n)
+            p1 = (
+                na_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                na_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                na_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+            )
+            p2 = (
+                nb_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                nb_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                nb_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+            )
+            wk = (round(ref_n[0] * 10), round(ref_n[1] * 10), round(best_gap * 20))
+            if wk not in seen_win:
+                seen_win.add(wk)
+                is_large_win = best_gap >= 18.0 and min(la, math.hypot(*[float(best_fb.size[k]) for k in range(3) if k != thin_ax])) >= 6.0
+                windows.append({
+                    "id": f"cutout_win_{len(windows) + 1:03d}",
+                    "kind": "INTERNAL_CUTOUT_WINDOW" if is_large_win else "EDGE_U_SLOT_WIDTH",
+                    "distance": round(best_gap, 4),
+                    "axis_dir": ref_n,
+                    "p1": p1,
+                    "p2": p2,
+                    "p1_face_bbox_3d": _face_bbox_3d_list(fa),
+                    "p2_face_bbox_3d": _face_bbox_3d_list(best_fb),
+                    "face_ids": [fa.face_id, best_fb.face_id],
+                    "wall_len": round(la, 2),
+                    "score": best_gap * (2.0 if is_large_win else 1.2) + la,
+                })
+
+            # Also emit outer-edge-to-slot-wall datum coords (e.g. 39.60 & 87.20 from left outer edge to U-slot walls!)
+            for wf, w_pos in ((fa, na_pos), (best_fb, nb_pos)):
+                d_from_min = abs(w_pos - part_n0)
+                if 2.0 <= d_from_min <= part_n_span - 2.0:
+                    uk = (round(ref_n[0] * 10 + ref_n[1] * 20), round(d_from_min * 20))
+                    if uk not in seen_uslot:
+                        seen_uslot.add(uk)
+                        p_edge = (
+                            part_n0 * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                            part_n0 * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                            part_n0 * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+                        )
+                        p_wall = (
+                            w_pos * ref_n[0] + mid_t * tang[0] + mid_z * thin_vec[0],
+                            w_pos * ref_n[1] + mid_t * tang[1] + mid_z * thin_vec[1],
+                            w_pos * ref_n[2] + mid_t * tang[2] + mid_z * thin_vec[2],
+                        )
+                        u_slot_coords.append({
+                            "id": f"slot_wall_coord_{len(u_slot_coords) + 1:03d}",
+                            "distance": round(d_from_min, 4),
+                            "axis_dir": ref_n,
+                            "p1": p_edge,
+                            "p2": p_wall,
+                            "p2_face_bbox_3d": _face_bbox_3d_list(wf),
+                            "face_ids": [wf.face_id],
+                            "score": la + min(d_from_min, part_n_span - d_from_min) * 0.3,
+                        })
+
+    windows.sort(key=lambda x: -x["score"])
+    u_slot_coords.sort(key=lambda x: -x["score"])
+    return {
+        "windows": windows[:max_windows],
+        "u_slot_coords": u_slot_coords[:12],
+    }
+
+
 def extract_all_primitives(
     aag: BRepAAG,
     shape: Any = None,
@@ -1881,8 +2194,9 @@ def extract_all_primitives(
     planar_pairs = extract_parallel_plane_pairs(aag)
     oblong_slots = extract_oblong_slots(aag, cylinders)
     slot_cyl_ids = [cid for sl in oblong_slots for cid in sl.get("cylinder_ids", ())]
-    hole_patterns = extract_hole_patterns(cylinders, skip_cylinder_ids=slot_cyl_ids)
+    hole_patterns = extract_hole_patterns(cylinders, skip_cylinder_ids=slot_cyl_ids, aag=aag)
     slot_arrays = extract_rectangular_slot_arrays(aag)
+    cutout_windows = extract_internal_cutout_windows(aag)
     fin_stack = extract_fin_stack_features(aag)
     conical_end_circles = extract_conical_end_circles(aag, cylinders)
     shallow_circles = extract_shallow_circular_features(
@@ -1905,6 +2219,8 @@ def extract_all_primitives(
         "planar_pairs": planar_pairs,
         "oblong_slots": oblong_slots,
         "slot_arrays": slot_arrays,
+        "cutout_windows": cutout_windows["windows"],
+        "u_slot_coords": cutout_windows["u_slot_coords"],
         "fin_stack": fin_stack,
         "hole_patterns": hole_patterns,
         "conical_end_circles": conical_end_circles,
