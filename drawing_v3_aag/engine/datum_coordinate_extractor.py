@@ -358,17 +358,26 @@ def _extract_z_steps(
         "face_ids": datum_fids,
     }
 
-    # Include opposite extreme planar levels as secondary step references (e.g. stamped top vs flat base)
+    # Include opposite extreme planar levels AND top-3 largest secondary major planar faces
+    # (e.g. stamped top vs flat base, hollow impeller opposite open rim, or multi-body metal-cover underside!)
     ref_levels: list[tuple[str, dict[str, Any], float]] = [("DATUM_Z", datum_lvl, 1.0)]
     for tag_ext, ext_lvl in (("DATUM_Z_MIN", levels[0]), ("DATUM_Z_MAX", levels[-1])):
         if ext_lvl is not datum_lvl and abs(ext_lvl["z"] - datum_z) >= 0.25 and ext_lvl["area"] >= max(2.0, datum_lvl["area"] * 0.03):
             ref_levels.append((tag_ext, ext_lvl, 0.72))
+    major_sec_lvls = sorted(
+        [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.04)],
+        key=lambda lv: -lv["area"],
+    )[:2]
+    for s_i, s_lv in enumerate(major_sec_lvls, start=1):
+        ref_levels.append((f"DATUM_Z_SEC_{s_i}", s_lv, 0.65))
 
     max_step = min(max(12.0, span_z * 0.985), span_z - 0.02)
     min_area_thresh = max(0.8, min(5.0, datum_lvl["area"] * 0.0006))
 
     raw_steps: list[dict[str, Any]] = []
-    seen_dists: set[int] = set()
+    # Deduplicate per (dist_0p01mm, z_mid_bucket_3mm) so physically DISTINCT steps of equal height
+    # on opposite ends of a part (e.g. upper hub top wall vs lower rim lip!) BOTH survive for spatial matching!
+    seen_dists: set[tuple[int, int]] = set()
     for ref_tag, ref_lvl, ref_wt in ref_levels:
         ref_z = ref_lvl["z"]
         ref_fboxes = [_face_bbox_3d_list(f) for f in sorted(ref_lvl["faces"], key=lambda x: -x.area)[:12]]
@@ -382,7 +391,8 @@ def _extract_z_steps(
             dz = abs(lvl["z"] - ref_z)
             if not (0.08 <= dz <= max_step):
                 continue
-            dk = round(dz * 100)  # 0.01 mm precision
+            z_mid_bkt = int(round(0.5 * (ref_z + lvl["z"]) / 3.0))
+            dk = (round(dz * 100), z_mid_bkt)
             if dk in seen_dists:
                 continue
             seen_dists.add(dk)
@@ -426,9 +436,14 @@ def _extract_z_steps(
                 "score": lvl["area"] * ref_wt * (1.5 if dz >= 0.4 else 0.9),
             })
 
-    raw_steps.sort(key=lambda item: (-item["score"], item["distance"]))
+    # Keep ALL primary datum steps first (never displaced by secondary-face steps!), then append secondary steps
+    prim_steps = [r for r in raw_steps if not str(r.get("datum_id") or "").startswith("DATUM_Z_SEC")]
+    sec_steps = [r for r in raw_steps if str(r.get("datum_id") or "").startswith("DATUM_Z_SEC")]
+    prim_steps.sort(key=lambda item: (-item["score"], item["distance"]))
+    sec_steps.sort(key=lambda item: (-item["score"], item["distance"]))
+    combined_steps = prim_steps[:max_z_steps] + sec_steps[:16]
     out: list[dict[str, Any]] = []
-    for idx, rec in enumerate(raw_steps[:max_z_steps], start=1):
+    for idx, rec in enumerate(combined_steps, start=1):
         rec["id"] = f"datum_zstep_{idx:03d}"
         rec["cold_start_opt_out"] = bool(rec["distance"] < 1.0 or idx > 4)
         out.append(rec)
@@ -1001,8 +1016,8 @@ def extract_datum_coordinates(
                     anchor_p2_3d=tgt["center_3d"],
                 )
 
-    # (C) Primary Datum Axes / Primary Bores <-> Outer Bounding Datum Edges
-    for d_lbl, d_st, d_base_score in datum_labels[:3]:
+    # (C) Primary Datum Axes / Primary Bores <-> Outer Bounding Datum Edges (include all 4-6 corner holes!)
+    for d_lbl, d_st, d_base_score in datum_labels[:6]:
         for edge_name, bound_u in (("EDGE_U_MIN", u_min), ("EDGE_U_MAX", u_max)):
             dist = abs(d_st["u"] - bound_u)
             p1, p2, _ = _ortho_endpoints(bound_u, d_st["v"], d_st["w"], d_st["u"], d_st["v"], d_st["w"], "U")

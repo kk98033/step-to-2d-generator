@@ -600,11 +600,15 @@ def resolve_oblique_auxiliary_basis(
         chosen_bp = max(facing_bp or bp_planes, key=lambda f: float(f.area))
         datum_plane_w = _dot(chosen_bp.center, lw)
 
-    # Keep auxiliary view upright consistently with canonical_frame's +ey (matching FRONT/BACK/LEFT/RIGHT!)
-    if abs(_dot(lw, _ey_f)) >= 0.50:
+    # Universal mechanical uprightness for oblique auxiliary views:
+    # When a datum baseplate exists on one side of the oblique sub-body (e.g. horizontal baseplate/pipes
+    # below an angled fin stack & upper mounting flange), orient vup strictly AWAY from datum_plane_w
+    # toward the oblique sub-body / mounting flange so Datum-X sits cleanly at the BOTTOM and the
+    # oblique sub-body + mounting holes project cleanly UPWARD (matches ISO 128 & GT 1:1)!
+    if datum_plane_w is not None and abs(ob_w_center - datum_plane_w) > 1.0:
+        vup = lw if ob_w_center >= datum_plane_w else _neg(lw)
+    elif abs(_dot(lw, _ey_f)) >= 0.50:
         vup = lw if _dot(lw, _ey_f) >= 0.0 else _neg(lw)
-    elif datum_plane_w is not None and ob_w_center < datum_plane_w:
-        vup = _neg(lw)
     else:
         vup = lw
     uright = _unit(_cross(vup, vdir))
@@ -748,9 +752,15 @@ def _extract_oblique_auxiliary_intents(
 
     # Convert datum_plane_w (along lw_raw) to auxiliary v-coordinate (along vup)
     v_datum: float | None = None
+    bp_u_min, bp_u_max = ob_u_min, ob_u_max
     if datum_plane_w is not None:
         sgn_w = 1.0 if _dot(vup, lw_raw) >= 0.0 else -1.0
         v_datum = sgn_w * datum_plane_w - _dot(origin, vup)
+        bp_faces_d = solids_faces.get(datum_solid_id) or []
+        if bp_faces_d:
+            bp_uv = [_p2(p) for f in bp_faces_d for p in (f.bbox_min, f.bbox_max)]
+            bp_u_min = min(p[0] for p in bp_uv)
+            bp_u_max = max(p[0] for p in bp_uv)
 
     def _add_aux_linear(
         intent_id: str,
@@ -850,26 +860,30 @@ def _extract_oblique_auxiliary_intents(
             uniq_holes.append((hu, hv, h))
 
     # 3. Datum-X -> Facing mounting-hole centers along vup (e.g. <05> 101.88)
+    # Clamp datum endpoint u inside actual datum baseplate [bp_u_min, bp_u_max] so extline is 100% grounded!
     if v_datum is not None and uniq_holes:
         seen_hv: list[float] = []
         for idx_h, (hu, hv, hc) in enumerate(uniq_holes):
             if any(abs(hv - sv) <= 0.35 for sv in seen_hv):
                 continue
             seen_hv.append(hv)
+            hu_dat = max(bp_u_min, min(bp_u_max, hu))
             _add_aux_linear(
                 f"AUX_DATUM_TO_HOLE_V_{idx_h + 1}",
                 f"輔助視圖基準至支架孔心 {abs(hv - v_datum):.2f} mm",
                 "DATUM_HOLE_COORD",
-                (hu, v_datum),
+                (hu_dat, v_datum),
                 (hu, hv),
                 vup,
                 hc.face_ids,
             )
 
     # 4. Oblique sub-body lateral edge -> Facing mounting-hole centers along uright (e.g. <06> 43.41)
+    # Clamp edge endpoint v inside actual oblique sub-body [ob_v_min, ob_v_max] (ZERO floating extlines!)
     if uniq_holes:
         uniq_holes_u = sorted(uniq_holes, key=lambda t: t[0])
         for idx_h, (hu, hv, hc) in enumerate(uniq_holes_u[:2]):
+            edge_v_clamped = max(ob_v_min, min(ob_v_max, hv))
             # Measure from both outer edges of the oblique sub-body (inner & far edge)
             for tag_e, edge_u in (("MIN", ob_u_min), ("MAX", ob_u_max)):
                 du_e = abs(hu - edge_u)
@@ -878,7 +892,7 @@ def _extract_oblique_auxiliary_intents(
                         f"AUX_EDGE_{tag_e}_TO_HOLE_U_{idx_h + 1}",
                         f"輔助視圖斜向件邊緣至孔心 {du_e:.2f} mm",
                         "DATUM_HOLE_COORD",
-                        (edge_u, hv),
+                        (edge_u, edge_v_clamped),
                         (hu, hv),
                         uright,
                         hc.face_ids,

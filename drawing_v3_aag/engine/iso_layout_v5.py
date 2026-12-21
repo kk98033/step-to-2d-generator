@@ -282,7 +282,8 @@ def layout_viewports_iso_cross_v5(
     #    (preferring under/above BACK which shares FRONT's width so Col width NEVER inflates!)
     slot_candidates: list[dict[str, tuple[int, int]]] = [base_slots]
     base_rows = sorted({base_slots[v][1] for v in vnames_l})
-    if "section" in vnames_l and len(base_rows) >= 4:
+    base_cols = sorted({base_slots[v][0] for v in vnames_l})
+    if "section" in vnames_l and (len(base_rows) >= 4 or (len(base_cols) >= 4 and len(base_rows) <= 2)):
         used_no_sec = {base_slots[v] for v in vnames_l if v != "section"}
         col_back = base_slots["back"][0] if "back" in base_slots else 3
         quad_cands: list[tuple[int, int]] = [
@@ -309,11 +310,11 @@ def layout_viewports_iso_cross_v5(
         cols_used = sorted({slots[v][0] for v in vnames_l})
         rows_used = sorted({slots[v][1] for v in vnames_l})
 
-        # Compact spacing cleanly when >= 5 views or 4 vertical rows are active!
-        is_dense = len(vnames_l) >= 5 or len(rows_used) >= 4
+        # Compact spacing cleanly when >= 5 views or 4 vertical rows / 4 horizontal columns are active!
+        is_dense = len(vnames_l) >= 5 or len(rows_used) >= 4 or len(cols_used) >= 4
         eff_title_h = 4.6 if is_dense else title_band_h
-        eff_gap_y = max(6.6 if is_dense else gap_y, eff_title_h + 2.0)
-        eff_gap_x = 4.2 if (len(vnames_l) >= 5 or len(cols_used) >= 4) else gap_x
+        eff_gap_y = max((5.8 if tight_pair_spacing and is_dense else (6.6 if is_dense else gap_y)), eff_title_h + 1.4)
+        eff_gap_x = (3.0 if tight_pair_spacing else 4.2) if (len(vnames_l) >= 5 or len(cols_used) >= 4) else gap_x
 
         # Compute exact asymmetric left/right & top/bottom extents around each column/row's shared PART center!
         col_left: dict[int, float] = {}
@@ -742,6 +743,46 @@ def has_collinear_track_conflict(
         if abs(float(track_coord) - float(ex_coord)) < min_sep - 1e-4:
             if min(hi + pad, float(ex_hi)) > max(lo - pad, float(ex_lo)) + 1e-4:
                 return True
+    return False
+
+
+def violates_monotonic_nesting(
+    side: str,
+    track_coord: float,
+    u_min: float,
+    u_max: float,
+    occupied_tracks: Mapping[str, Sequence[tuple[float, float, float]]] | None,
+    text_height: float,
+    *,
+    min_track_mult: float = 0.5,
+) -> bool:
+    """ISO 129-1 monotonic nesting invariant: a LONGER dimension overlapping a previously placed
+    SHORTER dimension on the same side MUST sit strictly OUTSIDE (further from the part) the
+    shorter dimension — never underneath/inside it (eliminates inverted short-outside-long stacks!)."""
+    if not occupied_tracks:
+        return False
+    side_u = str(side).upper()
+    existing = occupied_tracks.get(side_u) or ()
+    if not existing:
+        return False
+    lo = min(float(u_min), float(u_max))
+    hi = max(float(u_min), float(u_max))
+    cur_span = hi - lo
+    min_sep = float(min_track_mult) * float(text_height)
+    outward_positive = side_u in ("TOP", "RIGHT")
+    for ex_coord, ex_lo, ex_hi in existing:
+        ex_span = float(ex_hi) - float(ex_lo)
+        # Check whether spans overlap horizontally/vertically (shared extent > 0.5mm)
+        if min(hi, float(ex_hi)) <= max(lo, float(ex_lo)) + 0.5:
+            continue
+        if cur_span > ex_span + 0.5:
+            # New dim is strictly LONGER: must sit strictly OUTSIDE ex_coord!
+            if outward_positive:
+                if float(track_coord) < float(ex_coord) + min_sep - 1e-4:
+                    return True
+            else:
+                if float(track_coord) > float(ex_coord) - min_sep + 1e-4:
+                    return True
     return False
 
 

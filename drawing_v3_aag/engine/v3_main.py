@@ -700,6 +700,7 @@ def _tolerance_aware_nominal_cap(
     i_nom: float,
     *,
     is_high_sim_or_twin: bool,
+    intent_role: str = "",
 ) -> float | None:
     """V5-M4 Gate 3 + Round-2 FIX 5: Tolerance-aware max allowable |cand_nom - gt_nom| cap.
 
@@ -739,7 +740,13 @@ def _tolerance_aware_nominal_cap(
             tol_band = 0.20
 
     ref_nom = min(c_nom, i_nom)
+    _ir_u = str(intent_role or "").upper()
+    _is_datum_coord_role = _ir_u in ("DATUM_HOLE_COORD", "DATUM_AXIS_SPAN", "DATUM_EDGE_COORD")
     if has_tol and tol_band <= 0.25:
+        if _is_datum_coord_role and is_high_sim_or_twin:
+            # Verified 3D hole-to-hole / hole-to-edge datum coords across minor STEP-vs-DXF revisions
+            # may shift up to 1.0 * tol_band (<= 0.22mm on ±0.10mm dims, e.g. 23.78 vs 23.60 or 4.54 vs 4.65)
+            return min(0.22, max(0.12, 1.0 * tol_band))
         if ref_nom < 5.0:
             return min(0.08, max(0.04, 0.75 * tol_band))
         return min(0.12, max(0.05, 0.75 * tol_band))
@@ -1363,6 +1370,7 @@ def _build_cold_start_fallback_items(
 
     cands: list[tuple[int, int, float, dict[str, Any]]] = []
     _fb_frame = aligned_frame if part_fam_cur != "HEATPIPE_TUBE" else None
+    max_part_dim_fb = max((float(it.get("nominal_value") or 0.0) for it in verified_intents if str(it.get("measurement_role") or "").upper() in env_roles), default=100.0)
     for it in verified_intents:
         br = _bucket_rank(it)
         if br is None:
@@ -1374,7 +1382,10 @@ def _build_cold_start_fallback_items(
             it, raw_it, p_ax_vec
         ):
             continue
-        cands.append((br, -int(it.get("priority") or 50), -float(it.get("nominal_value") or 0.0), it))
+        mr_c = str(it.get("measurement_role") or "").upper()
+        # Universal cold-start priority boost for main inner cutout windows (larger architectural geometry before small corner steps)
+        prio_eff = int(it.get("priority") or 50) + (25 if mr_c == "INTERNAL_CUTOUT_WINDOW" else 0)
+        cands.append((br, -prio_eff, -float(it.get("nominal_value") or 0.0), it))
     cands.sort(key=lambda x: (x[0], x[1], x[2]))
 
     selected: list[dict[str, Any]] = []
@@ -1382,6 +1393,8 @@ def _build_cold_start_fallback_items(
     used_lin_ax: list[tuple[tuple[float, float, float] | None, float]] = []
     bucket_counts = {0: 0, 1: 0, 2: 0, 3: 0}
     bucket_caps = {0: 4, 1: 4, 2: 3, 3: 5}
+    small_local_per_view: dict[str, int] = {}
+    small_thresh_fb = min(13.0, 0.12 * max_part_dim_fb)
     max_total = 14
 
     for br, _np, _nn, it in cands:
@@ -1395,6 +1408,18 @@ def _build_cold_start_fallback_items(
         nom_r = round(float(it.get("nominal_value") or 0.0), 2)
         if nom_r <= 0.0:
             continue
+        # Universal cold-start corner-clutter budget: cap redundant tiny local step/slot dims per view
+        # on unseen rectangular frames/plates while preserving envelope, cutout windows, & primary mounting holes!
+        if (
+            br >= 2
+            and dt_u == "LINEAR"
+            and mr_u not in ("FIN_PITCH", "FIN_THICKNESS", "DATUM_Z_STEP", "PLANAR_WALL_THICKNESS", "INTERNAL_CUTOUT_WINDOW")
+            and nom_r < small_thresh_fb
+        ):
+            pv_chk = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
+            if small_local_per_view.get(pv_chk, 0) >= 2:
+                continue
+            small_local_per_view[pv_chk] = small_local_per_view.get(pv_chk, 0) + 1
         if dt_u == "DIAMETER" and any(abs(nom_r - ud) <= max(0.08, nom_r * 0.015) for ud in used_diams):
             continue
         ax_t = _intent_axis_vec(it, raw_it)
@@ -3127,7 +3152,7 @@ class V3EngineService:
 
                 # V5-M4 Gate 3 + FIX 5A: Tolerance-Aware Nominal Error Cap (kills catastrophic scrap matches!)
                 tol_cap = _tolerance_aware_nominal_cap(
-                    c, c_dt, c_nom, eff_i_nom, is_high_sim_or_twin=_is_high_sim_or_twin
+                    c, c_dt, c_nom, eff_i_nom, is_high_sim_or_twin=_is_high_sim_or_twin, intent_role=i_role
                 )
                 if tol_cap is not None and nom_err > tol_cap:
                     continue
@@ -3724,9 +3749,10 @@ class V3EngineService:
             donor_override = None
 
             if not item["has_explicit_tol"]:
-                # P0-4: On high-similarity / high-fidelity twin drawings, NEVER overwrite the original
-                # drawing's explicit choice of General Tolerance ("NONE") on exact/nominal matches!
-                if is_high_fidelity_twin and item["match_tier"] in ("TIER_A_EXACT", "TIER_B_NOMINAL"):
+                # P0-4 + C4.5: On high-similarity / Top-1 twin drawings, NEVER overwrite the original
+                # drawing's explicit choice of General Tolerance ("NONE") on exact/nominal matches
+                # (prevents copying BOTTOM 59.40 0/-0.15 onto untoleranced TOP 59.40 / 100.00)!
+                if (is_high_fidelity_twin or _is_high_sim_or_twin) and item["match_tier"] in ("TIER_A_EXACT", "TIER_B_NOMINAL"):
                     continue
                 donor_override = _pick_sibling_exact_tol(i_dt_m, t_roles_m, i_nom_m)
                 if donor_override is None:

@@ -1079,6 +1079,34 @@ def extract_tube_spine(
                         cf_ex,
                         b["face_ids"][:2] + all_segs[0]["face_ids"][:2],
                     )
+            # Also emit bend-to-bend & bend-to-dead-end axial station spans along cf_ex
+            # (recovers secondary-view stepped leg projection spans e.g. BOTTOM 24.43!)
+            if len(bends) >= 2:
+                for bi_a in range(len(bends)):
+                    for bi_b in range(bi_a + 1, len(bends)):
+                        ba_o, bb_o = bends[bi_a], bends[bi_b]
+                        for tag_ab, pa_3, pb_3 in (
+                            ("vtx", ba_o["vertex_3d"], bb_o["vertex_3d"]),
+                            ("mid", ba_o["bend_mid_3d"], bb_o["bend_mid_3d"]),
+                        ):
+                            _emit_proj_span(
+                                f"tube_bend_{ba_o['bend_index']:02d}_to_{bb_o['bend_index']:02d}_{tag_ab}_ex",
+                                pa_3,
+                                pb_3,
+                                cf_ex,
+                                ba_o["face_ids"][:2] + bb_o["face_ids"][:2],
+                            )
+            de_end_ex = end_roles.get("dead_end")
+            if de_end_ex and de_end_ex.get("point_3d") is not None:
+                p_dead_3d = tuple(float(v) for v in de_end_ex["point_3d"])
+                for b in bends:
+                    _emit_proj_span(
+                        f"tube_bend_{b['bend_index']:02d}_mid_to_dead_ex",
+                        b["bend_mid_3d"],
+                        p_dead_3d,
+                        cf_ex,
+                        b["face_ids"][:2] + all_segs[-1]["face_ids"][:2],
+                    )
         # Side-view linear round-tube OD width across the datum end (for views perpendicular to datum axis, e.g. FRONT 8.00)
         if p_datum_3d is not None and all_segs:
             da_seg = all_segs[int(da_end.get("segment_index") or 1) - 1]
