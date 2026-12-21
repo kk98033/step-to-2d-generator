@@ -1468,7 +1468,7 @@ def _build_cold_start_fallback_items(
                 from .intent_builder import project_point_canonical
                 for c3 in ctrs_3d:
                     if isinstance(c3, (list, tuple)) and len(c3) >= 3:
-                        q2 = project_point_canonical((float(c3[0]), float(c3[1]), float(c3[2])), "front", aligned_frame)
+                        q2 = project_point_canonical((float(c3[0]), float(c3[1]), float(c3[2])), aligned_frame, "front")
                         pts_out.append((float(q2[0]), float(q2[1])))
             return pts_out
 
