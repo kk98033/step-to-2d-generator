@@ -2266,16 +2266,16 @@ class DxfParserV3:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _collect_leader_tips(msp) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
-        """Collect (tip_xy, tail_xy) pairs from LEADER, MULTILEADER, and short DIM-layer leader polylines."""
-        leaders: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    def _collect_leader_tips(msp) -> List[Tuple[Tuple[float, float], Tuple[float, float], bool]]:
+        """Collect (tip_xy, tail_xy, is_directed) tuples from LEADER, MULTILEADER, and DIM polylines."""
+        leaders: List[Tuple[Tuple[float, float], Tuple[float, float], bool]] = []
         for e in msp:
             et = e.dxftype()
             if et == "LEADER":
                 try:
                     verts = [(float(v[0]), float(v[1])) for v in e.vertices]
                     if len(verts) >= 2:
-                        leaders.append((verts[0], verts[-1]))
+                        leaders.append((verts[0], verts[-1], True))
                 except Exception:
                     continue
             elif et == "MULTILEADER":
@@ -2288,7 +2288,7 @@ class DxfParserV3:
                                 if vts:
                                     tip = (float(vts[0][0]), float(vts[0][1]))
                                     tail = (float(vts[-1][0]), float(vts[-1][1]))
-                                    leaders.append((tip, tail))
+                                    leaders.append((tip, tail, True))
                 except Exception:
                     continue
             elif et == "LWPOLYLINE":
@@ -2297,8 +2297,7 @@ class DxfParserV3:
                     try:
                         pts = [(float(p[0]), float(p[1])) for p in e.get_points("xy")]
                         if 2 <= len(pts) <= 4:
-                            # Both ends can be tested when matching to callout text
-                            leaders.append((pts[0], pts[-1]))
+                            leaders.append((pts[0], pts[-1], False))
                     except Exception:
                         continue
         return leaders
@@ -2341,6 +2340,7 @@ class DxfParserV3:
             r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|噴塗|喷涂|塗裝|涂装|溢漆|熱處理|热处理|研磨|"
             r"反光點|反光点|補土槽|补土槽|凹下|凸字|凹字|字樣|字样|刻字|印字|雷雕|LOGO|深度\s*\d|"
             r"進膠|进胶|澆口|浇口|頂針|顶针|分模線|分模线|拔模|沉頭|攻牙|倒角|焊|鉚|"
+            r"毛邊方向|毛刺方向|開口方向|开口方向|重力方向|出風方向|進風方向|BURR\s*DIR|GRAVITY|AIRFLOW|"
             r"^\d{1,2}\s*[*×xX\-]\s*[\u4e00-\u9fffA-Za-z])",
             re.IGNORECASE,
         )
@@ -2400,32 +2400,59 @@ class DxfParserV3:
                 except Exception:
                     continue
 
-        def _match_leader_tip(tx: float, ty: float, th: float, text_len: int) -> Optional[List[float]]:
-            if not leaders:
+        def _snap_arrow_dir(dx: float, dy: float) -> Optional[List[float]]:
+            n = math.hypot(dx, dy)
+            if n <= 1e-4:
                 return None
-            # Estimate approximate text anchor horizontal span so leaders ending near left/right edge match
+            ux, uy = dx / n, dy / n
+            # Snap to cardinal ±X / ±Y when within 10°
+            if abs(ux) >= math.cos(math.radians(10.0)):
+                return [1.0 if ux > 0.0 else -1.0, 0.0]
+            if abs(uy) >= math.cos(math.radians(10.0)):
+                return [0.0, 1.0 if uy > 0.0 else -1.0]
+            return [round(ux, 4), round(uy, 4)]
+
+        def _match_leader_tip_and_dir(
+            tx: float, ty: float, th: float, text_len: int, is_dir_text: bool = False
+        ) -> Tuple[Optional[List[float]], Optional[List[float]]]:
+            if not leaders:
+                return None, None
             est_w = max(th * 2.0, min(80.0, text_len * max(th, 2.0) * 0.6))
-            max_r = max(22.0, 5.0 * max(th, 2.5))
+            max_r = max(48.0 if is_dir_text else 22.0, 5.0 * max(th, 2.5))
             best_tip: Optional[Tuple[float, float]] = None
+            best_dir: Optional[List[float]] = None
             best_d = max_r
-            for tip, tail in leaders:
-                # Check distance from tail to text anchor (or midpoint of text box)
-                d_tail = min(
-                    math.hypot(tail[0] - tx, tail[1] - ty),
-                    math.hypot(tail[0] - (tx + est_w * 0.5), tail[1] - ty),
-                )
-                d_tip = min(
-                    math.hypot(tip[0] - tx, tip[1] - ty),
-                    math.hypot(tip[0] - (tx + est_w * 0.5), tip[1] - ty),
-                )
-                if d_tail <= best_d:
-                    best_d = d_tail
-                    best_tip = tip
-                elif d_tip <= best_d:
-                    # For manual DIM polylines whose vertex order may be reversed (text -> part)
-                    best_d = d_tip
-                    best_tip = tail
-            return [round(best_tip[0], 3), round(best_tip[1], 3)] if best_tip is not None else None
+            tx_mid = tx + est_w * 0.5
+            for tip, tail, is_directed in leaders:
+                mx, my = 0.5 * (tip[0] + tail[0]), 0.5 * (tip[1] + tail[1])
+                d_tail = min(math.hypot(tail[0] - tx, tail[1] - ty), math.hypot(tail[0] - tx_mid, tail[1] - ty))
+                d_tip = min(math.hypot(tip[0] - tx, tip[1] - ty), math.hypot(tip[0] - tx_mid, tip[1] - ty))
+                d_mid = min(math.hypot(mx - tx, my - ty), math.hypot(mx - tx_mid, my - ty)) if is_dir_text else 1e9
+                if is_directed:
+                    d_eff = min(d_tail, d_tip, d_mid) if is_dir_text else d_tail
+                    if d_eff <= best_d:
+                        best_d = d_eff
+                        best_tip = tip
+                        best_dir = _snap_arrow_dir(tip[0] - tail[0], tip[1] - tail[1])
+                    elif (not is_dir_text) and d_tip <= best_d:
+                        best_d = d_tip
+                        best_tip = tip
+                        best_dir = _snap_arrow_dir(tip[0] - tail[0], tip[1] - tail[1])
+                else:
+                    if d_tail <= best_d:
+                        best_d = d_tail
+                        best_tip = tip
+                        best_dir = None
+                    elif d_tip <= best_d:
+                        best_d = d_tip
+                        best_tip = tail
+                        best_dir = None
+            tip_out = [round(best_tip[0], 3), round(best_tip[1], 3)] if best_tip is not None else None
+            return tip_out, best_dir
+
+        def _match_leader_tip(tx: float, ty: float, th: float, text_len: int) -> Optional[List[float]]:
+            tip_out, _ = _match_leader_tip_and_dir(tx, ty, th, text_len, is_dir_text=False)
+            return tip_out
 
         combined_items: List[Tuple[TextAnnotation2D, Optional[List[float]]]] = [(t, None) for t in texts] + extra_texts
 
@@ -2548,7 +2575,15 @@ class DxfParserV3:
             # 3. Local Manufacturing / Process / Surface / Feature Callouts (GAP-07)
             if len(txt) < 3:
                 continue
-            leader_tip = preset_tip if preset_tip is not None else _match_leader_tip(t.x, t.y, t.height, len(txt))
+            is_dir_callout = bool(
+                re.search(r"(?:方向|BURR\s*DIR|GRAVITY|AIRFLOW)", txt, re.IGNORECASE)
+            )
+            if preset_tip is not None:
+                leader_tip, arrow_dir_2d = preset_tip, None
+            else:
+                leader_tip, arrow_dir_2d = _match_leader_tip_and_dir(
+                    t.x, t.y, t.height, len(txt), is_dir_text=is_dir_callout
+                )
             has_semantic = bool(re_proc_semantic.search(txt))
             if (has_semantic or leader_tip is not None) and not re.search(
                 r"(?:修正|更新|變更|發行|RELEASE|REV\.?|PROPRIETARY|CONFIDENTIAL)", txt, re.IGNORECASE
@@ -2564,16 +2599,17 @@ class DxfParserV3:
                 dedup_k = re.sub(r"\s+", "", clean_proc).lower()
                 if dedup_k not in seen_proc_keys and len(process_callouts) < 20:
                     seen_proc_keys.add(dedup_k)
-                    process_callouts.append(
-                        {
-                            "text": clean_proc,
-                            "x": round(t.x, 3),
-                            "y": round(t.y, 3),
-                            "leader_tip": leader_tip,
-                            "view_type": "unknown",
-                            "layer": t.layer,
-                        }
-                    )
+                    entry_pc: Dict[str, Any] = {
+                        "text": clean_proc,
+                        "x": round(t.x, 3),
+                        "y": round(t.y, 3),
+                        "leader_tip": leader_tip,
+                        "view_type": "unknown",
+                        "layer": t.layer,
+                    }
+                    if arrow_dir_2d is not None:
+                        entry_pc["arrow_dir_2d"] = arrow_dir_2d
+                    process_callouts.append(entry_pc)
 
         ctx.process_callouts = process_callouts
         return out

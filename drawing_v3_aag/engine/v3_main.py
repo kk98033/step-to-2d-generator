@@ -388,6 +388,71 @@ def _project_intent_2d_dir(
     return (du, dv)
 
 
+def _intent_views_in_aligned_frame(
+    it: dict[str, Any],
+    raw_it: dict[str, Any] | None,
+    aligned_frame: dict[str, Any] | None,
+) -> list[str]:
+    """Compute exact visible orthographic views of an intent in an SO(3)-aligned frame.
+
+    Used whenever the 24-orientation view-cube solver rotates (ex, ey, ez) relative to the
+    initial base frame so V5-M4 Gate 4 & view routing evaluate visibility in the TRUE aligned cube.
+    """
+    src = raw_it if isinstance(raw_it, dict) else it
+    fallback = [
+        str(v).lower()
+        for v in (
+            src.get("available_views")
+            or it.get("available_views")
+            or list((src.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+        )
+    ]
+    if not isinstance(aligned_frame, dict) or not aligned_frame.get("ex"):
+        return fallback
+
+    i_dt = str(it.get("dim_type") or "LINEAR").upper()
+    i_role = str(it.get("measurement_role") or "").upper()
+    out_views: list[str] = []
+
+    if i_dt in ("DIAMETER", "RADIUS") or i_role in ("HOLE_PCD", "PCD"):
+        h_ax = _intent_axis_vec(it, raw_it)
+        if h_ax is None:
+            return fallback
+        for vn in ("front", "back", "top", "bottom", "left", "right"):
+            basis = canonical_view_basis_dict(aligned_frame, vn)
+            vn_norm = basis["normal"]
+            d_par = abs(h_ax[0] * vn_norm[0] + h_ax[1] * vn_norm[1] + h_ax[2] * vn_norm[2])
+            if d_par >= 0.80:
+                out_views.append(vn)
+        return out_views or fallback
+
+    if i_dt == "LINEAR":
+        # Compute 3D measurement direction from anchor points or axis_dir
+        d3: tuple[float, float, float] | None = None
+        ap = src.get("anchor_points_3d") or it.get("anchor_points_3d")
+        if isinstance(ap, (list, tuple)) and len(ap) >= 2:
+            p1, p2 = ap[0], ap[1]
+            dx = float(p2[0]) - float(p1[0])
+            dy = float(p2[1]) - float(p1[1])
+            dz = float(p2[2]) - float(p1[2])
+            n = math.sqrt(dx * dx + dy * dy + dz * dz)
+            if n > 1e-5:
+                d3 = (dx / n, dy / n, dz / n)
+        if d3 is None:
+            d3 = _intent_axis_vec(it, raw_it)
+        if d3 is None:
+            return fallback
+        for vn in ("front", "back", "top", "bottom", "left", "right"):
+            basis = canonical_view_basis_dict(aligned_frame, vn)
+            vn_norm = basis["normal"]
+            d_par = abs(d3[0] * vn_norm[0] + d3[1] * vn_norm[1] + d3[2] * vn_norm[2])
+            if d_par <= 0.35:
+                out_views.append(vn)
+        return out_views or fallback
+
+    return fallback
+
+
 def _passes_orientation_gate(
     gt_orient: str,
     src_view: str | None,
@@ -845,6 +910,7 @@ def _filter_process_callouts(
                 "x": c_obj.get("x"),
                 "y": c_obj.get("y"),
                 "leader_tip": c_obj.get("leader_tip"),
+                "arrow_dir_2d": c_obj.get("arrow_dir_2d"),
                 "rel_pos": c_obj.get("rel_pos"),
                 "rel_tip": c_obj.get("rel_tip"),
                 "layer": str(c_obj.get("layer") or "DIM"),
@@ -864,6 +930,80 @@ def _filter_process_callouts(
                 "layer": "DIM",
             })
     return out
+
+
+def _enrich_directional_callout_arrows(
+    proc_callouts: list[dict[str, Any]],
+    ref_dxf_path: Any,
+) -> list[dict[str, Any]]:
+    """Lazily populate exact DXF LEADER arrow_dir_2d for directional callouts when absent in DB metadata."""
+    if not proc_callouts or not ref_dxf_path:
+        return proc_callouts
+    need = [
+        c for c in proc_callouts
+        if isinstance(c, dict)
+        and not c.get("arrow_dir_2d")
+        and any(tok in str(c.get("text") or "").upper() for tok in ("方向", "BURR", "GRAVITY", "AIRFLOW"))
+    ]
+    if not need:
+        return proc_callouts
+    dxf_p = Path(str(ref_dxf_path))
+    if not dxf_p.is_file():
+        return proc_callouts
+    try:
+        import ezdxf
+        doc = ezdxf.readfile(str(dxf_p))
+        msp = doc.modelspace()
+        dir_leaders: list[tuple[tuple[float, float], tuple[float, float]]] = []
+        for e in msp:
+            et = e.dxftype()
+            if et == "LEADER":
+                verts = [(float(v[0]), float(v[1])) for v in e.vertices]
+                if len(verts) >= 2:
+                    dir_leaders.append((verts[0], verts[-1]))
+            elif et == "MULTILEADER":
+                ctx_data = getattr(e, "context", None)
+                if ctx_data is not None and hasattr(ctx_data, "leaders"):
+                    for ldr in ctx_data.leaders:
+                        for ln in getattr(ldr, "lines", []) or []:
+                            vts = getattr(ln, "vertices", []) or []
+                            if len(vts) >= 2:
+                                dir_leaders.append(((float(vts[0][0]), float(vts[0][1])), (float(vts[-1][0]), float(vts[-1][1]))))
+        if not dir_leaders:
+            return proc_callouts
+        cos10 = math.cos(math.radians(10.0))
+        for c in need:
+            cx_c = c.get("x")
+            cy_c = c.get("y")
+            if cx_c is None or cy_c is None:
+                continue
+            tx, ty = float(cx_c), float(cy_c)
+            best_dir: list[float] | None = None
+            best_d = 48.0
+            for tip, tail in dir_leaders:
+                mx, my = 0.5 * (tip[0] + tail[0]), 0.5 * (tip[1] + tail[1])
+                d = min(
+                    math.hypot(tip[0] - tx, tip[1] - ty),
+                    math.hypot(tail[0] - tx, tail[1] - ty),
+                    math.hypot(mx - tx, my - ty),
+                )
+                if d <= best_d:
+                    dx, dy = tip[0] - tail[0], tip[1] - tail[1]
+                    n = math.hypot(dx, dy)
+                    if n > 1e-4:
+                        ux, uy = dx / n, dy / n
+                        if abs(ux) >= cos10:
+                            best_dir = [1.0 if ux > 0.0 else -1.0, 0.0]
+                        elif abs(uy) >= cos10:
+                            best_dir = [0.0, 1.0 if uy > 0.0 else -1.0]
+                        else:
+                            best_dir = [round(ux, 4), round(uy, 4)]
+                        best_d = d
+            if best_dir is not None:
+                c["arrow_dir_2d"] = best_dir
+    except Exception:
+        pass
+    return proc_callouts
 
 
 def _filter_callout_echoes_from_notes(
@@ -2723,6 +2863,7 @@ class V3EngineService:
         aligned_frame_plan = view_alignment_plan.get("canonical_axes") or analysis.get("canonical_frame") or DEFAULT_CANONICAL_FRAME
         section_orient_plan = str(view_alignment_plan.get("section_orientation") or "horizontal").lower()
         align_conf_plan = float(view_alignment_plan.get("alignment_confidence") or 0.5)
+        cube_so3_active = bool(view_alignment_plan.get("cube_so3_solved"))
         recommended_views_set = set(recommended_views)
 
         # V5 Round-2 FIX 4 + Round-3 FIX 3:
@@ -2861,14 +3002,17 @@ class V3EngineService:
                 # V5-M4 Gate 4 (View Ownership compatibility scoring & strict guard)
                 view_adj = 0.0
                 if src_vt_c and src_vt_c in recommended_views_set:
-                    it_avail_c = [
-                        str(v).lower()
-                        for v in (
-                            raw_it_g.get("available_views")
-                            or it.get("available_views")
-                            or list((raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
-                        )
-                    ]
+                    if cube_so3_active:
+                        it_avail_c = _intent_views_in_aligned_frame(it, raw_it_g, aligned_frame_plan)
+                    else:
+                        it_avail_c = [
+                            str(v).lower()
+                            for v in (
+                                raw_it_g.get("available_views")
+                                or it.get("available_views")
+                                or list((raw_it_g.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+                            )
+                        ]
                     sec_compat = (
                         src_vt_c == "section"
                         and (
@@ -3018,14 +3162,17 @@ class V3EngineService:
             is_crit_cpk = bool(c.get("is_critical_cpk") or bool(cpk_sym))
 
             # GAP-03 + V5-M4 Gate 4: Strict View Ownership — lock GT view whenever it is in recommended_views!
-            it_avail_views = [
-                str(v).lower()
-                for v in (
-                    raw_it.get("available_views")
-                    or it.get("available_views")
-                    or list((raw_it.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
-                )
-            ]
+            if cube_so3_active:
+                it_avail_views = _intent_views_in_aligned_frame(it, raw_it, aligned_frame_plan)
+            else:
+                it_avail_views = [
+                    str(v).lower()
+                    for v in (
+                        raw_it.get("available_views")
+                        or it.get("available_views")
+                        or list((raw_it.get("anchors_by_view") or it.get("anchors_by_view") or {}).keys())
+                    )
+                ]
             default_view = str(raw_it.get("preferred_view") or it.get("preferred_view") or "front").lower()
             routed_view = default_view
             if src_vt:
@@ -3962,6 +4109,8 @@ class V3EngineService:
         proc_callouts = _filter_process_callouts(
             raw_callouts, has_auxiliary_view=("auxiliary" in recommended_views_set)
         )
+        if proc_callouts and _ref_dxf_path:
+            proc_callouts = _enrich_directional_callout_arrows(proc_callouts, _ref_dxf_path)
         if part_fam_cur == "SHAFT" and proc_callouts:
             proc_callouts = _repair_shaft_callout_leader_tips(
                 proc_callouts, verified_intents, raw_intents_by_id, aag, aligned_frame_plan

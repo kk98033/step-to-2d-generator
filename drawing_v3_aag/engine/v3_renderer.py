@@ -3923,8 +3923,9 @@ def refine_view_alignment_plan(
     gt_hid_r = [float(r) for r in (front_cvis.get("hidden_radii") or [])]
     score_margin_base = float(evidence.get("score_margin") or 0.0)
     has_strong_2view_asymmetry = bool("back" in ref_by_type and score_margin_base >= 2.8)
+    has_so3_cube_lock = bool(plan.get("cube_so3_solved") and score_margin_base >= 1.5)
 
-    if (gt_hid_r or gt_vis_r) and not has_strong_2view_asymmetry and orient_kind != "ROTATIONAL_SHAFT":
+    if (gt_hid_r or gt_vis_r) and not has_strong_2view_asymmetry and not has_so3_cube_lock and orient_kind != "ROTATIONAL_SHAFT":
         try:
             vp_pol = V3ViewProjector(canonical_frame=active_frame)
             fb_views = vp_pol.project_all_views(shape, ["front", "back"])
@@ -5657,23 +5658,26 @@ def _draw_approved_process_callouts(
         has_cjk = any(ord(ch) > 126 for ch in txt)
         use_style = cjk_style if has_cjk else "Standard"
 
-        # V5 Round-2 + Round-3 Fix 6E: Directional Vector Callouts (重力方向 / 開口方向 / 毛邊方向) ->
-        # Draw as a clean standalone directional arrow beside the view (NEVER hooked to a random corner!)
+        # V5 Round-2 + Round-3 Fix 6E + V5.1 C1: Directional Vector Callouts (重力方向 / 開口方向 / 毛邊方向) ->
+        # Prefer exact parsed GT arrow_dir_2d vector when available; fallback to geometric profile heuristic.
         txt_upper = txt.upper()
         if any(k in txt or k in txt_upper for k in _DIR_CALLOUT_KEYS):
-            is_burr = ("毛邊" in txt) or ("BURR" in txt_upper)
-            if "重力" in txt or "GRAVITY" in txt_upper:
-                dir_dx, dir_dy = 0.0, -1.0
-            elif is_burr and target_v in ("left", "right") and ph_b > 2.0 * pw_b:
-                # Thin vertical sheet wall profile in LEFT/RIGHT: burr direction is strictly perpendicular (horizontal <- / ->)!
-                dir_dx, dir_dy = (-1.0, 0.0) if (rel_pos is None or rel_pos[0] >= 0.5) else (1.0, 0.0)
-            elif is_burr and target_v in ("top", "bottom") and pw_b > 2.0 * ph_b:
-                # Thin horizontal sheet wall profile in TOP/BOTTOM: burr direction is strictly perpendicular (vertical)!
-                dir_dx, dir_dy = (0.0, -1.0) if (rel_pos is None or rel_pos[1] >= 0.5) else (0.0, 1.0)
-            elif rel_pos is not None and abs(rel_pos[0] - 0.5) >= abs(rel_pos[1] - 0.5):
-                dir_dx, dir_dy = (1.0, 0.0) if rel_pos[0] >= 0.5 else (-1.0, 0.0)
+            raw_adir = raw_c.get("arrow_dir_2d") if isinstance(raw_c, dict) else None
+            if isinstance(raw_adir, (list, tuple)) and len(raw_adir) >= 2 and math.hypot(float(raw_adir[0]), float(raw_adir[1])) > 0.1:
+                ad_n = math.hypot(float(raw_adir[0]), float(raw_adir[1]))
+                dir_dx, dir_dy = float(raw_adir[0]) / ad_n, float(raw_adir[1]) / ad_n
             else:
-                dir_dx, dir_dy = 0.0, -1.0
+                is_burr = ("毛邊" in txt) or ("BURR" in txt_upper)
+                if "重力" in txt or "GRAVITY" in txt_upper:
+                    dir_dx, dir_dy = 0.0, -1.0
+                elif is_burr and target_v in ("left", "right") and ph_b > 2.0 * pw_b:
+                    dir_dx, dir_dy = (-1.0, 0.0) if (rel_pos is None or rel_pos[0] >= 0.5) else (1.0, 0.0)
+                elif is_burr and target_v in ("top", "bottom") and pw_b > 2.0 * ph_b:
+                    dir_dx, dir_dy = (0.0, -1.0) if (rel_pos is None or rel_pos[1] >= 0.5) else (0.0, 1.0)
+                elif rel_pos is not None and abs(rel_pos[0] - 0.5) >= abs(rel_pos[1] - 0.5):
+                    dir_dx, dir_dy = (1.0, 0.0) if rel_pos[0] >= 0.5 else (-1.0, 0.0)
+                else:
+                    dir_dx, dir_dy = 0.0, -1.0
             arr_len = 8.0 * inv_s
             dir_cands = [
                 (pbox[2] + 9.0 * inv_s, pcy),

@@ -758,6 +758,10 @@ def align_plan_frame_to_v5_ortho(
     ):
         return dict(plan_frame)
 
+    # Do not override a 24-orientation SO(3) multi-view cube frame (already strictly orthogonal 0.0°!)
+    if isinstance(view_alignment_plan, Mapping) and bool(view_alignment_plan.get("cube_so3_solved")):
+        return dict(plan_frame)
+
     # Do not override fine 1° polar roll explicitly refined on circular/bladed silhouettes
     ev = (view_alignment_plan or {}).get("evidence") if isinstance(view_alignment_plan, Mapping) else None
     if isinstance(ev, Mapping) and ev.get("fine_polar_roll") is not None:
@@ -914,6 +918,104 @@ def resolve_180_asymmetry_polarity(
     return out
 
 
+def enumerate_24_so3_frames(base_frame: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Enumerate all 24 chiral right-handed orthogonal axis permutations in SO(3)
+    built strictly from ``base_frame``'s orthonormal triad ``(u0, u1, u2)`` (0.000° roll error)."""
+    u0 = _unit(base_frame["ex"])
+    u1 = _unit(base_frame["ey"])
+    u2 = _unit(base_frame["ez"])
+    signed_axes: list[tuple[str, Vec3]] = [
+        ("+u0", u0),
+        ("-u0", _neg(u0)),
+        ("+u1", u1),
+        ("-u1", _neg(u1)),
+        ("+u2", u2),
+        ("-u2", _neg(u2)),
+    ]
+    out: list[dict[str, Any]] = []
+    for z_tag, ez in signed_axes:
+        for x_tag, ex in signed_axes:
+            if abs(_dot(ex, ez)) > 0.1:
+                continue
+            # Right-handed triad: ex x ey = ez  =>  ey = ez x ex
+            ey = _unit(_cross(ez, ex))
+            ex_u, ey_u, ez_u = _orthonormalize_frame(ex, ey, ez)
+            cand = dict(base_frame)
+            cand["ex"] = [round(ex_u[0], 8), round(ex_u[1], 8), round(ex_u[2], 8)]
+            cand["ey"] = [round(ey_u[0], 8), round(ey_u[1], 8), round(ey_u[2], 8)]
+            cand["ez"] = [round(ez_u[0], 8), round(ez_u[1], 8), round(ez_u[2], 8)]
+            cand["so3_tag"] = f"ez={z_tag},ex={x_tag}"
+            out.append(cand)
+    return out
+
+
+def _enforce_blind_deep_frame_z_polarity(
+    aag: BRepAAG,
+    frame: Mapping[str, Any],
+    pts: Sequence[Vec3],
+) -> dict[str, Any]:
+    """Intrinsic 3D +Z/-Z polarity law for zero-shot blind deep frames / housings (no GT reference).
+
+    When a flat-mounted frame/housing has a dominant flat mounting baseplate on one side and deep
+    protruding rear bosses/walls on the opposite side (``z_span >= 8.0 mm``, ``|z_bias| >= 0.22``,
+    and flat datum base area >= 1.35x opposite extreme area), align ``+ez`` (FRONT) with the
+    outward normal of the flat datum base so tall rear bosses project away from FRONT (``-ez``,
+    pointing UP in TOP view and RIGHT in RIGHT view per ISO/ASME third-angle convention).
+
+    Thin embossed sheets (e.g. vapor chambers with ``|z_bias| < 0.22`` or ``z_span < 8.0 mm``)
+    and symmetric flat blocks (``|z_bias| ~ 0``) are left untouched.
+    """
+    out = dict(frame)
+    if not pts:
+        return out
+    ex = _unit(frame["ex"])
+    ey = _unit(frame["ey"])
+    ez = _unit(frame["ez"])
+    cx, cy, cz = float(aag.center[0]), float(aag.center[1]), float(aag.center[2])
+
+    zs = [(p[0] - cx) * ez[0] + (p[1] - cy) * ez[1] + (p[2] - cz) * ez[2] for p in pts]
+    zmin, zmax = min(zs), max(zs)
+    zspan = zmax - zmin
+    if zspan < 8.0:
+        return out
+    zmid = 0.5 * (zmin + zmax)
+    # Use area-weighted B-Rep face centroid along ez (invariant to tessellation / vertex density!)
+    sum_az = 0.0
+    sum_a = 0.0
+    z_band = max(0.5, 0.10 * zspan)
+    area_at_zmax = 0.0
+    area_at_zmin = 0.0
+    for f in aag.faces.values():
+        area = float(f.area)
+        if area <= 1e-6:
+            continue
+        z_f = (float(f.center[0]) - cx) * ez[0] + (float(f.center[1]) - cy) * ez[1] + (float(f.center[2]) - cz) * ez[2]
+        sum_az += area * z_f
+        sum_a += area
+        if f.surface_type == "PLANE" and f.outward_normal is not None:
+            d_n = _dot(f.outward_normal, ez)
+            if d_n > 0.95 and abs(z_f - zmax) <= z_band:
+                area_at_zmax += area
+            elif d_n < -0.95 and abs(z_f - zmin) <= z_band:
+                area_at_zmin += area
+
+    zmean = (sum_az / sum_a) if sum_a > 1e-6 else (sum(zs) / len(zs))
+    zbias = (zmean - zmid) / zspan
+    if abs(zbias) < 0.22:
+        return out
+
+    # If the dominant flat mounting baseplate sits at zmin (facing -ez) while narrow tall rear bosses
+    # protrude to zmax (+ez) -> rotate 180° around ey -> (ex, ey, ez) -> (-ex, +ey, -ez), det == +1!
+    if zbias <= -0.22 and area_at_zmin >= 2.0 * max(area_at_zmax, 1.0):
+        ex_u, ey_u, ez_u = _orthonormalize_frame(_neg(ex), ey, _neg(ez))
+        out["ex"] = [round(ex_u[0], 8), round(ex_u[1], 8), round(ex_u[2], 8)]
+        out["ey"] = [round(ey_u[0], 8), round(ey_u[1], 8), round(ey_u[2], 8)]
+        out["ez"] = [round(ez_u[0], 8), round(ez_u[1], 8), round(ez_u[2], 8)]
+        out["blind_deep_frame_z_flipped"] = True
+        out["blind_z_bias"] = round(zbias, 4)
+    return out
+
+
 def compute_orthogonal_frame_v5(
     shape: Any,
     aag: BRepAAG,
@@ -1061,6 +1163,12 @@ def compute_orthogonal_frame_v5(
             pts=pts,
             view_alignment_plan=view_alignment_plan,
         )
+
+    # Zero-shot blind deep-frame +Z/-Z polarity rule (ONLY when no GT view_alignment_plan is supplied)
+    if view_alignment_plan is None and part_fam in (
+        "PLATE_HOUSING_BRACKET", "HOUSING_BLOWER", "COVER_SHELL", "BRACKET", "COLDPLATE_PLATE"
+    ):
+        frame_out = _enforce_blind_deep_frame_z_polarity(aag, frame_out, pts)
 
     return frame_out
 

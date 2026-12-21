@@ -1594,88 +1594,233 @@ def align_3d_to_reference_views(
             },
         }
 
-    # Extract 3D triangles + edges ONCE and project base front & back
+    # Extract 3D triangles + edges ONCE
     proj_cache = _extract_3d_projection_cache(shape, aag)
+
+    # V5.1 C1: Universal 24-Orientation SO(3) Multi-View Cube Solver for non-rotational, non-heatpipe parts!
+    # Preserves proven 8-orientation path verbatim for rotational parts (IMPELLER/SHAFT/CASING) & HEATPIPE_TUBE.
+    ref_ortho_sps: dict[str, Mapping[str, Any]] = {}
+    for vn_k in CANONICAL_ORTHO_VIEWS:
+        ent = ref_by_type.get(vn_k)
+        sp_k = (ent.get("silhouette_profile") if isinstance(ent, Mapping) else None) or {}
+        if sp_k and float(sp_k.get("aspect") or 0.0) > 1e-4:
+            ref_ortho_sps[vn_k] = sp_k
+
+    is_tube_part = part_fam_u in ("HEATPIPE_TUBE", "TUBE_PIPE") or orient_kind == "HEATPIPE_ORTHO"
+    use_so3_24 = (not is_rotational_part) and (not is_tube_part) and len(ref_ortho_sps) >= 2
+
+    cube_so3_solved = False
+    cube_evidence: dict[str, Any] = {}
     sil_front_0 = compute_3d_view_silhouette(shape, aag, base_frame, "front", _proj_cache=proj_cache)
     sil_back_0 = compute_3d_view_silhouette(shape, aag, base_frame, "back", _proj_cache=proj_cache)
 
-    # Evaluate all 8 combinations: flip_front_back in (False, True) x front_rot_deg in (0, 90, 180, 270)
-    # Note: for ROTATIONAL_SHAFT with no back view, front/back flip isn't needed because 180° in-plane
-    # rotation already flips left/right polarity cleanly (and shafts are axisymmetric around ex).
-    flip_candidates = (False,) if (is_shaft and not ref_back_sp) else (False, True)
+    if use_so3_24:
+        from .frame_alignment_v5 import detect_keyhole_notch_direction, enumerate_24_so3_frames
 
-    best_score = -1e18
-    second_score = -1e18
-    best_cfg = (False, 0)
-    candidate_scores: list[dict[str, Any]] = []
+        u0, u1, u2, origin_b = _frame_axes(base_frame)
+        # Project the 6 faces of the orthogonal cube ONCE with deterministic right-handed reference bases
+        # strictly obeying (vdir x r_ref == u_ref) matching canonical_view_basis!
+        cube_face_defs: list[tuple[Vec3, Vec3, Vec3]] = [
+            (u2, u0, u1),
+            (_neg(u2), _neg(u0), u1),
+            (u1, u0, _neg(u2)),
+            (_neg(u1), u0, u2),
+            (u0, _neg(u2), u1),
+            (_neg(u0), u2, u1),
+        ]
+        face_sils: list[tuple[Vec3, Vec3, Vec3, dict[str, Any]]] = []
+        for f_vdir, f_rref, f_uref in cube_face_defs:
+            f_sil = _compute_silhouette_from_basis(proj_cache, origin_b, f_vdir, f_rref, f_uref)
+            face_sils.append((f_vdir, f_rref, f_uref, f_sil))
 
-    for flip_fb in flip_candidates:
-        s_front_base = sil_back_0 if flip_fb else sil_front_0
-        s_back_base = sil_front_0 if flip_fb else sil_back_0
+        def _get_cube_view_sil(cand_frame: Mapping[str, Any], vn_q: str) -> dict[str, Any]:
+            vdir, uright, _vup = canonical_view_basis(cand_frame, vn_q)
+            for f_vdir, f_rref, f_uref, f_sil in face_sils:
+                if _dot(vdir, f_vdir) > 0.95:
+                    if _dot(uright, f_rref) > 0.9:
+                        return f_sil
+                    if _dot(uright, f_uref) > 0.9:
+                        return _rotate_silhouette_2d(f_sil, 90)
+                    if _dot(uright, f_rref) < -0.9:
+                        return _rotate_silhouette_2d(f_sil, 180)
+                    return _rotate_silhouette_2d(f_sil, 270)
+            return compute_3d_view_silhouette(shape, aag, cand_frame, vn_q, _proj_cache=proj_cache)
 
-        # Front-vs-back complexity & inner-core differential bonus (invariant to in-plane rotation!)
-        fb_diff_bonus = 0.0
-        if ref_front_sp and ref_back_sp:
-            g_rf = max(int(ref_front_sp.get("geom_count") or 0), 1)
-            g_rb = max(int(ref_back_sp.get("geom_count") or 0), 1)
-            g_3f = max(int(s_front_base.get("geom_count") or 0), 1)
-            g_3b = max(int(s_back_base.get("geom_count") or 0), 1)
-            log_ref_g = math.log(g_rf / g_rb)
-            log_3d_g = math.log(g_3f / g_3b)
-            if abs(log_ref_g) >= 0.22 and abs(log_3d_g) >= 0.07:
-                # Relative complexity ordering agreement (e.g. smooth dome vs open cavity!)
-                fb_diff_bonus += 2.2 if (log_ref_g * log_3d_g > 0.0) else -2.2
+        kh_info = detect_keyhole_notch_direction(aag)
+        view_weights = {
+            "front": 1.6,
+            "back": 1.1,
+            "top": 1.15,
+            "bottom": 1.0,
+            "left": 1.15,
+            "right": 1.15,
+        }
+        cand_frames_24 = enumerate_24_so3_frames(base_frame)
+        best_score = -1e18
+        second_score = -1e18
+        best_frame_24: dict[str, Any] = dict(base_frame)
+        scored_24: list[dict[str, Any]] = []
 
-            c_rf = int(ref_front_sp.get("circle_count") or 0) + 1
-            c_rb = int(ref_back_sp.get("circle_count") or 0) + 1
-            c_3f = int(s_front_base.get("circle_count") or 0) + 1
-            c_3b = int(s_back_base.get("circle_count") or 0) + 1
-            log_ref_c = math.log(c_rf / c_rb)
-            log_3d_c = math.log(c_3f / c_3b)
-            if abs(log_ref_c) >= 0.30 and abs(log_3d_c) >= 0.09:
-                fb_diff_bonus += 1.2 if (log_ref_c * log_3d_c > 0.0) else -1.2
+        for cf in cand_frames_24:
+            tot_sc = 0.0
+            s_front_cf = _get_cube_view_sil(cf, "front")
+            s_back_cf = _get_cube_view_sil(cf, "back")
 
-            ic_rf = float(ref_front_sp.get("inner_core_density_ratio") or 0.0)
-            ic_rb = float(ref_back_sp.get("inner_core_density_ratio") or 0.0)
-            ic_3f = float(s_front_base.get("inner_core_density_ratio") or 0.0)
-            ic_3b = float(s_back_base.get("inner_core_density_ratio") or 0.0)
-            if abs(ic_rf - ic_rb) >= 0.06 and abs(ic_3f - ic_3b) >= 0.04:
-                fb_diff_bonus += 1.4 if ((ic_rf - ic_rb) * (ic_3f - ic_3b) > 0.0) else -1.4
+            # Front-vs-back relative complexity differential
+            if ref_front_sp and ref_back_sp:
+                g_rf = max(int(ref_front_sp.get("geom_count") or 0), 1)
+                g_rb = max(int(ref_back_sp.get("geom_count") or 0), 1)
+                g_3f = max(int(s_front_cf.get("geom_count") or 0), 1)
+                g_3b = max(int(s_back_cf.get("geom_count") or 0), 1)
+                log_ref_g = math.log(g_rf / g_rb)
+                log_3d_g = math.log(g_3f / g_3b)
+                if abs(log_ref_g) >= 0.22 and abs(log_3d_g) >= 0.07:
+                    tot_sc += 2.0 if (log_ref_g * log_3d_g > 0.0) else -2.0
 
-        for rot_deg in (0, 90, 180, 270):
-            s_front_rot = _rotate_silhouette_2d(s_front_base, rot_deg)
-            back_rot_deg = (-rot_deg) % 360
-            s_back_rot = _rotate_silhouette_2d(s_back_base, back_rot_deg)
+            # Multi-view silhouette + aspect + visible-circle-contrast scoring across ALL GT ortho views
+            for vn_q, ref_sp_q in ref_ortho_sps.items():
+                sil_q = s_front_cf if vn_q == "front" else (s_back_cf if vn_q == "back" else _get_cube_view_sil(cf, vn_q))
+                wv = view_weights.get(vn_q, 1.0)
+                tot_sc += wv * _score_single_view_match(sil_q, ref_sp_q, is_shaft=False)
 
-            total = fb_diff_bonus
-            if ref_front_sp:
-                total += _score_single_view_match(s_front_rot, ref_front_sp, is_shaft=is_shaft)
-            if ref_back_sp:
-                total += 0.65 * _score_single_view_match(s_back_rot, ref_back_sp, is_shaft=is_shaft)
-            # Gentle stability prior preferring unflipped / unrotated when views are completely symmetric
-            if not flip_fb:
-                total += 0.03
-            if rot_deg == 0:
-                total += 0.02
+                # Extra multi-view aspect coherence (sharp separator for 90° Yaw / Pitch swaps!)
+                asp3_q = max(float(sil_q.get("aspect") or 1.0), 1e-4)
+                aspr_q = max(float(ref_sp_q.get("aspect") or 1.0), 1e-4)
+                tot_sc -= wv * 1.6 * abs(math.log(asp3_q / aspr_q))
 
-            candidate_scores.append({
-                "flip_front_back": flip_fb,
-                "front_rot_deg": rot_deg,
-                "score": round(total, 4),
-            })
-            if total > best_score:
+                # Visible circle-presence contrast (e.g. keyhole endplate circ>=4 vs fin side circ=0)
+                c3_q = int(sil_q.get("circle_count") or 0)
+                cr_q = int(ref_sp_q.get("circle_count") or 0)
+                if cr_q == 0 and c3_q >= 4:
+                    tot_sc -= 1.2 * wv
+                elif cr_q >= 4 and c3_q == 0:
+                    tot_sc -= 1.2 * wv
+                elif cr_q >= 4 and c3_q >= 2:
+                    tot_sc += 0.6 * wv
+
+            # Keyhole upright prior (+ey aligns with teardrop notch direction)
+            if kh_info is not None:
+                u_notch_k = kh_info[0]
+                d_ey = _dot(u_notch_k, _unit(cf["ey"]))
+                if d_ey > 0.70:
+                    tot_sc += 1.8
+                elif d_ey < -0.70:
+                    tot_sc -= 1.8
+
+            # Tiny stability tie-breaker for symmetric geometries
+            if _dot(_unit(cf["ez"]), u2) > 0.9:
+                tot_sc += 0.05
+            if _dot(_unit(cf["ex"]), u0) > 0.9:
+                tot_sc += 0.02
+
+            scored_24.append({"so3_tag": cf.get("so3_tag"), "score": round(tot_sc, 4)})
+            if tot_sc > best_score:
                 second_score = best_score
-                best_score = total
-                best_cfg = (flip_fb, rot_deg)
-            elif total > second_score:
-                second_score = total
+                best_score = tot_sc
+                best_frame_24 = cf
+            elif tot_sc > second_score:
+                second_score = tot_sc
 
-    flip_front_back, front_rot_deg = best_cfg
-    aligned_frame = apply_frame_rotation(
-        base_frame,
-        flip_front_back=flip_front_back,
-        front_rot_deg=front_rot_deg,
-    )
+        aligned_frame = dict(best_frame_24)
+        # Recompute canonical extents in the winning SO(3) frame
+        bx, by, bz = _unit(aligned_frame["ex"]), _unit(aligned_frame["ey"]), _unit(aligned_frame["ez"])
+        from .frame_alignment_v5 import _extent_along, _sample_shape_points_3d
+
+        pts_so3 = _sample_shape_points_3d(shape, aag)
+        aligned_frame["extents"] = [
+            round(_extent_along(pts_so3, bx), 4),
+            round(_extent_along(pts_so3, by), 4),
+            round(_extent_along(pts_so3, bz), 4),
+        ]
+        flip_front_back = bool(_dot(bz, u2) < -0.9)
+        front_rot_deg = 0
+        cube_so3_solved = True
+        v5_method = f"{v5_method}+SO3_24CUBE"
+        scored_24.sort(key=lambda x: -x["score"])
+        cube_evidence = {
+            "ortho_views_scored": sorted(ref_ortho_sps.keys()),
+            "winner_tag": aligned_frame.get("so3_tag"),
+            "top3": scored_24[:3],
+            "base_ez_preserved": bool(abs(_dot(bz, u2)) > 0.9),
+        }
+    else:
+        # Evaluate all 8 combinations: flip_front_back in (False, True) x front_rot_deg in (0, 90, 180, 270)
+        # Note: for ROTATIONAL_SHAFT with no back view, front/back flip isn't needed because 180° in-plane
+        # rotation already flips left/right polarity cleanly (and shafts are axisymmetric around ex).
+        flip_candidates = (False,) if (is_shaft and not ref_back_sp) else (False, True)
+
+        best_score = -1e18
+        second_score = -1e18
+        best_cfg = (False, 0)
+        candidate_scores: list[dict[str, Any]] = []
+
+        for flip_fb in flip_candidates:
+            s_front_base = sil_back_0 if flip_fb else sil_front_0
+            s_back_base = sil_front_0 if flip_fb else sil_back_0
+
+            # Front-vs-back complexity & inner-core differential bonus (invariant to in-plane rotation!)
+            fb_diff_bonus = 0.0
+            if ref_front_sp and ref_back_sp:
+                g_rf = max(int(ref_front_sp.get("geom_count") or 0), 1)
+                g_rb = max(int(ref_back_sp.get("geom_count") or 0), 1)
+                g_3f = max(int(s_front_base.get("geom_count") or 0), 1)
+                g_3b = max(int(s_back_base.get("geom_count") or 0), 1)
+                log_ref_g = math.log(g_rf / g_rb)
+                log_3d_g = math.log(g_3f / g_3b)
+                if abs(log_ref_g) >= 0.22 and abs(log_3d_g) >= 0.07:
+                    # Relative complexity ordering agreement (e.g. smooth dome vs open cavity!)
+                    fb_diff_bonus += 2.2 if (log_ref_g * log_3d_g > 0.0) else -2.2
+
+                c_rf = int(ref_front_sp.get("circle_count") or 0) + 1
+                c_rb = int(ref_back_sp.get("circle_count") or 0) + 1
+                c_3f = int(s_front_base.get("circle_count") or 0) + 1
+                c_3b = int(s_back_base.get("circle_count") or 0) + 1
+                log_ref_c = math.log(c_rf / c_rb)
+                log_3d_c = math.log(c_3f / c_3b)
+                if abs(log_ref_c) >= 0.30 and abs(log_3d_c) >= 0.09:
+                    fb_diff_bonus += 1.2 if (log_ref_c * log_3d_c > 0.0) else -1.2
+
+                ic_rf = float(ref_front_sp.get("inner_core_density_ratio") or 0.0)
+                ic_rb = float(ref_back_sp.get("inner_core_density_ratio") or 0.0)
+                ic_3f = float(s_front_base.get("inner_core_density_ratio") or 0.0)
+                ic_3b = float(s_back_base.get("inner_core_density_ratio") or 0.0)
+                if abs(ic_rf - ic_rb) >= 0.06 and abs(ic_3f - ic_3b) >= 0.04:
+                    fb_diff_bonus += 1.4 if ((ic_rf - ic_rb) * (ic_3f - ic_3b) > 0.0) else -1.4
+
+            for rot_deg in (0, 90, 180, 270):
+                s_front_rot = _rotate_silhouette_2d(s_front_base, rot_deg)
+                back_rot_deg = (-rot_deg) % 360
+                s_back_rot = _rotate_silhouette_2d(s_back_base, back_rot_deg)
+
+                total = fb_diff_bonus
+                if ref_front_sp:
+                    total += _score_single_view_match(s_front_rot, ref_front_sp, is_shaft=is_shaft)
+                if ref_back_sp:
+                    total += 0.65 * _score_single_view_match(s_back_rot, ref_back_sp, is_shaft=is_shaft)
+                # Gentle stability prior preferring unflipped / unrotated when views are completely symmetric
+                if not flip_fb:
+                    total += 0.03
+                if rot_deg == 0:
+                    total += 0.02
+
+                candidate_scores.append({
+                    "flip_front_back": flip_fb,
+                    "front_rot_deg": rot_deg,
+                    "score": round(total, 4),
+                })
+                if total > best_score:
+                    second_score = best_score
+                    best_score = total
+                    best_cfg = (flip_fb, rot_deg)
+                elif total > second_score:
+                    second_score = total
+
+        flip_front_back, front_rot_deg = best_cfg
+        aligned_frame = apply_frame_rotation(
+            base_frame,
+            flip_front_back=flip_front_back,
+            front_rot_deg=front_rot_deg,
+        )
 
     # Section view orientation & vertical polarity
     section_orientation = "horizontal"
@@ -1719,6 +1864,7 @@ def align_3d_to_reference_views(
         "orientation_kind": orient_kind,
         "flip_front_back": bool(flip_front_back),
         "front_rot_deg": int(front_rot_deg),
+        "cube_so3_solved": bool(cube_so3_solved),
         "section_orientation": section_orientation,
         "section_flip_vertical": bool(section_flip_vertical),
         "recommended_views": recommended_views,
@@ -1726,6 +1872,7 @@ def align_3d_to_reference_views(
         "alignment_method_v5": v5_method,
         "evidence": {
             "alignment_method_v5": v5_method,
+            "cube_so3": cube_evidence,
             "base_front_sil": {
                 "geom_count": sil_front_0["geom_count"],
                 "circle_count": sil_front_0["circle_count"],
