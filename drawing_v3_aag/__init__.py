@@ -12,8 +12,8 @@ from .engine.v3_main import V3EngineService
 from .historical_v3.schema_store import DEFAULT_V3_HIST_DB, HistoricalToleranceStoreV3
 
 ENGINE_ID = "v3_aag"
-ENGINE_VERSION = "5.5.0"
-ENGINE_DISPLAY_NAME = "V5.5 AAG 引擎（最新版）"
+ENGINE_VERSION = "5.7.1"
+ENGINE_DISPLAY_NAME = "V5.7 AAG 引擎（最新版）"
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PERSONAL_DB = REPO_ROOT / "web_app" / "backend" / "data" / "v3_personal_memory.db"

@@ -305,30 +305,10 @@ def extract_parametric_2d_hint(
 
 def _check_dxf_exists_on_disk(dxf_path_str: str, drawing_file: str) -> Tuple[bool, str]:
     """Check whether a companion reference DXF is accessible on disk (cross-platform)."""
-    if dxf_path_str:
-        p = Path(dxf_path_str)
-        if p.is_file():
-            return (True, str(p))
-    # Also check configured reference directories via env vars (never hardcoded local paths!)
-    cand_names = []
-    if dxf_path_str:
-        wn = PureWindowsPath(dxf_path_str).name
-        if wn:
-            cand_names.append(wn)
-    if drawing_file:
-        bn = Path(drawing_file).name
-        cand_names.append(bn if bn.lower().endswith(".dxf") else f"{bn}.dxf")
-    for env_key in ("CAD_TOLERANCE_DXF_DIR", "CAD_NEW_EXAMPLE_DIR", "CAD_REFERENCE_DIR"):
-        root_s = os.environ.get(env_key, "").strip()
-        if not root_s:
-            continue
-        root_p = Path(root_s)
-        if not root_p.is_dir():
-            continue
-        for cname in cand_names:
-            direct = root_p / cname
-            if direct.is_file():
-                return (True, str(direct))
+    from drawing_v3_aag.engine.ref_dxf_resolver import resolve_reference_dxf_path
+    resolved = resolve_reference_dxf_path(dxf_path_str, drawing_file=drawing_file)
+    if resolved is not None:
+        return (True, str(resolved))
     return (False, "")
 
 

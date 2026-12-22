@@ -77,6 +77,7 @@ import {
   type V3DimensionIntent,
   type V3FaceIndexedMesh,
   type V3GeneralToleranceRow,
+  type V3HeatpipeThermalZones,
   type V3PersonalCaseItem,
   type V3ProcessCalloutItem,
   type V3ReferenceSourceMode,
@@ -85,6 +86,7 @@ import {
   type V3RenderResult,
   type V3SimilarDrawing,
   type V3StatsResponse,
+  type V3SurfaceZoneItem,
   type V3TargetDb,
   type V3ToleranceConfig,
   type V3ToleranceRecommendation,
@@ -123,6 +125,15 @@ interface IntentOverride {
   tolerance_config?: V3ToleranceConfig;
   cpk_symbol?: string | null;
   is_critical_cpk?: boolean;
+  source_case_id?: string;
+  source_nominal?: number;
+  prefix?: string;
+  decimal_places?: number;
+  raw_text?: string;
+  ref_anchor_uv?: number[] | null;
+  ref_dimline_uv?: number[] | null;
+  dim_companion_tag?: string | null;
+  extra_instances?: IntentOverride[];
 }
 
 const CANONICAL_VIEWS: ReadonlyArray<{
@@ -138,6 +149,8 @@ const CANONICAL_VIEWS: ReadonlyArray<{
   { id: 'left', shortLabel: '左', buttonLabel: '左視', fullLabel: '左視 (Left)' },
   { id: 'right', shortLabel: '右', buttonLabel: '右視', fullLabel: '右視 (Right)' },
   { id: 'section', shortLabel: '剖', buttonLabel: '剖面', fullLabel: '剖面 (Section A-A)' },
+  { id: 'auxiliary', shortLabel: '輔', buttonLabel: '輔助', fullLabel: '輔助 (Auxiliary)' },
+  { id: 'iso', shortLabel: '立', buttonLabel: '等角', fullLabel: '等角 (ISO 3D)' },
 ];
 
 const CANONICAL_VIEW_SET = new Set(CANONICAL_VIEWS.map((v) => v.id));
@@ -150,6 +163,8 @@ const VIEW_SHORT_LABELS: Record<string, string> = {
   left: '左',
   right: '右',
   section: '剖',
+  auxiliary: '輔',
+  iso: '立',
 };
 
 function sortCanonicalViews(views: string[]): string[] {
@@ -293,6 +308,7 @@ interface ComputedAppliedCompanyState {
   unmatchedCases: V3CompanyUnmatchedCase[];
   materialProcess: string;
   appliedRefDrawing: V3SimilarDrawing;
+  syntheticRefIntents: V3DimensionIntent[];
   chosenCount: number;
   rawRecViewsCount: number;
 }
@@ -320,19 +336,71 @@ function computeAppliedCompanyState(
   const nextOverrides: Record<string, IntentOverride> = {};
   for (const [k, v] of Object.entries(options.prevOverrides || {})) {
     if (mode === 'replace') {
-      const { placement_side: _ps, clock_angle_deg: _ca, pattern_count: _pc, ...rest } = v;
+      const {
+        placement_side: _ps,
+        clock_angle_deg: _ca,
+        pattern_count: _pc,
+        source_case_id: _sc,
+        source_nominal: _sn,
+        prefix: _pf,
+        decimal_places: _dp,
+        raw_text: _rt,
+        ref_anchor_uv: _ra,
+        ref_dimline_uv: _rd,
+        dim_companion_tag: _ct,
+        extra_instances: _ei,
+        ...rest
+      } = v;
       nextOverrides[k] = rest;
     } else {
       nextOverrides[k] = { ...v };
     }
   }
   const routedFeatureViews = new Set<string>();
+  const syntheticRefIntents: V3DimensionIntent[] = [];
+  const syntheticSeen = new Set<string>();
+  const matchedSeenThisPass = new Set<string>();
 
   for (const m of chosen) {
-    const intent = intentMap.get(m.intent_id);
-    const avail = intent ? getAvailableViewsForIntent(intent) : CANONICAL_VIEWS.map((v) => v.id);
+    let intent = intentMap.get(m.intent_id);
     const srcView = m.source_view_type ? String(m.source_view_type).toLowerCase() : '';
     const prefView = m.preferred_view ? String(m.preferred_view).toLowerCase() : '';
+    if (!intent && m.intent_id && !syntheticSeen.has(m.intent_id)) {
+      syntheticSeen.add(m.intent_id);
+      const fallbackView = srcView || prefView || 'front';
+      const parts = m.intent_id.startsWith('ref_pp::') ? m.intent_id.split('::') : [];
+      const faceIds = parts.length >= 3 ? [parts[1], parts[2]] : [];
+      const dimType = String(m.dim_type || 'LINEAR');
+      const nomVal = Number(m.model_nominal ?? m.source_nominal ?? 0);
+      intent = {
+        intent_id: m.intent_id,
+        rule_id: 'REF_ANCHORED_PAIR',
+        name: m.intent_name || `參考配對 ${nomVal.toFixed(2)}`,
+        category: dimType,
+        source_layer: 'REF_PLANE_PAIR',
+        feature_family: 'REF_ANCHORED',
+        measurement_role: m.measurement_role || 'STEP_HEIGHT',
+        dim_type: dimType,
+        nominal_value: nomVal,
+        unit: dimType === 'ANGLE' ? 'deg' : 'mm',
+        default_prefix: m.prefix || m.source_prefix || '',
+        pattern_count: m.pattern_count,
+        label: `${m.intent_name || '參考配對'} ${nomVal.toFixed(2)}`,
+        face_ids: faceIds,
+        preferred_view: fallbackView,
+        supported_views: [fallbackView],
+        available_views: [fallbackView],
+        default_views: [fallbackView],
+        default_side: m.default_side || 'top',
+        display_geometry: {},
+        priority: 80,
+        default_selected: true,
+        verification: { status: 'VERIFIED', checks: [] },
+      };
+      syntheticRefIntents.push(intent);
+    }
+
+    const avail = intent ? getAvailableViewsForIntent(intent) : CANONICAL_VIEWS.map((v) => v.id);
     let routedViews: string[];
     if (srcView && avail.includes(srcView)) {
       routedViews = [srcView];
@@ -352,8 +420,7 @@ function computeAppliedCompanyState(
       typeof m.pattern_count === 'number' && Number.isFinite(m.pattern_count) && m.pattern_count >= 1
         ? Math.trunc(m.pattern_count)
         : undefined;
-    nextOverrides[m.intent_id] = {
-      ...(nextOverrides[m.intent_id] || {}),
+    const matchedOv: IntentOverride = {
       view: routedViews[0],
       views: routedViews,
       side: m.default_side || nextOverrides[m.intent_id]?.side,
@@ -368,7 +435,37 @@ function computeAppliedCompanyState(
       tolerance_config: isRef
         ? { mode: 'REFERENCE' }
         : (hasTol ? m.tolerance_config : { mode: 'NONE' }),
+      ...(m.source_case_id ? { source_case_id: m.source_case_id } : {}),
+      ...(typeof m.source_nominal === 'number' && Number.isFinite(m.source_nominal)
+        ? { source_nominal: m.source_nominal }
+        : {}),
+      ...(m.prefix || m.source_prefix ? { prefix: m.prefix || m.source_prefix } : {}),
+      ...(typeof m.decimal_places === 'number' && Number.isFinite(m.decimal_places)
+        ? { decimal_places: m.decimal_places }
+        : {}),
+      ...(m.raw_text ? { raw_text: m.raw_text } : {}),
+      ...(Array.isArray(m.ref_anchor_uv) && m.ref_anchor_uv.length >= 2
+        ? { ref_anchor_uv: m.ref_anchor_uv }
+        : {}),
+      ...(Array.isArray(m.ref_dimline_uv) && m.ref_dimline_uv.length >= 2
+        ? { ref_dimline_uv: m.ref_dimline_uv }
+        : {}),
+      ...(m.dim_companion_tag ? { dim_companion_tag: m.dim_companion_tag } : {}),
     };
+    if (!matchedSeenThisPass.has(m.intent_id)) {
+      matchedSeenThisPass.add(m.intent_id);
+      nextOverrides[m.intent_id] = {
+        ...(nextOverrides[m.intent_id] || {}),
+        ...matchedOv,
+      };
+    } else {
+      const existing = nextOverrides[m.intent_id] || {};
+      const prevExtras = Array.isArray(existing.extra_instances) ? existing.extra_instances : [];
+      nextOverrides[m.intent_id] = {
+        ...existing,
+        extra_instances: [...prevExtras, matchedOv],
+      };
+    }
   }
 
   const selectedIds =
@@ -440,6 +537,7 @@ function computeAppliedCompanyState(
     unmatchedCases,
     materialProcess,
     appliedRefDrawing: options.sourceDrawing,
+    syntheticRefIntents,
     chosenCount: chosen.length,
     rawRecViewsCount: rawRecViews.length,
   };
@@ -449,8 +547,7 @@ function buildRenderSelections(
   selectedList: V3DimensionIntent[],
   overridesMap: Record<string, IntentOverride>,
 ) {
-  return selectedList.map((it) => {
-    const ov = overridesMap[it.intent_id] || {};
+  const buildOne = (it: V3DimensionIntent, ov: IntentOverride) => {
     const views = getSelectedViewsForIntent(it, ov);
     const effPat =
       typeof ov.pattern_count === 'number' && Number.isFinite(ov.pattern_count) && ov.pattern_count >= 1
@@ -470,9 +567,36 @@ function buildRenderSelections(
       tolerance_config: ov.tolerance_config,
       cpk_symbol: ov.cpk_symbol ?? null,
       is_critical_cpk: Boolean(ov.is_critical_cpk || ov.cpk_symbol),
+      ...(ov.source_case_id ? { source_case_id: ov.source_case_id } : {}),
+      ...(typeof ov.source_nominal === 'number' && Number.isFinite(ov.source_nominal)
+        ? { source_nominal: ov.source_nominal }
+        : {}),
+      ...(ov.prefix ? { prefix: ov.prefix } : {}),
+      ...(typeof ov.decimal_places === 'number' && Number.isFinite(ov.decimal_places)
+        ? { decimal_places: ov.decimal_places }
+        : {}),
+      ...(ov.raw_text ? { raw_text: ov.raw_text } : {}),
+      ...(Array.isArray(ov.ref_anchor_uv) && ov.ref_anchor_uv.length >= 2
+        ? { ref_anchor_uv: ov.ref_anchor_uv }
+        : {}),
+      ...(Array.isArray(ov.ref_dimline_uv) && ov.ref_dimline_uv.length >= 2
+        ? { ref_dimline_uv: ov.ref_dimline_uv }
+        : {}),
+      ...(ov.dim_companion_tag ? { dim_companion_tag: ov.dim_companion_tag } : {}),
       intent: it.source_layer === 'USER_FACE_PICK' ? it : undefined,
     };
-  });
+  };
+  const out: Array<ReturnType<typeof buildOne>> = [];
+  for (const it of selectedList) {
+    const ov = overridesMap[it.intent_id] || {};
+    out.push(buildOne(it, ov));
+    if (Array.isArray(ov.extra_instances) && ov.extra_instances.length > 0) {
+      for (const extraOv of ov.extra_instances) {
+        out.push(buildOne(it, extraOv));
+      }
+    }
+  }
+  return out;
 }
 
 function buildApprovedCalloutsPayload(
@@ -483,6 +607,9 @@ function buildApprovedCalloutsPayload(
   view_type?: string;
   rel_pos?: [number, number] | null;
   rel_tip?: [number, number] | null;
+  rel_tips?: Array<[number, number]> | null;
+  arrow_dir_2d?: [number, number] | null;
+  layer?: string;
 }> {
   return callouts
     .filter((c, idx) => approvedKeys.has(getProcessCalloutKey(c, idx)))
@@ -491,6 +618,11 @@ function buildApprovedCalloutsPayload(
       ...(c.view_type ? { view_type: c.view_type } : {}),
       ...(Array.isArray(c.rel_pos) && c.rel_pos.length === 2 ? { rel_pos: c.rel_pos } : {}),
       ...(Array.isArray(c.rel_tip) && c.rel_tip.length === 2 ? { rel_tip: c.rel_tip } : {}),
+      ...(Array.isArray(c.rel_tips) && c.rel_tips.length > 0 ? { rel_tips: c.rel_tips } : {}),
+      ...(Array.isArray(c.arrow_dir_2d) && c.arrow_dir_2d.length === 2
+        ? { arrow_dir_2d: c.arrow_dir_2d }
+        : {}),
+      ...(c.layer ? { layer: c.layer } : {}),
     }));
 }
 
@@ -1513,6 +1645,7 @@ const FILTER_TABS: ReadonlyArray<[string, string]> = [
   ['thickness', '厚度'],
   ['chamfer', '倒角'],
   ['angle', '角度'],
+  ['datum_ring', '基準/同軸'],
   ['custom', '自由點面'],
 ];
 
@@ -1766,6 +1899,21 @@ export function V3AagWorkbenchPanel({
   const [categoryFilter3D, setCategoryFilter3D] = useState<string>('all');
   const [pickedFaceIds, setPickedFaceIds] = useState<string[]>([]);
   const [livePickedPreview, setLivePickedPreview] = useState<V3DimensionIntent[]>([]);
+
+  // V5.7 Surface Zones, Thermal Zones & Overlay Toggles state
+  const [surfaceZones, setSurfaceZones] = useState<V3SurfaceZoneItem[]>([]);
+  const [hoveredZoneId, setHoveredZoneId] = useState<string | null>(null);
+  const [heatpipeThermalZones, setHeatpipeThermalZones] = useState<V3HeatpipeThermalZones | null>(null);
+  const [thermalOverride, setThermalOverride] = useState<{
+    heating_len_mm?: string;
+    cooling_len_mm?: string;
+    qin_text?: string;
+  }>({});
+  const [showDatumSymbols, setShowDatumSymbols] = useState<boolean>(true);
+  const [showOverlayCircles, setShowOverlayCircles] = useState<boolean>(true);
+  const [refDatumCount, setRefDatumCount] = useState<number>(0);
+  const [refOverlayCircleCount, setRefOverlayCircleCount] = useState<number>(0);
+  const [showSurfaceZonesPanel, setShowSurfaceZonesPanel] = useState<boolean>(true);
 
   const handleChangeInteractionMode = useCallback((mode: 'feature' | 'face_pick') => {
     setInteractionMode(mode);
@@ -2035,7 +2183,7 @@ export function V3AagWorkbenchPanel({
         }
         if (isStale() || isRequestAborted(err)) return;
         setAnalysis(null);
-        setErrorMsg(extractApiError(err, 'V5.5 AAG 幾何分析失敗，請稍後再試。'));
+        setErrorMsg(extractApiError(err, 'V5.7 AAG 幾何分析失敗，請稍後再試。'));
         setIsLoadingAnalysis(false);
         setIsLoadingMesh(false);
         setAutoGenStep(0);
@@ -2153,6 +2301,7 @@ export function V3AagWorkbenchPanel({
       let finalUnmatchedCases: V3CompanyUnmatchedCase[] = [];
       let finalMaterialProcess = 'UNSPECIFIED';
       let finalAppliedRef: V3SimilarDrawing | null = null;
+      let finalSyntheticRefIntents: V3DimensionIntent[] = [];
       let autoApplyTier: 'full' | 'layout' | null = null;
 
       // Step 2: Two-tier auto-apply for Top-1 similar company historical drawing:
@@ -2171,6 +2320,11 @@ export function V3AagWorkbenchPanel({
         setAutoGenStep(2);
         setLoadStageLabel(AUTO_GEN_STEPS[1].label);
       }
+
+      let finalSurfaceZones: V3SurfaceZoneItem[] = Array.isArray(res.surface_zones) ? [...res.surface_zones] : [];
+      let finalThermalZones: V3HeatpipeThermalZones | null = res.heatpipe_thermal_zones || null;
+      let finalDatumSymCount = 0;
+      let finalOverlayCircleCount = 0;
 
       if (topCompany && topCompany.drawing_file) {
         const topCompanySim = Number(topCompany.similarity ?? 0);
@@ -2202,6 +2356,14 @@ export function V3AagWorkbenchPanel({
               );
           if (isStale()) return;
           const matched = getMatchedItemsFromPreview(preview);
+          if (Array.isArray(preview.surface_zones)) {
+            finalSurfaceZones = [...preview.surface_zones];
+          }
+          if (preview.heatpipe_thermal_zones !== undefined) {
+            finalThermalZones = preview.heatpipe_thermal_zones || null;
+          }
+          finalDatumSymCount = Array.isArray(preview.ref_datum_symbols) ? preview.ref_datum_symbols.length : 0;
+          finalOverlayCircleCount = Array.isArray(preview.ref_overlay_circles) ? preview.ref_overlay_circles.length : 0;
           if (isFullTier && matched.length > 0) {
             const computed = computeAppliedCompanyState(preview, res, intentMap, {
               sourceDrawing: topCompany,
@@ -2222,6 +2384,7 @@ export function V3AagWorkbenchPanel({
             finalUnmatchedCases = computed.unmatchedCases;
             finalMaterialProcess = computed.materialProcess;
             finalAppliedRef = computed.appliedRefDrawing;
+            finalSyntheticRefIntents = computed.syntheticRefIntents;
             autoApplyTier = 'full';
           } else {
             // Tier 2 (0.50 <= similarity < 0.70, or >= 0.70 with 0 matched intents):
@@ -2258,6 +2421,7 @@ export function V3AagWorkbenchPanel({
 
       // Batch-apply analysis & company rules together so V4NotesAndDerivedPanel mounts once with reference set
       setAnalysis(res);
+      setCustomIntents(finalSyntheticRefIntents);
       setAppliedRefDrawing(finalAppliedRef);
       setSelectedIntentIds(finalSelectedIds);
       setOverrides(finalOverrides);
@@ -2269,6 +2433,13 @@ export function V3AagWorkbenchPanel({
       setAppliedViewAlignmentPlan(finalViewAlignmentPlan);
       setAppliedUnmatchedCases(finalUnmatchedCases);
       setMaterialProcess(finalMaterialProcess);
+      setSurfaceZones(finalSurfaceZones);
+      setHeatpipeThermalZones(finalThermalZones);
+      setThermalOverride({});
+      setRefDatumCount(finalDatumSymCount);
+      setRefOverlayCircleCount(finalOverlayCircleCount);
+      setShowDatumSymbols(true);
+      setShowOverlayCircles(true);
       if (res.reference_source_mode) {
         setReferenceSourceMode(res.reference_source_mode);
       }
@@ -2306,7 +2477,7 @@ export function V3AagWorkbenchPanel({
             })
             .catch(() => {});
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
-          autoToastMsg = `已自動銜接重新整理前之 V5.5 出圖進度並完成顯示（${qaLabel}）。`;
+          autoToastMsg = `已自動銜接重新整理前之 V5.7 出圖進度並完成顯示（${qaLabel}）。`;
           showToast(autoToastMsg);
         } catch (err: any) {
           setIsRendering(false);
@@ -2333,7 +2504,10 @@ export function V3AagWorkbenchPanel({
         }
       }
 
-      const selectedIntentsList = intents.filter((i) => finalSelectedIds.has(i.intent_id));
+      const mergedIntents = finalSyntheticRefIntents.length > 0
+        ? [...intents, ...finalSyntheticRefIntents]
+        : intents;
+      const selectedIntentsList = mergedIntents.filter((i) => finalSelectedIds.has(i.intent_id));
       if (!resumedRenderPromise && !autoRenderRes && selectedIntentsList.length > 0) {
         setAutoGenStep(3);
         setLoadStageLabel(AUTO_GEN_STEPS[2].label);
@@ -2397,19 +2571,19 @@ export function V3AagWorkbenchPanel({
               finalApprovedCalloutKeys.size > 0
                 ? `（已自動核准 ${finalApprovedCalloutKeys.size} 條製程標註）`
                 : '';
-            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V5.5 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V5.7 工程圖（${qaLabel}）。`;
           } else if (autoApplyTier === 'layout' && finalAppliedRef) {
             const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
-            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V5.5 工程圖（${qaLabel}）。`;
+            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V5.7 工程圖（${qaLabel}）。`;
           } else {
-            autoToastMsg = `已完成 3D 幾何解析並生成 V5.5 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已完成 3D 幾何解析並生成 V5.7 工程圖（${qaLabel}）。`;
           }
           showToast(autoToastMsg);
         } catch (err: any) {
           setActiveQueueJob(null);
           if (isStale() || isRequestAborted(err)) return;
           setErrorMsg(
-            extractApiError(err, '自動生成 V5.5 工程圖失敗，請點選下方「生成工程圖」重試。'),
+            extractApiError(err, '自動生成 V5.7 工程圖失敗，請點選下方「生成工程圖」重試。'),
           );
         }
       }
@@ -2423,7 +2597,7 @@ export function V3AagWorkbenchPanel({
         selectedIntentIds: new Set(finalSelectedIds),
         overrides: { ...finalOverrides },
         recommendations: {},
-        customIntents: [],
+        customIntents: [...finalSyntheticRefIntents],
         enabledViews: [...finalEnabledViews],
         viewTopologyBadge: finalViewTopologyBadge,
         appliedRefDrawing: finalAppliedRef,
@@ -2792,6 +2966,16 @@ export function V3AagWorkbenchPanel({
 
     setOverrides(computed.overrides);
     setSelectedIntentIds(computed.selectedIds);
+    setCustomIntents((prev) => {
+      const keepPrev = mode === 'replace'
+        ? prev.filter((c) => c.source_layer !== 'REF_PLANE_PAIR')
+        : prev;
+      const existingIds = new Set(keepPrev.map((c) => c.intent_id));
+      return [
+        ...keepPrev,
+        ...computed.syntheticRefIntents.filter((c) => !existingIds.has(c.intent_id)),
+      ];
+    });
     setEnabledViews(computed.enabledViews);
     if (computed.viewTopologyBadge) {
       setViewTopologyBadge(computed.viewTopologyBadge);
@@ -2803,6 +2987,16 @@ export function V3AagWorkbenchPanel({
     setAppliedUnmatchedCases(computed.unmatchedCases);
     setShowAppliedUnmatched(false);
     setAppliedRefDrawing(computed.appliedRefDrawing);
+    if (Array.isArray(preview.surface_zones)) {
+      setSurfaceZones([...preview.surface_zones]);
+    }
+    if (preview.heatpipe_thermal_zones !== undefined) {
+      setHeatpipeThermalZones(preview.heatpipe_thermal_zones || null);
+    }
+    setRefDatumCount(Array.isArray(preview.ref_datum_symbols) ? preview.ref_datum_symbols.length : 0);
+    setRefOverlayCircleCount(Array.isArray(preview.ref_overlay_circles) ? preview.ref_overlay_circles.length : 0);
+    setShowDatumSymbols(true);
+    setShowOverlayCircles(true);
     if (computed.materialProcess !== materialProcess) {
       setMaterialProcess(computed.materialProcess);
     }
@@ -2853,6 +3047,22 @@ export function V3AagWorkbenchPanel({
       const effectiveViews = sortCanonicalViews(
         enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top'],
       );
+      const szOverridesPayload = surfaceZones.map((z) => ({
+        zone_id: z.zone_id,
+        zone_type: z.zone_type,
+        label: z.label,
+        view_type: z.view_type,
+        face_ids: z.face_ids,
+        enabled: z.enabled,
+      }));
+      const tzOvPayload =
+        thermalOverride.heating_len_mm || thermalOverride.cooling_len_mm || thermalOverride.qin_text
+          ? {
+              heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
+              cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
+              qin_text: thermalOverride.qin_text?.trim() || null,
+            }
+          : null;
       const res = await renderV3DrawingQueued(
         {
           model_id: modelId,
@@ -2871,6 +3081,10 @@ export function V3AagWorkbenchPanel({
             appliedGeneralTolTable && appliedGeneralTolTable.length > 0 ? appliedGeneralTolTable : null,
           approved_process_callouts:
             approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
+          surface_zone_overrides: szOverridesPayload.length > 0 ? szOverridesPayload : null,
+          thermal_zone_override: tzOvPayload,
+          show_datum_symbols: showDatumSymbols,
+          show_overlay_circles: showOverlayCircles,
           simplified_views: simplifiedViews,
           archive_to_personal: false,
           force_rerender: forceRerender,
@@ -2898,7 +3112,7 @@ export function V3AagWorkbenchPanel({
     } catch (err: any) {
       setActiveQueueJob(null);
       if (isRequestAborted(err)) return;
-      setErrorMsg(extractApiError(err, 'V5.5 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
+      setErrorMsg(extractApiError(err, 'V5.7 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
     } finally {
       setIsRendering(false);
       setAutoGenStep(0);
@@ -3089,6 +3303,13 @@ export function V3AagWorkbenchPanel({
       if (listFilter !== 'all' && listFilter !== 'selected' && listFilter !== 'custom') {
         if (listFilter === 'chamfer') {
           if (it.category !== 'chamfer' && it.category !== 'fillet') return false;
+        } else if (listFilter === 'datum_ring') {
+          const isDR =
+            it.intent_id.startsWith('ref_pp::') ||
+            it.intent_id.startsWith('ref_ring::') ||
+            it.feature_family === 'DATUM_STEP' ||
+            it.feature_family === 'COAXIAL_RING';
+          if (!isDR) return false;
         } else if (it.category !== listFilter) {
           return false;
         }
@@ -3254,6 +3475,9 @@ export function V3AagWorkbenchPanel({
               interactionMode={interactionMode}
               pickedFaceIds={pickedFaceIds}
               livePickedPreview={livePickedPreview}
+              surfaceZones={surfaceZones}
+              hoveredZoneId={hoveredZoneId}
+              heatpipeThermalZones={heatpipeThermalZones}
               isLoadingMesh={isLoadingMesh}
               onChangeMode={handleChangeInteractionMode}
               onChangeCategory={setCategoryFilter3D}
@@ -3263,6 +3487,33 @@ export function V3AagWorkbenchPanel({
               onAddPreviewIntent={handleAddPreviewIntent}
               onConfirmMeasureFaces={handleConfirmMeasureFaces}
               onClearPickedFaces={() => { setPickedFaceIds([]); setLivePickedPreview([]); }}
+              onAssignPickedFacesToZone={(ztype) => {
+                if (pickedFaceIds.length === 0) return;
+                const presetMap = {
+                  PAINT_COATING: { label: '烤漆區域 (自訂)', color: '#22c55e', pattern: 'ANSI31' },
+                  HEAT_SOURCE_CONTACT: { label: '熱源接觸面 (自訂)', color: '#f97316', pattern: 'ANSI31' },
+                  KEEP_OUT_MASK: { label: '不烤漆／遮噴區域', color: '#a3a3a3', pattern: 'NONE' },
+                };
+                const ps = presetMap[ztype];
+                const newZone: V3SurfaceZoneItem = {
+                  zone_id: `SZ_USER_${ztype}_${Date.now().toString(36)}`,
+                  zone_type: ztype,
+                  label: ps.label,
+                  view_type: 'front',
+                  face_ids: [...pickedFaceIds],
+                  hatch_pattern: ps.pattern,
+                  color_hex: ps.color,
+                  draw_callout: true,
+                  source_tier: 'TIER_4_USER_3D_PICK',
+                  confirmation_status: 'USER_CONFIRMED',
+                  enabled: true,
+                };
+                setSurfaceZones((prev) => [...prev, newZone]);
+                setShowSurfaceZonesPanel(true);
+                setPickedFaceIds([]);
+                setLivePickedPreview([]);
+                showToast(`已將 ${newZone.face_ids?.length || 0} 個 3D 面加入「${ps.label}」，點擊生成工程圖即可套用。`);
+              }}
             />
           </>
         ) : currentPartRenderResult ? (
@@ -3554,7 +3805,7 @@ export function V3AagWorkbenchPanel({
               <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
                 {(
                   [
-                    ['v3_aag', 'V5.5 AAG'],
+                    ['v3_aag', 'V5.7 AAG'],
                     ['experimental_v026', 'V2 [Archive]'],
                     ['legacy_smart', 'V1 [Archive]'],
                   ] as const
@@ -3580,7 +3831,7 @@ export function V3AagWorkbenchPanel({
               </div>
             ) : (
               <span style={{ fontSize: 10, padding: '3px 7px', borderRadius: 4, background: '#172554', border: '1px solid #2563eb', color: '#bfdbfe', fontWeight: 600 }}>
-                V5.5 AAG 最新版
+                V5.7 AAG 最新版
               </span>
             )}
 
@@ -3613,7 +3864,7 @@ export function V3AagWorkbenchPanel({
               type="button"
               onClick={() => { void loadPartV3({ forceRefresh: true }); }}
               disabled={isPartBusy}
-              title="強制重新解析此零件 V5.5 AAG 分析（清除快取）"
+              title="強制重新解析此零件 V5.7 AAG 分析（清除快取）"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -4136,7 +4387,7 @@ export function V3AagWorkbenchPanel({
                   )}
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: 3 }}>
                 {CANONICAL_VIEWS.map((v) => {
                   const active = enabledViews.includes(v.id);
                   const isLastActive = active && enabledViews.length <= 1;
@@ -4148,7 +4399,7 @@ export function V3AagWorkbenchPanel({
                       disabled={isLastActive}
                       title={isLastActive ? `${v.fullLabel}（至少須保留 1 個視圖）` : `切換${v.fullLabel}`}
                       style={{
-                        padding: '4px 2px',
+                        padding: '4px 1px',
                         borderRadius: 3,
                         border: `1px solid ${active ? '#2563eb' : '#404040'}`,
                         background: active ? '#2563eb' : '#262626',
@@ -4165,6 +4416,198 @@ export function V3AagWorkbenchPanel({
                 })}
               </div>
             </div>
+
+            {/* V5.7 Surface Zones, Heatpipe Thermal Zones & Overlay Controls (Contextual — only shown when active/detected) */}
+            {(surfaceZones.length > 0 || heatpipeThermalZones || refDatumCount > 0 || refOverlayCircleCount > 0) && (
+              <div
+                style={{
+                  background: '#171717',
+                  border: '1px solid #262626',
+                  borderRadius: 4,
+                  padding: '6px 9px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowSurfaceZonesPanel((prev) => !prev)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
+                    {showSurfaceZonesPanel ? <ChevronDown size={13} color="#a3a3a3" /> : <ChevronRight size={13} color="#a3a3a3" />}
+                    <Layers size={12} color="#22c55e" />
+                    <span>表面區域／熱區與工藝覆蓋層 (V5.7)</span>
+                  </div>
+                  <span style={{ fontSize: 10, color: '#a3a3a3', fontFamily: 'monospace' }}>
+                    {surfaceZones.filter((z) => z.enabled).length}/{surfaceZones.length} 區
+                  </span>
+                </button>
+                {showSurfaceZonesPanel && (
+                  <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {surfaceZones.map((z) => (
+                      <div
+                        key={z.zone_id}
+                        onMouseEnter={() => setHoveredZoneId(z.zone_id)}
+                        onMouseLeave={() => setHoveredZoneId(null)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '4px 6px',
+                          background: hoveredZoneId === z.zone_id ? '#262626' : '#1c1c1c',
+                          border: `1px solid ${z.enabled ? '#333333' : '#262626'}`,
+                          borderRadius: 3,
+                          fontSize: 11,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={z.enabled}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setSurfaceZones((prev) =>
+                              prev.map((item) => (item.zone_id === z.zone_id ? { ...item, enabled: checked } : item)),
+                            );
+                          }}
+                          style={{ cursor: 'pointer' }}
+                        />
+                        <span
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: 2,
+                            background: z.color_hex || '#22c55e',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={z.label}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSurfaceZones((prev) =>
+                              prev.map((item) => (item.zone_id === z.zone_id ? { ...item, label: val } : item)),
+                            );
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            background: 'transparent',
+                            border: 'none',
+                            color: z.enabled ? '#e5e5e5' : '#737373',
+                            fontSize: 11,
+                            outline: 'none',
+                          }}
+                        />
+                        <span style={{ fontSize: 9, color: '#a3a3a3', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                          {VIEW_SHORT_LABELS[z.view_type] || z.view_type}
+                        </span>
+                        {z.source_tier === 'TIER_4_USER_3D_PICK' && (
+                          <button
+                            type="button"
+                            title="移除自訂表面區域"
+                            onClick={() => setSurfaceZones((prev) => prev.filter((item) => item.zone_id !== z.zone_id))}
+                            style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 1 }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {heatpipeThermalZones && (
+                      <div
+                        style={{
+                          padding: '5px 6px',
+                          background: '#1c1c1c',
+                          border: '1px solid #333333',
+                          borderRadius: 3,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                          fontSize: 10,
+                          color: '#d4d4d4',
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, color: '#93c5fd' }}>
+                          熱管測試熱區 ({heatpipeThermalZones.zone_style === 'EN_HATCH' ? '英文斜線區' : '標準尺寸區'})
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ color: '#a3a3a3' }}>加熱區 mm</span>
+                            <input
+                              type="number"
+                              step="0.5"
+                              placeholder={String(heatpipeThermalZones.heating_zone?.length_mm ?? '')}
+                              value={thermalOverride.heating_len_mm ?? ''}
+                              onChange={(e) => setThermalOverride((p) => ({ ...p, heating_len_mm: e.target.value }))}
+                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                            />
+                          </label>
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ color: '#a3a3a3' }}>散熱區 mm</span>
+                            <input
+                              type="number"
+                              step="0.5"
+                              placeholder={String(heatpipeThermalZones.cooling_zone?.length_mm ?? '')}
+                              value={thermalOverride.cooling_len_mm ?? ''}
+                              onChange={(e) => setThermalOverride((p) => ({ ...p, cooling_len_mm: e.target.value }))}
+                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                            />
+                          </label>
+                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                            <span style={{ color: '#a3a3a3' }}>瓦數 QIN</span>
+                            <input
+                              type="text"
+                              placeholder={heatpipeThermalZones.heating_zone?.qin_text || 'Power : 56W'}
+                              value={thermalOverride.qin_text ?? ''}
+                              onChange={(e) => setThermalOverride((p) => ({ ...p, qin_text: e.target.value }))}
+                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+                    {(refDatumCount > 0 || refOverlayCircleCount > 0) && (
+                      <div style={{ display: 'flex', gap: 10, fontSize: 10, color: '#d4d4d4', paddingTop: 2 }}>
+                        {refDatumCount > 0 && (
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={showDatumSymbols}
+                              onChange={(e) => setShowDatumSymbols(e.target.checked)}
+                            />
+                            <span>ISO 5459 基準框 ({refDatumCount})</span>
+                          </label>
+                        )}
+                        {refOverlayCircleCount > 0 && (
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={showOverlayCircles}
+                              onChange={(e) => setShowOverlayCircles(e.target.checked)}
+                            />
+                            <span>參考圓覆蓋層 ({refOverlayCircleCount})</span>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Applied Reference Unmatched Cases Notice (C2-2: UNMODELED_IN_3D Fillet Hints) */}
             {appliedUnmatchedCases.length > 0 && (() => {
@@ -4965,8 +5408,8 @@ export function V3AagWorkbenchPanel({
               {isRendering
                 ? (activeQueueJob && activeQueueJob.queue_position > 0
                     ? `排隊等待算力中（第 ${activeQueueJob.queue_position} 位 / 共 ${activeQueueJob.queue_length} 筆）...`
-                    : 'V5.5 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
-                : `生成 V5.5 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
+                    : 'V5.7 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
+                : `生成 V5.7 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
             </span>
           </button>
         </div>

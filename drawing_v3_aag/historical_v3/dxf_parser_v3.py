@@ -643,9 +643,10 @@ class DxfParserV3:
         (excluding Notes/Title/Rev/Legend tables) for hatch disambiguation.
         """
         re_coat = re.compile(
-            r"(?:烤漆|噴塗|喷涂|不烤漆|塗裝|涂装|溢漆|PAINT|COAT"
-            r"|GREASE|散熱膏|散热膏|導熱膏|导热膏|矽脂|硅脂|導熱墊|导热垫|THERMAL\s*PAD|THERMAL\s*GREASE"
+            r"(?:烤漆|噴塗|喷涂|不烤漆|遮噴|遮喷|塗裝|涂装|溢漆|PAINT|COAT"
+            r"|GREASE|散熱膏|散热膏|導熱膏|导热膏|矽脂|硅脂|導熱墊|导热垫|導熱膠片|导热胶片|THERMAL\s*PAD|THERMAL\s*GREASE"
             r"|測試\s*DIE|测试\s*DIE|TEST\s*DIE|\bDIE\b|HEATER|加熱塊|加热块|加熱區|加热区|散熱區|散热区|加熱瓦數|加热瓦数"
+            r"|HEATING\s*AREA|HEAT\s*DISSIP(?:ATION)?|COOLING\s*(?:AREA|ZONE)|熱源|热源|接觸面|接触面"
             r"|不銲接|不焊接|不焊|條碼|条码|BARCODE|貼紙|贴纸|標籤|标签|泡棉|麥拉|麦拉|MYLAR|膠帶|胶带|背膠)",
             re.IGNORECASE,
         )
@@ -2337,9 +2338,11 @@ class DxfParserV3:
         re_proc_semantic = re.compile(
             r"(?:\bR[azy]\s*\d+(?:\.\d+)?[A-Za-z]?\b|"
             r"壓花|压花|KNURL|P\s*0\.\d+|NO\s*BURR|去毛邊|去毛刺|不可有毛邊|"
-            r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|噴塗|喷涂|塗裝|涂装|溢漆|熱處理|热处理|研磨|"
+            r"鏡面|镜面|光面|霧面|雾面|咬花|粗糙度|拋光|抛光|噴砂|喷砂|陽極|阳极|電鍍|电镀|烤漆|噴塗|喷涂|遮噴|遮喷|塗裝|涂装|溢漆|熱處理|热处理|研磨|"
             r"反光點|反光点|補土槽|补土槽|凹下|凸字|凹字|字樣|字样|刻字|印字|雷雕|LOGO|深度\s*\d|"
             r"進膠|进胶|澆口|浇口|頂針|顶针|分模線|分模线|拔模|沉頭|攻牙|倒角|焊|鉚|"
+            r"有效端|無效端|无效端|基準端|基准端|圓頭打扁|圆头打扁|平頭|平头|"
+            r"HEATING\s*AREA|HEAT\s*DISSIP(?:ATION)?|熱源|热源|接觸面|接触面|條碼|条码|沿鰭片|沿鳍片|導熱膠片|导热胶片|"
             r"毛邊方向|毛刺方向|開口方向|开口方向|重力方向|出風方向|進風方向|BURR\s*DIR|GRAVITY|AIRFLOW|"
             r"^\d{1,2}\s*[*×xX\-]\s*[\u4e00-\u9fffA-Za-z])",
             re.IGNORECASE,
@@ -2457,11 +2460,13 @@ class DxfParserV3:
         combined_items: List[Tuple[TextAnnotation2D, Optional[List[float]]]] = [(t, None) for t in texts] + extra_texts
 
         for idx, (t, preset_tip) in enumerate(combined_items):
-            # Exclude frame, signature, ECN, section layers
+            # Exclude frame, signature, section layers (allow ECN only if semantic barcode/thermal/coating callout)
             if t.layer in frame_layers:
                 continue
             lay_l = t.layer.lower()
-            if any(tok in lay_l for tok in ("圖框", "图框", "簽名", "签名", "sign", "ecn", "title", "border", "frame", "section", "剖面")):
+            if any(tok in lay_l for tok in ("圖框", "图框", "簽名", "签名", "sign", "title", "border", "frame", "section", "剖面")):
+                continue
+            if "ecn" in lay_l and not re_proc_semantic.search(t.text_clean.strip()):
                 continue
             # Exclude Title Block, Revisions table, General Tolerance table, Legend table, and main NOTES block
             if (

@@ -229,7 +229,12 @@ def _segment_to_box_dist(
 def _is_visible_layer(layer_name: Any) -> bool:
     """Recognize primary ``VISIBLE`` and multi-solid ``VISIBLE_SOLID_*`` layers as visible part geometry."""
     lu = str(layer_name or "").upper()
-    return lu == "VISIBLE" or lu.startswith("VISIBLE_SOLID_")
+    return (
+        lu == "VISIBLE"
+        or lu.startswith("VISIBLE_SOLID_")
+        or lu.startswith("SECTION_SOLID_")
+        or lu == "REF_OVERLAY"
+    )
 
 
 def _box_distance(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
@@ -663,7 +668,7 @@ def audit_v3_dxf(
             em = _metadata(e)
             if em:
                 msp_dim_line_meta[e.dxf.handle] = em
-        elif lyr_u == "CALLOUT":
+        elif lyr_u in ("CALLOUT", "CALLOUT_THROUGH", "CALLOUT_BLIND"):
             if str(_metadata(e).get("entity_role") or "").upper() != "DIRECTION_ARROW":
                 msp_callout_lines.append((e.dxf.handle, p1, p2))
 
@@ -853,7 +858,7 @@ def audit_v3_dxf(
             if lyr_u in ("DIM", "DIMENSIONS"):
                 all_annotation_boxes.append((e.dxf.handle, tb, "RADIUS_CHAMFER", vn_t, txt_p, e.dxf.handle))
                 radius_chamfer_boxes.append((e.dxf.handle, tb))
-            elif lyr_u == "CALLOUT":
+            elif lyr_u in ("CALLOUT", "CALLOUT_THROUGH", "CALLOUT_BLIND"):
                 all_annotation_boxes.append((e.dxf.handle, tb, "CALLOUT", vn_t, txt_p, e.dxf.handle))
                 callout_boxes.append((e.dxf.handle, tb))
             elif lyr_u == "CPK_SYMBOL":
@@ -1160,7 +1165,7 @@ def audit_v3_dxf(
     # Empty section view check (section view with 0 hatch entities AND 0 visible section cut outline)
     hatch_segs_all: list[tuple[tuple[float, float], tuple[float, float]]] = []
     for e in msp:
-        if str(getattr(e.dxf, "layer", "") or "").upper() == "SECTION_HATCH":
+        if str(getattr(e.dxf, "layer", "") or "").upper() in ("SECTION_HATCH", "SECTION_HATCH_INSERT"):
             if e.dxftype() == "LINE":
                 hatch_segs_all.append(
                     ((float(e.dxf.start.x), float(e.dxf.start.y)), (float(e.dxf.end.x), float(e.dxf.end.y)))
@@ -1361,7 +1366,7 @@ def audit_v3_dxf(
         # 11C. Rendered CALLOUT leader lines (identify tip via CALLOUT SOLID arrowhead or endpoint farthest from text)
         callout_arrow_tips: list[tuple[float, float]] = []
         for ent in msp:
-            if ent.dxftype() == "SOLID" and str(getattr(ent.dxf, "layer", "") or "").upper() == "CALLOUT":
+            if ent.dxftype() == "SOLID" and str(getattr(ent.dxf, "layer", "") or "").upper() in ("CALLOUT", "CALLOUT_THROUGH", "CALLOUT_BLIND"):
                 try:
                     v0 = ent.dxf.vtx0
                     callout_arrow_tips.append((float(v0.x), float(v0.y)))
@@ -1623,7 +1628,7 @@ def audit_v3_dxf(
     circle_arc_ents = [e for e in msp if e.dxftype() in ("CIRCLE", "ARC")]
     callout_text_ents = [
         e for e in msp
-        if e.dxftype() in ("TEXT", "MTEXT") and str(getattr(e.dxf, "layer", "") or "").upper() in ("DIM", "DIMENSIONS", "CALLOUT")
+        if e.dxftype() in ("TEXT", "MTEXT") and str(getattr(e.dxf, "layer", "") or "").upper() in ("DIM", "DIMENSIONS", "CALLOUT", "CALLOUT_THROUGH", "CALLOUT_BLIND")
     ]
 
     hidden_layer = doc.layers.get("HIDDEN") if "HIDDEN" in doc.layers else None

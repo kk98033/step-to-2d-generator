@@ -298,6 +298,48 @@ def _detect_periodic_fin_stack_aag(
             continue
         thicks.sort()
         median_thick = thicks[len(thicks) // 2]
+
+        # Dominant-area, axis-span & per-station uniformity guard:
+        # A true periodic fin stack has:
+        # 1. Parallel fin planes covering >= 30% of total part surface area.
+        # 2. Stacking span >= 42% of ax_i AND >= max(12.0 mm, 0.22 * max(sz_raw))
+        #    (prevents stacking tiny stepped bosses along the thin 8mm Z-axis of a 107mm cover!).
+        # 3. Uniform per-station fin areas (median station area >= 20% of max station area),
+        #    preventing 2 giant cover plates + 11 tiny bosses from masquerading as uniform fins!
+        scope_faces = [
+            f for f in aag.faces.values()
+            if solid_index is None or getattr(f, "solid_index", 1) == solid_index
+        ]
+        total_scope_area = sum(float(getattr(f, "area", 0.0)) for f in scope_faces) or 1.0
+        fin_plane_area = sum(
+            float(getattr(f, "area", 0.0))
+            for f in planes
+            if abs(f.outward_normal[ax_i]) >= 0.98
+        )
+        fin_area_ratio = fin_plane_area / total_scope_area
+        fin_span_mm = pos_uniq[-1] - pos_uniq[0]
+        fin_span_ratio = fin_span_mm / max(float(sz_raw[ax_i]), 1e-6)
+        if fin_area_ratio < 0.30 or fin_span_ratio < 0.42:
+            continue
+        if solid_index is None and fin_span_mm < max(12.0, 0.22 * max(float(x) for x in sz_raw)):
+            continue
+        # Per-station area uniformity check
+        station_areas: list[float] = []
+        st_tol = max(0.18, median_pitch * 0.25)
+        pos_axis_faces = [f for f in planes if f.outward_normal[ax_i] >= 0.98]
+        for st_c in pos_uniq:
+            st_a = sum(
+                float(getattr(f, "area", 0.0))
+                for f in pos_axis_faces
+                if abs(float(f.center[ax_i]) - st_c) <= st_tol
+            )
+            station_areas.append(st_a)
+        station_areas.sort()
+        med_st_area = station_areas[len(station_areas) // 2] if station_areas else 0.0
+        max_st_area = station_areas[-1] if station_areas else 1.0
+        if max_st_area <= 0.0 or (med_st_area / max_st_area) < 0.20:
+            continue
+
         cand = {
             "axis_i": ax_i,
             "axis_dir": tuple(1.0 if k == ax_i else 0.0 for k in range(3)),
@@ -305,6 +347,8 @@ def _detect_periodic_fin_stack_aag(
             "fin_pitch_mm": round(median_pitch, 4),
             "fin_thickness_mm": round(median_thick, 4),
             "regularity_ratio": round(regular_cnt / max(1, len(diffs)), 4),
+            "fin_area_ratio": round(fin_area_ratio, 4),
+            "fin_span_ratio": round(fin_span_ratio, 4),
         }
         if best is None or cand["fin_count"] > best["fin_count"]:
             best = cand
@@ -537,9 +581,11 @@ def _classify_planar_subfamily_aag(
     cyls = list(primitives.get("cylinders") or ())
     annulars = list(semantics.get("annular_composites") or ())
 
-    # Detect true circular blower cavities / air-inlet cutouts aligned with thin_ax
-    # (exclude partial outer wall arcs whose diameter exceeds the part's mid-envelope)
-    big_holes = [
+    # Detect true circular blower cavities / air-inlet cutouts aligned with thin_ax.
+    # Prefer full (>= 180 deg) circular bores so partial outer scroll walls (110..179 deg) on an
+    # open-inlet stamped cover never override the main open intake; fall back to >= 110 deg only
+    # when no >= 180 deg bore exists (e.g. tabbed circular inlets).
+    full_big_holes = [
         c for c in cyls
         if c.is_concave
         and c.total_angular_span_deg >= 180.0
@@ -547,14 +593,28 @@ def _classify_planar_subfamily_aag(
         and c.diameter >= max(d_mid * 0.35, d_max * 0.25)
         and c.diameter <= d_mid * 0.98
     ]
+    if full_big_holes:
+        big_holes = full_big_holes
+    else:
+        arc_big_holes = [
+            c for c in cyls
+            if c.is_concave
+            and c.total_angular_span_deg >= 110.0
+            and abs(c.axis_dir[thin_ax]) >= 0.88
+            and c.diameter >= max(d_mid * 0.35, d_max * 0.25)
+            and c.diameter <= d_mid * 0.98
+        ]
+        big_holes = [max(arc_big_holes, key=lambda c: c.diameter)] if arc_big_holes else []
     has_stator_hub = False
     has_open_inlet = False
     for bh in big_holes:
-        # True blower/fan housing has a concentric cylindrical motor/bearing hub inside the cavity
-        conc_tol = max(2.0, 0.22 * bh.radius)
+        # True blower/fan housing or motor-side base dish (CASING) has EITHER a concentric
+        # motor/bearing hub OR a closed/occupied dish floor inside the cavity center (> 4 inner faces).
+        # True air-inlet COVER has open air (0..4 faces) inside the central 35% of the intake bore!
+        conc_tol = max(2.0, 0.28 * bh.radius)
         small_conc = [
             c for c in cyls
-            if c.total_angular_span_deg >= 180.0
+            if c.total_angular_span_deg >= 110.0
             and abs(c.axis_dir[thin_ax]) >= 0.85
             and c.diameter <= 0.45 * bh.diameter
             and math.hypot(
@@ -562,25 +622,31 @@ def _classify_planar_subfamily_aag(
                 c.axis_origin[u_axes[1]] - bh.axis_origin[u_axes[1]],
             ) <= conc_tol
         ]
-        if len(small_conc) >= 1:
+        inner_faces = [
+            f for f in aag.faces.values()
+            if math.hypot(
+                f.center[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                f.center[u_axes[1]] - bh.axis_origin[u_axes[1]],
+            ) <= 0.35 * bh.radius
+        ]
+        if len(small_conc) >= 1 or len(inner_faces) > 10:
             has_stator_hub = True
         else:
             has_open_inlet = True
 
     aspect_thin = d_min / max(d_max, 1e-6)
-    is_flat_stamped_dish = (d_min <= 4.0 and top_bot_area_ratio >= 0.78 and len(annulars) == 0)
     is_axial_frame = (
         (d_mid / max(d_max, 1e-6)) >= 0.85
         and d_min >= 14.0
         and aspect_thin >= 0.14
         and (len(big_holes) >= 1 or len(annulars) >= 2)
     )
-    if (has_stator_hub and not is_flat_stamped_dish) or is_axial_frame:
+    if has_stator_hub or is_axial_frame:
         return (
             "HOUSING_BLOWER",
-            f"Blower/fan housing shell with motor stator cavity ({len(big_holes)} shroud bore(s), {len(annulars)} annular hub(s))",
+            f"Blower/fan housing or motor base dish ({len(big_holes)} cavity bore(s), {len(annulars)} annular hub(s))",
         )
-    if has_open_inlet or (is_flat_stamped_dish and len(big_holes) >= 1):
+    if has_open_inlet:
         return (
             "COVER_SHELL",
             f"Stamped/formed cover shell with open circular inlet cutout (Ø{max(h.diameter for h in big_holes):.1f})",
@@ -753,13 +819,14 @@ def classify_part_family_aag(
             (not is_ultra_sparse_nonhub)
             and is_disk_env
             and outer_box_wall_sides < 3
+            and (raw_fill_imp is None or float(raw_fill_imp) <= 0.32)
             and cyl_count >= 300
-            and cyl_ratio >= 0.42
-            and plane_ratio <= 0.36
+            and cyl_ratio >= 0.34
+            and plane_ratio <= 0.45
             and concave_cyls >= 120
             and convex_cyls >= 120
-            and 0.75 <= cc_balance <= 1.35
-            and (len(annulars) >= 1 or cyl_count >= 400)
+            and 0.45 <= cc_balance <= 2.60
+            and (len(annulars) >= 1 or cyl_count >= 360)
         ):
             if annulars:
                 primary_axis = annulars[0]["axis_dir"]
@@ -774,8 +841,40 @@ def classify_part_family_aag(
                 "reason": f"Circular-arc radial blade impeller ({cyl_count} cyls: {concave_cyls} concave/{convex_cyls} convex) on Ø{d_max:.1f} disk",
             }
 
-    # 4. ASSEMBLY_MODULE (heterogeneous multi-solid mechanical/thermal assembly, e.g. NB thermal module)
+    # 4 & 5. FIN_STACK vs ASSEMBLY_MODULE disambiguation:
+    # A standalone multi-solid stamped fin stack (e.g. 49 identical thin parallel fins + small
+    # retaining tabs, NO heatpipes/VC/coldplates) has >= 55% of its total surface area in
+    # periodic parallel fin planes spanning >= 55% of the stacking axis. Check periodic fin stack
+    # alongside heterogeneous assembly so pure fin stacks never misclassify as ASSEMBLY_MODULE,
+    # while true thermal modules (fin stack + heatpipes + coldplate + brackets) remain ASSEMBLY_MODULE.
+    fin_info = _detect_periodic_fin_stack_aag(aag, sz_raw)
     assy_info = _detect_heterogeneous_assembly_aag(aag, primitives, semantics, sz_raw, d_max)
+    is_pure_fin_stack = bool(
+        fin_info is not None
+        and (
+            assy_info is None
+            or (
+                "HEATPIPE_TUBE" not in (assy_info.get("sub_families") or ())
+                and "SHAFT" not in (assy_info.get("sub_families") or ())
+                and float(fin_info.get("fin_area_ratio") or 0.0) >= 0.55
+                and float(fin_info.get("fin_span_ratio") or 0.0) >= 0.55
+            )
+        )
+    )
+    if is_pure_fin_stack and fin_info is not None:
+        return {
+            "part_family": "FIN_STACK",
+            "part_subfamily": "FIN_STACK",
+            "fin_metrics": fin_info,
+            "is_rotationally_symmetric": False,
+            "primary_axis": None,
+            "reason": (
+                f"Periodic thin fin stack ({fin_info['fin_count']} fins @ "
+                f"{fin_info['fin_pitch_mm']:.2f}mm pitch, T={fin_info['fin_thickness_mm']:.2f}mm, "
+                f"area={fin_info.get('fin_area_ratio', 0):.0%})"
+            ),
+        }
+
     if assy_info is not None:
         return {
             "part_family": "ASSEMBLY_MODULE",
@@ -790,8 +889,6 @@ def classify_part_family_aag(
             ),
         }
 
-    # 5. FIN_STACK (periodic parallel stamped fin array, e.g. >= 8 uniform thin fins)
-    fin_info = _detect_periodic_fin_stack_aag(aag, sz_raw)
     if fin_info is not None:
         return {
             "part_family": "FIN_STACK",

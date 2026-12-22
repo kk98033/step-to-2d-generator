@@ -951,55 +951,104 @@ def detect_cold_start_extra_views(
     is_rot_sym: bool = False,
 ) -> list[str]:
     """Universally detect extra views needed on cold-start parts (when no DB reference supplies
-    ``enabled_views``):
-      - ``back`` when the ``-ez`` face carries distinct recesses/holes/planar asymmetry not visible on ``+ez``;
-      - ``iso`` for all non-rotational multi-feature parts so the 3D topology is immediately clear.
+    ``enabled_views``) using full 6-axis 3D geometric asymmetry analysis:
+      - ``back``   when ``-ez`` carries distinct recesses/holes/planar asymmetry vs ``+ez``;
+      - ``bottom`` when ``-ey`` carries distinct flanges/steps/planar asymmetry vs ``+ey``;
+      - ``left``   when ``-ex`` carries distinct side protrusions/steps/asymmetry vs ``+ex``;
+      - ``iso``    for non-rotational multi-feature parts so the 3D topology is immediately clear.
     """
     extras: list[str] = []
     if is_rot_sym:
         return extras
 
     ex, ey, ez, origin = _frame_axes(canonical_frame or DEFAULT_CANONICAL_FRAME)
-    # Check front (+ez) vs back (-ez) planar area & pocket/hole asymmetry
-    z_vals = []
-    for f in aag.faces.values():
-        z_vals.append(_dot((f.bbox_min[0] - origin[0], f.bbox_min[1] - origin[1], f.bbox_min[2] - origin[2]), ez))
-        z_vals.append(_dot((f.bbox_max[0] - origin[0], f.bbox_max[1] - origin[1], f.bbox_max[2] - origin[2]), ez))
-    if z_vals:
-        z_lo, z_hi = min(z_vals), max(z_vals)
-        z_span = max(z_hi - z_lo, 0.5)
-        z_band = max(0.35, 0.08 * z_span)
-        area_front = 0.0
-        area_back = 0.0
-        front_planes = 0
-        back_planes = 0
+
+    def _axis_asymmetry(ax: Vec3) -> tuple[float, float, int, int, float]:
+        vals: list[float] = []
+        for f in aag.faces.values():
+            for pt in (f.bbox_min, f.bbox_max):
+                vals.append(_dot((pt[0] - origin[0], pt[1] - origin[1], pt[2] - origin[2]), ax))
+        if not vals:
+            return (0.0, 0.0, 0, 0, 0.0)
+        lo, hi = min(vals), max(vals)
+        span = max(hi - lo, 0.5)
+        band = max(0.35, 0.08 * span)
+        area_pos = 0.0
+        area_neg = 0.0
+        planes_pos = 0
+        planes_neg = 0
+        z_levels_pos: set[int] = set()
+        z_levels_neg: set[int] = set()
         for f in aag.faces.values():
             if f.surface_type != "PLANE" or f.outward_normal is None:
                 continue
-            dn = _dot(_unit(f.outward_normal), ez)
-            zf = _dot((f.center[0] - origin[0], f.center[1] - origin[1], f.center[2] - origin[2]), ez)
-            if dn > 0.95:
-                front_planes += 1
-                if abs(zf - z_hi) <= z_band:
-                    area_front += float(f.area)
-            elif dn < -0.95:
-                back_planes += 1
-                if abs(zf - z_lo) <= z_band:
-                    area_back += float(f.area)
+            dn = _dot(_unit(f.outward_normal), ax)
+            cf_v = _dot((f.center[0] - origin[0], f.center[1] - origin[1], f.center[2] - origin[2]), ax)
+            if dn > 0.94:
+                planes_pos += 1
+                z_levels_pos.add(int(round(cf_v * 2.0)))
+                if abs(cf_v - hi) <= band:
+                    area_pos += float(f.area)
+            elif dn < -0.94:
+                planes_neg += 1
+                z_levels_neg.add(int(round(cf_v * 2.0)))
+                if abs(cf_v - lo) <= band:
+                    area_neg += float(f.area)
+        max_ab = max(area_pos, area_neg, 1.0)
+        area_asym = abs(area_pos - area_neg) / max_ab
+        return (span, area_asym, planes_pos, planes_neg, float(abs(len(z_levels_pos) - len(z_levels_neg))))
 
-        # Count concave holes/pockets opening preferentially toward -ez (back side)
-        back_side_holes = 0
-        for c in cylinders:
-            if not c.is_concave or c.radius < 0.8 or abs(_dot(_unit(c.axis_dir), ez)) < 0.95:
-                continue
-            zc = _dot((c.center[0] - origin[0], c.center[1] - origin[1], c.center[2] - origin[2]), ez)
-            if (zc - z_lo) < 0.42 * z_span and c.axial_length < 0.88 * z_span:
-                back_side_holes += 1
+    # 1. Front (+ez) vs Back (-ez) asymmetry -> add "back"
+    z_span, z_asym, fp_cnt, bp_cnt, _ = _axis_asymmetry(ez)
+    z_vals = [
+        _dot((pt[0] - origin[0], pt[1] - origin[1], pt[2] - origin[2]), ez)
+        for f in aag.faces.values()
+        for pt in (f.bbox_min, f.bbox_max)
+    ]
+    z_lo = min(z_vals) if z_vals else 0.0
+    back_side_holes = 0
+    for c in cylinders:
+        if not c.is_concave or c.radius < 0.8 or abs(_dot(_unit(c.axis_dir), ez)) < 0.95:
+            continue
+        zc = _dot((c.center[0] - origin[0], c.center[1] - origin[1], c.center[2] - origin[2]), ez)
+        if (zc - z_lo) < 0.42 * z_span and c.axial_length < 0.88 * z_span:
+            back_side_holes += 1
 
-        max_ab = max(area_front, area_back, 1.0)
-        area_asym = abs(area_front - area_back) / max_ab
-        if back_side_holes >= 2 or area_asym >= 0.20 or abs(front_planes - back_planes) >= 3:
-            extras.append("back")
+    if back_side_holes >= 2 or z_asym >= 0.20 or abs(fp_cnt - bp_cnt) >= 3:
+        extras.append("back")
+
+    # 2. Top (+ey) vs Bottom (-ey) asymmetry -> add "bottom" (only on non-thin stepped 3D parts z_span >= 2.5 mm!)
+    if z_span >= 2.5 and len(aag.faces) >= 40:
+        y_span, y_asym, tp_cnt, btp_cnt, y_lvl_diff = _axis_asymmetry(ey)
+        # Also check whether +z/+y height profile differs between top half and bottom half (e.g. off-center boss/flange)
+        y_vals = [
+            _dot((pt[0] - origin[0], pt[1] - origin[1], pt[2] - origin[2]), ey)
+            for f in aag.faces.values()
+            for pt in (f.bbox_min, f.bbox_max)
+        ]
+        y_mid = 0.5 * (min(y_vals) + max(y_vals)) if y_vals else 0.0
+        top_z_span_max = 0.0
+        bot_z_span_max = 0.0
+        for f in aag.faces.values():
+            fy = _dot((f.center[0] - origin[0], f.center[1] - origin[1], f.center[2] - origin[2]), ey)
+            fz = _dot((f.center[0] - origin[0], f.center[1] - origin[1], f.center[2] - origin[2]), ez) - z_lo
+            if fy >= y_mid:
+                top_z_span_max = max(top_z_span_max, fz)
+            else:
+                bot_z_span_max = max(bot_z_span_max, fz)
+        if (
+            y_asym >= 0.16
+            or abs(tp_cnt - btp_cnt) >= 3
+            or y_lvl_diff >= 2.0
+            or (abs(top_z_span_max - bot_z_span_max) >= 0.12 * z_span and z_span >= 4.0)
+            or ("back" in extras and z_span >= 4.5 and len(aag.faces) >= 120)
+        ):
+            extras.append("bottom")
+
+        # 3. Right (+ex) vs Left (-ex) asymmetry -> add "left" when clearly asymmetric (e.g. VC fill tube on one side)
+        x_span, x_asym, rp_cnt, lp_cnt, x_lvl_diff = _axis_asymmetry(ex)
+        if x_asym >= 0.18 or abs(rp_cnt - lp_cnt) >= 4 or x_lvl_diff >= 2.0:
+            extras.append("left")
 
     # Always include a clean 3D ISO view on non-rotational cold-start parts with >= 12 faces
     if len(aag.faces) >= 12:
@@ -1153,7 +1202,7 @@ def render_heatpipe_overlays_v5(
             msp.add_lwpolyline(clean_pts, dxfattribs={"layer": "CENTER"})
             added += 1
 
-    if view_name not in ("front", "bottom"):
+    if view_name not in ("front", "bottom", "back"):
         return added
 
     px0, py0, px1, py1 = pbox
@@ -1429,6 +1478,39 @@ def render_heatpipe_overlays_v5(
         c1 = (p1[0] - nx * hw, p1[1] - ny * hw)
         c2 = (p1[0] + nx * hw, p1[1] + ny * hw)
         c3 = (p0[0] + nx * hw, p0[1] + ny * hw)
+
+        z_style = str(zone.get("zone_style") or "CN_DIM")
+        hatch_pat = str(zone.get("hatch_pattern") or "").upper()
+        if z_style == "EN_HATCH" or hatch_pat == "ANSI31":
+            # Bilingual English ANSI31 hatched thermal zone box (e.g. green "Heat dissipation" + red "Heating Area Power: 56W")
+            hz_layer = "SURFACE_ZONE_THERMAL" if is_heating else "SURFACE_ZONE_PAINT"
+            msp.add_lwpolyline([c0, c1, c2, c3, c0], dxfattribs={"layer": hz_layer})
+            try:
+                h_ent = msp.add_hatch(dxfattribs={"layer": hz_layer})
+                h_ent.set_pattern_fill("ANSI31", scale=max(1.2, 1.45 * inv_s), angle=0.0)
+                h_ent.paths.add_polyline_path([c0, c1, c2, c3], is_closed=True)
+                added += 1
+            except Exception:
+                pass
+            added += 1
+            lbl_base = str(zone.get("label") or zone_title).strip()
+            qin = str(zone.get("qin_text") or "").strip()
+            lbl_full = f"{lbl_base}  {qin}" if (qin and qin.lower() not in lbl_base.lower()) else lbl_base
+            # Anchor leader cleanly at the box side facing the open bay (center of U-bend or exterior)
+            mid_box_pos = (0.5 * (p0[0] + p1[0]) + nx * hw, 0.5 * (p0[1] + p1[1]) + ny * hw)
+            mid_box_neg = (0.5 * (p0[0] + p1[0]) - nx * hw, 0.5 * (p0[1] + p1[1]) - ny * hw)
+            # Prefer outward side for heating (bottom) and inner/outward clear side for cooling
+            d_pos = (mid_box_pos[0] - pcx) * nx + (mid_box_pos[1] - pcy) * ny
+            if is_heating:
+                anchor_pt = mid_box_pos if d_pos >= 0.0 else mid_box_neg
+                pref_dir = (nx, ny) if d_pos >= 0.0 else (-nx, -ny)
+            else:
+                # For cooling leg, prefer inward toward center bay if clear, else outward
+                anchor_pt = mid_box_neg if d_pos >= 0.0 else mid_box_pos
+                pref_dir = (-nx, -ny) if d_pos >= 0.0 else (nx, ny)
+            _place_callout(anchor_pt, lbl_full, hz_layer, pref_dir)
+            return
+
         # Clean crisp solid rectangle (matching company GT thermal zone boxes — zero dense transverse clutter!)
         msp.add_lwpolyline([c0, c1, c2, c3, c0], dxfattribs={"layer": layer})
         added += 1
@@ -1469,8 +1551,17 @@ def render_heatpipe_overlays_v5(
             _place_callout(mid_box, lbl, layer, out_dir)
 
     end_roles = tube_spine.get("end_roles") if isinstance(tube_spine.get("end_roles"), Mapping) else {}
-    de = end_roles.get("dead_end") if isinstance(end_roles, Mapping) else None
-    da = end_roles.get("datum_end") if isinstance(end_roles, Mapping) else None
+    # Prefer physics-verified dead_end/datum_end resolved by heatpipe_thermal_zones (handles flattened vs round legs!)
+    de = (
+        heatpipe_thermal_zones.get("dead_end")
+        if isinstance(heatpipe_thermal_zones, Mapping) and isinstance(heatpipe_thermal_zones.get("dead_end"), Mapping)
+        else (end_roles.get("dead_end") if isinstance(end_roles, Mapping) else None)
+    )
+    da = (
+        heatpipe_thermal_zones.get("datum_end")
+        if isinstance(heatpipe_thermal_zones, Mapping) and isinstance(heatpipe_thermal_zones.get("datum_end"), Mapping)
+        else (end_roles.get("datum_end") if isinstance(end_roles, Mapping) else None)
+    )
 
     # 2. Thermal Test Zones & Thermocouples (Explicit linear dims extending toward reference tube ends!)
     if isinstance(heatpipe_thermal_zones, Mapping) and view_name == "front":
@@ -1518,18 +1609,29 @@ def render_heatpipe_overlays_v5(
                     base_offset_mm=8.5,
                 )
 
-    # 3. Tube End Roles: 無效端 (crimped dead end) & 基準端 (flat datum end)
-    if view_name == "front":
-        if isinstance(de, Mapping) and de.get("point_3d"):
+    # 3. Tube End Roles: 無效端 (crimped dead end) & 基準端/有效端 (flat datum end)
+    # Respect reference-evidence flags on heatpipe_thermal_zones: if a matched company reference
+    # drawing has NO 無效端/基準端 callouts (dead_end_label/datum_end_label is None), NEVER stamp defaults!
+    tz_is_map = isinstance(heatpipe_thermal_zones, Mapping)
+    de_lbl_cfg = heatpipe_thermal_zones.get("dead_end_label") if tz_is_map else None
+    da_lbl_cfg = heatpipe_thermal_zones.get("datum_end_label") if tz_is_map else None
+    end_roles_view = str(heatpipe_thermal_zones.get("end_roles_view") or "front").lower() if tz_is_map else "front"
+    allow_default_end_roles = not tz_is_map
+
+    if view_name == end_roles_view:
+        if isinstance(de, Mapping) and de.get("point_3d") and (de_lbl_cfg or allow_default_end_roles):
             p_de = _p2(de["point_3d"])
             taper_mm = float(de.get("taper_shoulder_mm") or 12.0)
-            de_lbl = f"無效端 {max(12.0, round(taper_mm, 1)):.0f}MAX"
-            _place_callout(p_de, de_lbl, "CALLOUT", (-1.0, 0.35))
-        if isinstance(da, Mapping) and da.get("point_3d"):
+            de_lbl = str(de_lbl_cfg) if de_lbl_cfg else f"無效端 {max(12.0, round(taper_mm, 1)):.0f}MAX"
+            pref_de = (0.25, 1.0) if view_name == "back" else (-1.0, 0.35)
+            _place_callout(p_de, de_lbl, "CALLOUT_THROUGH" if view_name == "back" else "CALLOUT", pref_de)
+        if isinstance(da, Mapping) and da.get("point_3d") and (da_lbl_cfg or allow_default_end_roles):
             p_da = _p2(da["point_3d"])
-            _place_callout(p_da, "基準端 平頭3mmMAX", "CALLOUT", (-1.0, -0.15))
+            da_lbl = str(da_lbl_cfg) if da_lbl_cfg else "基準端 平頭3mmMAX"
+            pref_da = (0.25, -1.0) if view_name == "back" else (-1.0, -0.15)
+            _place_callout(p_da, da_lbl, "CALLOUT_THROUGH" if view_name == "back" else "CALLOUT", pref_da)
     elif view_name == "bottom":
-        if isinstance(de, Mapping) and de.get("point_3d") and de.get("inward_dir"):
+        if isinstance(de, Mapping) and de.get("point_3d") and de.get("inward_dir") and (de_lbl_cfg or allow_default_end_roles):
             # Explicit 12.00MAX dead-end crimp dimension grounded directly at the local left tube bottom edge
             p_de3 = tuple(float(c) for c in de["point_3d"])
             in_d3 = _unit(tuple(float(c) for c in de["inward_dir"]))

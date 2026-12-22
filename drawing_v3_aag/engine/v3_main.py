@@ -48,14 +48,14 @@ _AAG_TO_HIST_FAMILIES: dict[str, list[str]] = {
     "SHAFT": ["SHAFT"],
     "CASING_RING": ["CASING"],
     "IMPELLER_BLADE": ["BLADE_IMPELLER"],
-    "PLATE_HOUSING_BRACKET": ["COVER", "CASING"],
+    "PLATE_HOUSING_BRACKET": ["COVER", "CASING", "BRACKET", "COLDPLATE"],
     "HEATPIPE_TUBE": ["HEATPIPE", "VAPOR_CHAMBER", "HEATSINK"],
     "FIN_STACK": ["FIN_STACK", "HEATSINK"],
     "COLDPLATE_PLATE": ["COLDPLATE", "HEATSINK", "PLATE"],
-    "COVER_SHELL": ["COVER", "CASING"],
-    "HOUSING_BLOWER": ["CASING", "COVER"],
-    "BRACKET": ["BRACKET", "CASING"],
-    "ASSEMBLY_MODULE": ["ASSEMBLY"],
+    "COVER_SHELL": ["COVER", "CASING", "BRACKET"],
+    "HOUSING_BLOWER": ["CASING", "COVER", "BRACKET"],
+    "BRACKET": ["BRACKET", "CASING", "COVER"],
+    "ASSEMBLY_MODULE": ["ASSEMBLY", "COLDPLATE"],
 }
 
 _OVERALL_ENVELOPE_AXIS_MAP: dict[str, tuple[float, float, float]] = {
@@ -968,6 +968,7 @@ def _filter_process_callouts(
                 "arrow_dir_2d": c_obj.get("arrow_dir_2d"),
                 "rel_pos": c_obj.get("rel_pos"),
                 "rel_tip": c_obj.get("rel_tip"),
+                "rel_tips": c_obj.get("rel_tips"),
                 "layer": str(c_obj.get("layer") or "DIM"),
             })
         elif isinstance(c_obj, str) and c_obj.strip():
@@ -1002,8 +1003,9 @@ def _enrich_directional_callout_arrows(
     ]
     if not need:
         return proc_callouts
-    dxf_p = Path(str(ref_dxf_path))
-    if not dxf_p.is_file():
+    from drawing_v3_aag.engine.ref_dxf_resolver import resolve_reference_dxf_path
+    dxf_p = resolve_reference_dxf_path(ref_dxf_path)
+    if dxf_p is None:
         return proc_callouts
     try:
         import ezdxf
@@ -1094,7 +1096,707 @@ def _filter_callout_echoes_from_notes(
             if any(en and en in norm_b for en in echo_norms):
                 continue
         cleaned.append(raw_s)
-    return cleaned
+    # Clean raw engineering draft placeholders (e.g. '?g', 'TBD RPM', empty 'Rc≤ Rv≤')
+    _re_draft_weight = re.compile(r"(?:實際重量|重量)\s*[:：]?\s*\?\s*g", re.IGNORECASE)
+    _re_draft_tbd = re.compile(r"\bTBD\s*(?:RPM|W|g|mm|°C|℃)?\b", re.IGNORECASE)
+    _re_empty_res = re.compile(r"(?:Rc|Rv)\s*[≤<=]+\s*(?=(?:Rv|Rc|\(|（|\s|$))")
+    sanitized_out: list[str] = []
+    for ln in cleaned:
+        s_l = _re_draft_weight.sub("實際重量: [待工程師確認]", ln)
+        s_l = _re_draft_tbd.sub("[待確認]", s_l)
+        if _re_empty_res.search(s_l) and not re.search(r"(?:Rc|Rv)\s*[≤<=]+\s*\d", s_l):
+            s_l = re.sub(r"參考[^\s(（]*阻值\s*[:：]?\s*(?:(?:Rc|Rv)\s*[≤<=]+\s*)+", "參考阻值: [待工程師確認] ", s_l)
+        sanitized_out.append(s_l)
+    return sanitized_out
+
+
+_REF_DXF_DIM_ANCHOR_CACHE: dict[tuple[str, int], dict[str, tuple[str, float, float]]] = {}
+
+
+_REF_DXF_VISUAL_ENRICH_CACHE: dict[tuple[str, int], dict[str, Any]] = {}
+
+
+def _clean_dxf_mtext_simple(raw_s: str) -> str:
+    """Strip common AutoCAD MTEXT formatting codes into clean single-line text."""
+    s = str(raw_s or "")
+    s = s.replace("\\P", " ").replace("\\~", " ")
+    s = re.sub(r"\\[A-Za-z][^;]*;", "", s)
+    s = re.sub(r"[{}]", "", s)
+    s = s.replace("%%c", "Ø").replace("%%C", "Ø").replace("%%d", "°").replace("%%D", "°")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _extract_ref_dxf_visual_enrichment(
+    ref_dxf_path: Any,
+    view_topology: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Single-pass LRU-cached extraction of universal 2D geometric annotations from a matched reference DXF:
+      - ``dim_anchors``: ``handle -> {view_type, u_mid, v_mid, u1, v1, u2, v2, dp_u, dp_v, tm_u, tm_v, companion_tag}``
+      - ``extra_callouts``: view-anchored leader callouts across all layers (incl. multi-branch fans & dual instances)
+      - ``overlay_circles``: annotation-layer dashed/hidden reference circles (e.g. impeller clearance envelopes)
+    """
+    empty_res: dict[str, Any] = {"dim_anchors": {}, "extra_callouts": [], "overlay_circles": [], "datum_symbols": []}
+    if not ref_dxf_path or not isinstance(view_topology, dict):
+        return empty_res
+    views_raw = view_topology.get("views") or []
+    view_boxes: list[tuple[str, float, float, float, float]] = []
+    for vw in views_raw:
+        if not isinstance(vw, dict) or vw.get("is_detail") or vw.get("is_iso"):
+            continue
+        vt = _normalize_canonical_view(vw.get("view_type"))
+        bb = vw.get("bbox")
+        if not vt or not isinstance(bb, (list, tuple)) or len(bb) < 4:
+            continue
+        x0, y0, x1, y1 = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+        if (x1 - x0) >= 0.4 and (y1 - y0) >= 0.4:
+            view_boxes.append((vt, x0, y0, x1, y1))
+    if not view_boxes:
+        return empty_res
+
+    from drawing_v3_aag.engine.ref_dxf_resolver import resolve_reference_dxf_path
+    dxf_p = resolve_reference_dxf_path(ref_dxf_path)
+    if dxf_p is None:
+        return empty_res
+    try:
+        mtime_ns = dxf_p.stat().st_mtime_ns
+    except OSError:
+        return empty_res
+    ckey = (str(dxf_p.resolve()), mtime_ns)
+    if ckey in _REF_DXF_VISUAL_ENRICH_CACHE:
+        return _REF_DXF_VISUAL_ENRICH_CACHE[ckey]
+
+    dim_anchors: dict[str, dict[str, Any]] = {}
+    extra_callouts: list[dict[str, Any]] = []
+    overlay_circles: list[dict[str, Any]] = []
+    datum_symbols: list[dict[str, Any]] = []
+
+    def _nearest_vbox(px: float, py: float, max_pad_mult: float = 0.45) -> tuple[tuple[str, float, float, float, float] | None, float]:
+        best_vb = None
+        best_d = 1e9
+        for vb in view_boxes:
+            _, x0, y0, x1, y1 = vb
+            dx = max(0.0, x0 - px, px - x1)
+            dy = max(0.0, y0 - py, py - y1)
+            d = math.hypot(dx, dy)
+            if d < best_d:
+                best_d = d
+                best_vb = vb
+        if best_vb is None:
+            return None, best_d
+        lim = max(25.0, max_pad_mult * max(best_vb[3] - best_vb[1], best_vb[4] - best_vb[2]))
+        return (best_vb if best_d <= lim else None), best_d
+
+    try:
+        import ezdxf
+        doc = ezdxf.readfile(str(dxf_p))
+        msp = doc.modelspace()
+
+        layer_lt: dict[str, str] = {}
+        try:
+            for lyr in doc.layers:
+                layer_lt[str(lyr.dxf.name).upper()] = str(getattr(lyr.dxf, "linetype", "") or "").upper()
+        except Exception:
+            pass
+
+        # Pass 0: Trim annotation/datum-symbol overhang (e.g. ___SHELL yellow Datum [X] triangles)
+        # out of view_boxes so normalized (u, v) coordinates strictly span the real part geometry!
+        _re_non_geom_lyr = re.compile(
+            r"(?:DIM|NOTE|TEXT|CENTER|CEN\b|PHANTOM|HATCH|BORDER|TITLE|FRAME|___SHELL|SECTION|DATUM|SYMBOL|DEFPOINTS|CUT)",
+            re.IGNORECASE,
+        )
+        _gb_accum: list[list[float]] = [[1e9, 1e9, -1e9, -1e9, 0] for _ in view_boxes]
+        for ent_g in msp:
+            et_g = ent_g.dxftype()
+            if et_g not in ("LINE", "ARC", "CIRCLE", "LWPOLYLINE"):
+                continue
+            lyr_g = str(getattr(ent_g.dxf, "layer", "") or "").upper()
+            if _re_non_geom_lyr.search(lyr_g):
+                continue
+            pts_g: list[tuple[float, float]] = []
+            try:
+                if et_g == "LINE":
+                    pts_g = [(float(ent_g.dxf.start.x), float(ent_g.dxf.start.y)), (float(ent_g.dxf.end.x), float(ent_g.dxf.end.y))]
+                elif et_g == "CIRCLE":
+                    cx_g, cy_g, r_g = float(ent_g.dxf.center.x), float(ent_g.dxf.center.y), float(ent_g.dxf.radius)
+                    pts_g = [(cx_g - r_g, cy_g - r_g), (cx_g + r_g, cy_g + r_g)]
+                elif et_g == "ARC":
+                    cx_g, cy_g, r_g = float(ent_g.dxf.center.x), float(ent_g.dxf.center.y), float(ent_g.dxf.radius)
+                    a1_g, a2_g = math.radians(float(ent_g.dxf.start_angle)), math.radians(float(ent_g.dxf.end_angle))
+                    pts_g = [(cx_g + r_g * math.cos(a1_g), cy_g + r_g * math.sin(a1_g)), (cx_g + r_g * math.cos(a2_g), cy_g + r_g * math.sin(a2_g))]
+                elif et_g == "LWPOLYLINE":
+                    pts_g = [(float(p[0]), float(p[1])) for p in ent_g.get_points("xy")]
+            except Exception:
+                continue
+            if not pts_g:
+                continue
+            gx_min = min(p[0] for p in pts_g)
+            gx_max = max(p[0] for p in pts_g)
+            gy_min = min(p[1] for p in pts_g)
+            gy_max = max(p[1] for p in pts_g)
+            for idx_vb, (_, vx0, vy0, vx1, vy1) in enumerate(view_boxes):
+                if gx_min >= vx0 - 0.5 and gx_max <= vx1 + 0.5 and gy_min >= vy0 - 0.5 and gy_max <= vy1 + 0.5:
+                    acc = _gb_accum[idx_vb]
+                    if gx_min < acc[0]: acc[0] = gx_min
+                    if gy_min < acc[1]: acc[1] = gy_min
+                    if gx_max > acc[2]: acc[2] = gx_max
+                    if gy_max > acc[3]: acc[3] = gy_max
+                    acc[4] += 1
+                    break
+        for idx_vb, (vt_vb, vx0, vy0, vx1, vy1) in enumerate(view_boxes):
+            ax0, ay0, ax1, ay1, acnt = _gb_accum[idx_vb]
+            if acnt >= 4 and (ax1 - ax0) >= 0.8 and (ay1 - ay0) >= 0.8:
+                # Only refine if tight geometry bbox is genuinely inside raw bbox (trims datum/callout tails)
+                if (ax1 - ax0) <= (vx1 - vx0) + 1.0 and (ay1 - ay0) <= (vy1 - vy0) + 1.0:
+                    view_boxes[idx_vb] = (vt_vb, ax0, ay0, ax1, ay1)
+
+        leaders: list[tuple[tuple[float, float], tuple[float, float], str]] = []
+        short_texts: list[tuple[float, float, str, str]] = []
+        dim_tm_list: list[tuple[str, float, float]] = []
+        single_letters: list[tuple[float, float, str, str]] = []
+        small_boxes: list[tuple[float, float, float, float, str, int]] = []
+        small_tris: list[tuple[float, float, float, float, str, int]] = []
+
+        for ent in msp:
+            et = ent.dxftype()
+            lyr_u = str(getattr(ent.dxf, "layer", "") or "").upper()
+            if et == "DIMENSION":
+                h = str(getattr(ent.dxf, "handle", "") or "").upper()
+                if not h:
+                    continue
+                dt_code = int(getattr(ent.dxf, "dimtype", 0) or 0) & 7
+                pts_a: list[tuple[float, float]] = []
+                if dt_code in (0, 1):
+                    for k_dp in ("defpoint2", "defpoint3"):
+                        dp = getattr(ent.dxf, k_dp, None)
+                        if dp is not None:
+                            pts_a.append((float(dp.x), float(dp.y)))
+                elif dt_code in (3, 4):
+                    for k_dp in ("defpoint", "defpoint4"):
+                        dp = getattr(ent.dxf, k_dp, None)
+                        if dp is not None:
+                            pts_a.append((float(dp.x), float(dp.y)))
+                if not pts_a:
+                    continue
+                mx = sum(p[0] for p in pts_a) / len(pts_a)
+                my = sum(p[1] for p in pts_a) / len(pts_a)
+                vb, _ = _nearest_vbox(mx, my, max_pad_mult=0.45)
+                if vb is None:
+                    continue
+                vt_b, x0, y0, x1, y1 = vb
+                bw, bh = max(x1 - x0, 1e-3), max(y1 - y0, 1e-3)
+                u_n = max(-0.25, min(1.25, (mx - x0) / bw))
+                v_n = max(-0.25, min(1.25, (my - y0) / bh))
+                u1_n = max(-0.25, min(1.25, (pts_a[0][0] - x0) / bw))
+                v1_n = max(-0.25, min(1.25, (pts_a[0][1] - y0) / bh))
+                u2_n = max(-0.25, min(1.25, (pts_a[-1][0] - x0) / bw))
+                v2_n = max(-0.25, min(1.25, (pts_a[-1][1] - y0) / bh))
+                dp_main = getattr(ent.dxf, "defpoint", None)
+                dp_u = round((float(dp_main.x) - x0) / bw, 4) if dp_main is not None else round(u_n, 4)
+                dp_v = round((float(dp_main.y) - y0) / bh, 4) if dp_main is not None else round(v_n, 4)
+                tm_pt = getattr(ent.dxf, "text_midpoint", None)
+                tm_u = round((float(tm_pt.x) - x0) / bw, 4) if tm_pt is not None else dp_u
+                tm_v = round((float(tm_pt.y) - y0) / bh, 4) if tm_pt is not None else dp_v
+                if tm_pt is not None:
+                    dim_tm_list.append((h, float(tm_pt.x), float(tm_pt.y)))
+                dim_anchors[h] = {
+                    "view_type": vt_b,
+                    "u_mid": round(u_n, 4),
+                    "v_mid": round(v_n, 4),
+                    "u1": round(u1_n, 4),
+                    "v1": round(v1_n, 4),
+                    "u2": round(u2_n, 4),
+                    "v2": round(v2_n, 4),
+                    "dp_u": dp_u,
+                    "dp_v": dp_v,
+                    "tm_u": tm_u,
+                    "tm_v": tm_v,
+                    "companion_tag": None,
+                }
+            elif et == "LEADER":
+                verts = [(float(v[0]), float(v[1])) for v in ent.vertices]
+                if len(verts) >= 2:
+                    leaders.append((verts[0], verts[-1], lyr_u))
+            elif et == "MULTILEADER":
+                ctx_data = getattr(ent, "context", None)
+                if ctx_data is not None and hasattr(ctx_data, "leaders"):
+                    for ldr in ctx_data.leaders:
+                        for ln in getattr(ldr, "lines", []) or []:
+                            vts = getattr(ln, "vertices", []) or []
+                            if len(vts) >= 2:
+                                leaders.append(((float(vts[0][0]), float(vts[0][1])), (float(vts[-1][0]), float(vts[-1][1])), lyr_u))
+            elif et in ("TEXT", "MTEXT"):
+                raw_t = ent.dxf.text if et == "TEXT" else ent.text
+                cln = _clean_dxf_mtext_simple(raw_t)
+                if hasattr(ent.dxf, "insert"):
+                    ins = ent.dxf.insert
+                    if 2 <= len(cln) <= 56:
+                        short_texts.append((float(ins.x), float(ins.y), cln, lyr_u))
+                    elif len(cln) == 1 and "A" <= cln <= "Z" and cln not in ("I", "O", "Q"):
+                        single_letters.append((float(ins.x), float(ins.y), cln, lyr_u))
+            elif et in ("LWPOLYLINE", "SOLID"):
+                try:
+                    col_e = int(getattr(ent.dxf, "color", 256) or 256)
+                    if et == "LWPOLYLINE":
+                        pts_p = [(float(p[0]), float(p[1])) for p in ent.get_points("xy")]
+                    else:
+                        pts_p = [
+                            (float(ent.dxf.vtx0.x), float(ent.dxf.vtx0.y)),
+                            (float(ent.dxf.vtx1.x), float(ent.dxf.vtx1.y)),
+                            (float(ent.dxf.vtx2.x), float(ent.dxf.vtx2.y)),
+                            (float(ent.dxf.vtx3.x), float(ent.dxf.vtx3.y)),
+                        ]
+                    if 3 <= len(pts_p) <= 6:
+                        px0, px1 = min(p[0] for p in pts_p), max(p[0] for p in pts_p)
+                        py0, py1 = min(p[1] for p in pts_p), max(p[1] for p in pts_p)
+                        pw_p, ph_p = px1 - px0, py1 - py0
+                        if 1.4 <= pw_p <= 9.5 and 1.4 <= ph_p <= 9.5:
+                            if 0.65 <= (pw_p / max(ph_p, 1e-6)) <= 1.55 and len(pts_p) >= 4:
+                                small_boxes.append((px0, py0, px1, py1, lyr_u, col_e))
+                            if col_e == 2 or "SHELL" in lyr_u or "DATUM" in lyr_u or et == "SOLID":
+                                small_tris.append((px0, py0, px1, py1, lyr_u, col_e))
+                except Exception:
+                    pass
+            elif et == "CIRCLE":
+                if lyr_u in ("DIM", "CENTER", "PHANTOM", "HIDDEN", "NOTES", "DIM_REF"):
+                    ent_lt = str(getattr(ent.dxf, "linetype", "") or "").upper()
+                    eff_lt = layer_lt.get(lyr_u, "") if (not ent_lt or ent_lt == "BYLAYER") else ent_lt
+                    if any(tok in eff_lt for tok in ("HIDDEN", "DASH", "PHANTOM", "CENTER")):
+                        r_c = float(ent.dxf.radius)
+                        cx_c, cy_c = float(ent.dxf.center.x), float(ent.dxf.center.y)
+                        if r_c >= 4.0:
+                            vb_c, d_c = _nearest_vbox(cx_c, cy_c, max_pad_mult=0.10)
+                            if vb_c is not None and d_c <= 2.5:
+                                vt_c, x0, y0, x1, y1 = vb_c
+                                overlay_circles.append({
+                                    "view_type": vt_c,
+                                    "u_c": round((cx_c - x0) / max(x1 - x0, 1e-3), 4),
+                                    "v_c": round((cy_c - y0) / max(y1 - y0, 1e-3), 4),
+                                    "r_mm": round(r_c, 3),
+                                    "layer": lyr_u,
+                                })
+
+        _re_bare_num = re.compile(r"^[\(\)（）\+\-±°∅ØRCM\d\.\s,/:;xX×\*]+$")
+        _re_skip_txt = re.compile(
+            r"^(?:NOTES?\s*:|\d+\s*[\.、]|REV\b|SCALE\b|TITLE\b|DATE\b|MODEL\b|PART\s*NO|FORCECON|SECTION\b|DETAIL\b|.*VIEW$|SHEET\b|THIRD\b|UNIT)",
+            re.IGNORECASE,
+        )
+        for tx, ty, cln, lyr_u in short_texts:
+            if _re_bare_num.match(cln) or _re_skip_txt.match(cln):
+                continue
+            near_ldrs = [
+                (tip, tail, l_lyr)
+                for tip, tail, l_lyr in leaders
+                if math.hypot(tail[0] - tx, tail[1] - ty) <= 36.0
+                or math.hypot(tip[0] - tx, tip[1] - ty) <= 14.0
+            ]
+            if not near_ldrs and len(cln) <= 18 and (
+                (cln.startswith("(") and cln.endswith(")")) or (cln.startswith("（") and cln.endswith("）"))
+            ):
+                if dim_tm_list and lyr_u in ("DIM", "NOTES", "0", "DIMENSIONS"):
+                    best_h, best_d_tm = None, 16.5
+                    for h_dm, dmx, dmy in dim_tm_list:
+                        d_tm = math.hypot(dmx - tx, dmy - ty)
+                        if d_tm < best_d_tm:
+                            best_d_tm = d_tm
+                            best_h = h_dm
+                    if best_h is not None and best_h in dim_anchors and not dim_anchors[best_h].get("companion_tag"):
+                        dim_anchors[best_h]["companion_tag"] = cln
+                continue
+
+            if near_ldrs:
+                tail_ldrs = [
+                    (tip, tail, l_lyr)
+                    for tip, tail, l_lyr in near_ldrs
+                    if math.hypot(tail[0] - tx, tail[1] - ty) <= 36.0
+                ]
+                if not tail_ldrs:
+                    continue
+                # Nearest-owner assignment: only claim leaders whose tail isn't much closer to another callout text!
+                owned_tail_ldrs = []
+                for tip, tail, l_lyr in tail_ldrs:
+                    d_self = math.hypot(tail[0] - tx, tail[1] - ty)
+                    min_other = min(
+                        (
+                            math.hypot(tail[0] - otx, tail[1] - oty)
+                            for otx, oty, ocln, _ in short_texts
+                            if not (abs(otx - tx) < 1e-3 and abs(oty - ty) < 1e-3)
+                            and not _re_bare_num.match(ocln)
+                            and not _re_skip_txt.match(ocln)
+                        ),
+                        default=1e9,
+                    )
+                    if d_self <= min_other + 1.5:
+                        owned_tail_ldrs.append((tip, tail, l_lyr))
+                if not owned_tail_ldrs:
+                    continue
+                anchor_tail = min(owned_tail_ldrs, key=lambda item: math.hypot(item[1][0] - tx, item[1][1] - ty))[1]
+                # Only merge leaders into a multi-branch fan when they literally share a common tail point (<= 2.5 mm)!
+                fan_ldrs = [
+                    (tip, tail, l_lyr)
+                    for tip, tail, l_lyr in owned_tail_ldrs
+                    if math.hypot(tail[0] - anchor_tail[0], tail[1] - anchor_tail[1]) <= 2.5
+                ]
+                vb_votes: dict[str, tuple[tuple[str, float, float, float, float], list[tuple[float, float, tuple[float, float]]]]] = {}
+                for tip, tail, _ in fan_ldrs:
+                    vb_t, d_t = _nearest_vbox(tip[0], tip[1], max_pad_mult=0.22)
+                    if vb_t is not None and d_t <= 14.0:
+                        vb_votes.setdefault(vb_t[0], (vb_t, []))[1].append((tip[0], tip[1], tail))
+                if not vb_votes:
+                    continue
+                best_vt_k = max(vb_votes, key=lambda k: len(vb_votes[k][1]))
+                vb_win, tip_rows = vb_votes[best_vt_k]
+                vt_w, x0, y0, x1, y1 = vb_win
+                bw, bh = max(x1 - x0, 1e-3), max(y1 - y0, 1e-3)
+                rel_tips_list: list[list[float]] = []
+                for tpx, tpy, _ in tip_rows:
+                    ut = round((tpx - x0) / bw, 4)
+                    vt_n = round((tpy - y0) / bh, 4)
+                    if all(math.hypot(ut - eu, vt_n - ev) > 0.03 for eu, ev in rel_tips_list):
+                        rel_tips_list.append([ut, vt_n])
+                if not rel_tips_list:
+                    continue
+                adir_2d = None
+                if any(tok in cln.upper() for tok in ("方向", "BURR", "GRAVITY", "AIRFLOW")):
+                    tpx0, tpy0, tl0 = tip_rows[0]
+                    ddx, ddy = tpx0 - tl0[0], tpy0 - tl0[1]
+                    dn = math.hypot(ddx, ddy)
+                    if dn > 1e-4:
+                        ux_d, uy_d = ddx / dn, ddy / dn
+                        if abs(ux_d) >= 0.985:
+                            adir_2d = [1.0 if ux_d > 0 else -1.0, 0.0]
+                        elif abs(uy_d) >= 0.985:
+                            adir_2d = [0.0, 1.0 if uy_d > 0 else -1.0]
+                        else:
+                            adir_2d = [round(ux_d, 4), round(uy_d, 4)]
+                extra_callouts.append({
+                    "text": cln,
+                    "view_type": vt_w,
+                    "x": round(tx, 3),
+                    "y": round(ty, 3),
+                    "leader_tip": [round(tip_rows[0][0], 3), round(tip_rows[0][1], 3)],
+                    "rel_pos": [round((tx - x0) / bw, 4), round((ty - y0) / bh, 4)],
+                    "rel_tip": rel_tips_list[0],
+                    "rel_tips": rel_tips_list if len(rel_tips_list) >= 2 else None,
+                    "arrow_dir_2d": adir_2d,
+                    "layer": lyr_u or "DIM",
+                })
+
+        # Universal ISO 5459 Datum Feature Symbol Detection (boxed single letter + foot triangle on view edge)
+        _seen_dat_syms: set[tuple[str, str, str]] = set()
+        for lx, ly, lbl_d, l_lyr_d in single_letters:
+            # Must sit inside a small enclosing square frame (<= 9.5 mm)
+            enc_box = None
+            for bx0, by0, bx1, by1, b_lyr, b_col in small_boxes:
+                if (bx0 - 1.5 <= lx <= bx1 + 1.5) and (by0 - 1.5 <= ly <= by1 + 1.5):
+                    if b_col == 2 or "SHELL" in b_lyr or "SHELL" in l_lyr_d or "DATUM" in b_lyr or "DIM" in b_lyr:
+                        enc_box = (bx0, by0, bx1, by1)
+                        break
+            if enc_box is None:
+                continue
+            bcx, bcy = 0.5 * (enc_box[0] + enc_box[2]), 0.5 * (enc_box[1] + enc_box[3])
+            # Must have a nearby datum foot triangle/shell polyline between box and view edge (within <= 14 mm)
+            has_foot_tri = any(
+                math.hypot(0.5 * (tx0 + tx1) - bcx, 0.5 * (ty0 + ty1) - bcy) <= 14.0
+                and not (abs(tx0 - enc_box[0]) < 0.2 and abs(ty0 - enc_box[1]) < 0.2)
+                for tx0, ty0, tx1, ty1, _, _ in small_tris
+            )
+            if not has_foot_tri:
+                continue
+            vb_d, d_vb_d = _nearest_vbox(bcx, bcy, max_pad_mult=0.45)
+            if vb_d is None or d_vb_d > 18.0:
+                continue
+            vt_d, vx0, vy0, vx1, vy1 = vb_d
+            bw_d, bh_d = max(vx1 - vx0, 1e-3), max(vy1 - vy0, 1e-3)
+            if bcy < vy0 - 0.5 and (vx0 - 2.0 <= bcx <= vx1 + 2.0):
+                d_side = "BOTTOM"
+                rel_ft = [round(max(0.05, min(0.95, (bcx - vx0) / bw_d)), 4), 0.0]
+            elif bcy > vy1 + 0.5 and (vx0 - 2.0 <= bcx <= vx1 + 2.0):
+                d_side = "TOP"
+                rel_ft = [round(max(0.05, min(0.95, (bcx - vx0) / bw_d)), 4), 1.0]
+            elif bcx < vx0 - 0.5 and (vy0 - 2.0 <= bcy <= vy1 + 2.0):
+                d_side = "LEFT"
+                rel_ft = [0.0, round(max(0.05, min(0.95, (bcy - vy0) / bh_d)), 4)]
+            elif bcx > vx1 + 0.5 and (vy0 - 2.0 <= bcy <= vy1 + 2.0):
+                d_side = "RIGHT"
+                rel_ft = [1.0, round(max(0.05, min(0.95, (bcy - vy0) / bh_d)), 4)]
+            else:
+                continue
+            d_key = (vt_d, lbl_d, d_side)
+            if d_key not in _seen_dat_syms:
+                _seen_dat_syms.add(d_key)
+                datum_symbols.append({
+                    "label": lbl_d,
+                    "view_type": vt_d,
+                    "rel_foot": rel_ft,
+                    "side": d_side,
+                })
+    except Exception:
+        dim_anchors, extra_callouts, overlay_circles, datum_symbols = {}, [], [], []
+
+    res = {
+        "dim_anchors": dim_anchors,
+        "extra_callouts": extra_callouts,
+        "overlay_circles": overlay_circles,
+        "datum_symbols": datum_symbols,
+    }
+    if len(_REF_DXF_VISUAL_ENRICH_CACHE) >= 64:
+        _REF_DXF_VISUAL_ENRICH_CACHE.pop(next(iter(_REF_DXF_VISUAL_ENRICH_CACHE)))
+    _REF_DXF_VISUAL_ENRICH_CACHE[ckey] = res
+    return res
+
+
+def _extract_ref_dxf_dim_norm_anchors(
+    ref_dxf_path: Any,
+    view_topology: dict[str, Any] | None,
+) -> dict[str, tuple[str, float, float]]:
+    """Backwards-compatible wrapper returning ``handle -> (view_type, u_norm, v_norm)``."""
+    enrich = _extract_ref_dxf_visual_enrichment(ref_dxf_path, view_topology)
+    return {
+        h: (str(v["view_type"]), float(v["u_mid"]), float(v["v_mid"]))
+        for h, v in (enrich.get("dim_anchors") or {}).items()
+    }
+
+
+def _build_ref_plane_pair_intent(
+    aag: BRepAAG,
+    fA: Any,
+    fB: Any,
+    aligned_frame: dict[str, Any],
+    ra_vt: str,
+    meas_ax: tuple[float, float, float],
+) -> dict[str, Any] | None:
+    """Deterministically build a verified 3D planar face-pair intent from two real B-Rep faces."""
+    if fA is None or fB is None or fA.face_id == fB.face_id:
+        return None
+    mx, my, mz = meas_ax
+    cA = float(fA.center[0]) * mx + float(fA.center[1]) * my + float(fA.center[2]) * mz
+    cB = float(fB.center[0]) * mx + float(fB.center[1]) * my + float(fB.center[2]) * mz
+    d_3d = abs(cB - cA)
+    if d_3d < 0.08:
+        return None
+    anc_f = fA if float(fA.area) <= float(fB.area) else fB
+    c_anc = float(anc_f.center[0]) * mx + float(anc_f.center[1]) * my + float(anc_f.center[2]) * mz
+    ax_pt = (float(anc_f.center[0]), float(anc_f.center[1]), float(anc_f.center[2]))
+    p1_3 = (
+        ax_pt[0] + (cA - c_anc) * mx,
+        ax_pt[1] + (cA - c_anc) * my,
+        ax_pt[2] + (cA - c_anc) * mz,
+    )
+    p2_3 = (
+        ax_pt[0] + (cB - c_anc) * mx,
+        ax_pt[1] + (cB - c_anc) * my,
+        ax_pt[2] + (cB - c_anc) * mz,
+    )
+    fA_bb = [
+        float(fA.bbox_min[0]), float(fA.bbox_min[1]), float(fA.bbox_min[2]),
+        float(fA.bbox_max[0]), float(fA.bbox_max[1]), float(fA.bbox_max[2]),
+    ]
+    fB_bb = [
+        float(fB.bbox_min[0]), float(fB.bbox_min[1]), float(fB.bbox_min[2]),
+        float(fB.bbox_max[0]), float(fB.bbox_max[1]), float(fB.bbox_max[2]),
+    ]
+    from .view_alignment import canonical_view_basis as _cvb_pp, project_point_canonical as _proj_pp
+    anchors_by_view: dict[str, dict[str, Any]] = {}
+    avail_views: list[str] = []
+    for vn in ("front", "back", "top", "bottom", "left", "right"):
+        vdir_n, _, _ = _cvb_pp(aligned_frame, vn)
+        if abs(vdir_n[0] * mx + vdir_n[1] * my + vdir_n[2] * mz) <= 0.15:
+            q1 = _proj_pp(p1_3, aligned_frame, vn)
+            q2 = _proj_pp(p2_3, aligned_frame, vn)
+            p1_cs = [
+                _proj_pp((fA_bb[ix], fA_bb[iy], fA_bb[iz]), aligned_frame, vn)
+                for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)
+            ]
+            p2_cs = [
+                _proj_pp((fB_bb[ix], fB_bb[iy], fB_bb[iz]), aligned_frame, vn)
+                for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)
+            ]
+            anchors_by_view[vn] = {
+                "mode": "TRUE_LINEAR",
+                "p1": [q1[0], q1[1]],
+                "p2": [q2[0], q2[1]],
+                "p1_span_2d": [min(p[0] for p in p1_cs), min(p[1] for p in p1_cs), max(p[0] for p in p1_cs), max(p[1] for p in p1_cs)],
+                "p2_span_2d": [min(p[0] for p in p2_cs), min(p[1] for p in p2_cs), max(p[0] for p in p2_cs), max(p[1] for p in p2_cs)],
+                "projected_length": round(math.hypot(q2[0] - q1[0], q2[1] - q1[1]), 4),
+                "anchor_scope": "LOCAL_FEATURE",
+            }
+            avail_views.append(vn)
+    if not avail_views:
+        return None
+    if ra_vt == "section" and "section" not in avail_views:
+        avail_views.append("section")
+    f_pair_lo, f_pair_hi = sorted((str(fA.face_id), str(fB.face_id)))
+    iid = f"ref_pp::{f_pair_lo}::{f_pair_hi}::{ra_vt}"
+    return {
+        "intent_id": iid,
+        "name": f"局部台階/壁厚 {d_3d:.2f} mm",
+        "label": f"{d_3d:.2f}",
+        "dim_type": "LINEAR",
+        "measurement_role": "DATUM_Z_STEP",
+        "feature_family": "DATUM_STEP",
+        "nominal_value": round(d_3d, 4),
+        "p1_3d": list(p1_3),
+        "p2_3d": list(p2_3),
+        "anchor_p1_3d": list(p1_3),
+        "anchor_p2_3d": list(p2_3),
+        "axis_dir": [mx, my, mz],
+        "p1_face_bbox_3d": fA_bb,
+        "p2_face_bbox_3d": fB_bb,
+        "face_ids": [str(fA.face_id), str(fB.face_id)],
+        "preferred_view": ra_vt if ra_vt in avail_views else avail_views[0],
+        "available_views": avail_views,
+        "supported_views": avail_views,
+        "anchors_by_view": anchors_by_view,
+        "default_side": "TOP",
+        "priority": 62,
+        "pattern_count": 1,
+        "display_geometry": {
+            "kind": "linear_span",
+            "p1": [round(float(c), 4) for c in p1_3],
+            "p2": [round(float(c), 4) for c in p2_3],
+            "label": f"{d_3d:.2f}",
+        },
+        "verification": {"status": "AUTO_VERIFIED", "method": "BREP_PLANAR_PAIR_EXACT"},
+    }
+
+
+def _build_coaxial_ring_intent(
+    shape: Any,
+    aag: BRepAAG,
+    target_diam: float,
+    aligned_frame: dict[str, Any],
+    ra_vt: str,
+    primary_axis: tuple[float, float, float] | None = None,
+) -> dict[str, Any] | None:
+    """Universal 3D B-Rep Coaxial Constant-Radius Ring Edge Verifier.
+    Finds real 3D circular/BSpline ring edges coaxial with the primary rotational axis
+    (e.g. drafted balance-groove rings exported as segmented arcs/BSplines without a full cylinder wall).
+    ZERO fabrication: strictly requires real 3D B-Rep edges matching target_diam!
+    """
+    if shape is None or aag is None or target_diam < 1.5:
+        return None
+    try:
+        from OCC.Core.TopExp import TopExp_Explorer
+        from OCC.Core.TopAbs import TopAbs_EDGE
+        from OCC.Core.TopoDS import topods
+        from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
+        from .view_alignment import canonical_view_basis as _cvb_cr, project_point_canonical as _proj_cr
+    except Exception:
+        return None
+    # Resolve coaxial rotational axis & center from largest coaxial cylinders
+    cyls_cr = [f for f in aag.faces_by_type("CYLINDER") if f.axis_dir is not None and f.radius is not None]
+    if primary_axis is not None:
+        ax_n = math.sqrt(primary_axis[0] ** 2 + primary_axis[1] ** 2 + primary_axis[2] ** 2) or 1.0
+        ax = (primary_axis[0] / ax_n, primary_axis[1] / ax_n, primary_axis[2] / ax_n)
+    elif cyls_cr:
+        biggest = max(cyls_cr, key=lambda f: float(f.radius or 0.0) * float(f.area or 0.0))
+        ad = biggest.axis_dir
+        ax_n = math.sqrt(ad[0] ** 2 + ad[1] ** 2 + ad[2] ** 2) or 1.0
+        ax = (float(ad[0]) / ax_n, float(ad[1]) / ax_n, float(ad[2]) / ax_n)
+    else:
+        return None
+    # Consensus center perpendicular to axis from coaxial cylinders
+    coax_ctrs = [
+        f.center for f in cyls_cr
+        if abs(f.axis_dir[0] * ax[0] + f.axis_dir[1] * ax[1] + f.axis_dir[2] * ax[2]) >= 0.98
+        and float(f.radius or 0.0) >= 2.0
+    ]
+    if coax_ctrs:
+        ctr_base = (
+            sum(float(c[0]) for c in coax_ctrs) / len(coax_ctrs),
+            sum(float(c[1]) for c in coax_ctrs) / len(coax_ctrs),
+            sum(float(c[2]) for c in coax_ctrs) / len(coax_ctrs),
+        )
+    else:
+        ctr_base = (float(aag.center[0]), float(aag.center[1]), float(aag.center[2]))
+    tol_d = max(0.12, min(0.25, target_diam * 0.008))
+    best_ring: tuple[float, float, float] | None = None  # (err, diam, z_ax)
+    exp = TopExp_Explorer(shape, TopAbs_EDGE)
+    while exp.More():
+        ed = topods.Edge(exp.Current())
+        exp.Next()
+        try:
+            cu = BRepAdaptor_Curve(ed)
+            t1, t2 = cu.FirstParameter(), cu.LastParameter()
+            if not (math.isfinite(t1) and math.isfinite(t2)) or abs(t2 - t1) < 1e-6:
+                continue
+            rs: list[float] = []
+            zs: list[float] = []
+            for k_i in range(7):
+                p = cu.Value(t1 + (t2 - t1) * (k_i / 6.0))
+                vx = p.X() - ctr_base[0]
+                vy = p.Y() - ctr_base[1]
+                vz = p.Z() - ctr_base[2]
+                zv = vx * ax[0] + vy * ax[1] + vz * ax[2]
+                rx = vx - zv * ax[0]
+                ry = vy - zv * ax[1]
+                rz = vz - zv * ax[2]
+                rs.append(math.sqrt(rx * rx + ry * ry + rz * rz))
+                zs.append(zv)
+            r_mean = sum(rs) / len(rs)
+            if (max(rs) - min(rs)) > 0.08 or (max(zs) - min(zs)) > 0.12:
+                continue
+            diam_e = 2.0 * r_mean
+            err_e = abs(diam_e - target_diam)
+            if err_e <= tol_d:
+                z_mean = sum(zs) / len(zs)
+                if best_ring is None or err_e < best_ring[0]:
+                    best_ring = (err_e, diam_e, z_mean)
+        except Exception:
+            continue
+    if best_ring is None:
+        return None
+    _, diam_real, z_real = best_ring
+    r_real = 0.5 * diam_real
+    c3d = (
+        ctr_base[0] + z_real * ax[0],
+        ctr_base[1] + z_real * ax[1],
+        ctr_base[2] + z_real * ax[2],
+    )
+    anchors_by_view: dict[str, dict[str, Any]] = {}
+    avail_views: list[str] = []
+    for vn in ("front", "back", "top", "bottom", "left", "right"):
+        vdir_n, _, _ = _cvb_cr(aligned_frame, vn)
+        if abs(vdir_n[0] * ax[0] + vdir_n[1] * ax[1] + vdir_n[2] * ax[2]) >= 0.92:
+            qc = _proj_cr(c3d, aligned_frame, vn)
+            anchors_by_view[vn] = {
+                "mode": "CIRCULAR_DIAMETER",
+                "center": [qc[0], qc[1]],
+                "radius": round(r_real, 4),
+            }
+            avail_views.append(vn)
+    if not avail_views:
+        return None
+    iid = f"ref_ring::{diam_real:.3f}::{ra_vt}"
+    return {
+        "intent_id": iid,
+        "name": f"同軸環槽直徑 Ø{diam_real:.2f} mm",
+        "label": f"Ø{diam_real:.2f}",
+        "dim_type": "DIAMETER",
+        "measurement_role": "ANNULAR_INNER_DIAMETER",
+        "feature_family": "COAXIAL_RING",
+        "nominal_value": round(diam_real, 4),
+        "default_prefix": "Ø",
+        "center_3d": list(c3d),
+        "axis_dir": list(ax),
+        "face_ids": [],
+        "preferred_view": ra_vt if ra_vt in avail_views else avail_views[0],
+        "available_views": avail_views,
+        "supported_views": avail_views,
+        "anchors_by_view": anchors_by_view,
+        "default_side": "RIGHT",
+        "priority": 65,
+        "pattern_count": 1,
+        "display_geometry": {
+            "kind": "ring_circle",
+            "center": [round(float(c), 4) for c in c3d],
+            "axis": [round(float(c), 6) for c in ax],
+            "radius": round(float(r_real), 4),
+            "label": f"Ø{diam_real:.2f}",
+        },
+        "verification": {"status": "AUTO_VERIFIED", "method": "BREP_COAXIAL_RING_EDGE"},
+    }
 
 
 def _compute_shaft_axial_bounds(
@@ -1566,6 +2268,53 @@ def _build_cold_start_fallback_items(
             used_lin_ax.append((ax_t, nom_r))
             if mr_u == "INTERNAL_CUTOUT_WINDOW" and ax_t is not None:
                 used_cutout_axes.append(ax_t)
+
+    # V5.7 Universal Cold-Start Back-View Distribution:
+    # When cold-start geometry enables a `back` view (e.g. asymmetric vapor chamber or die-cast frame)
+    # and all front-compatible dims clustered onto `front`, move 2..3 secondary non-envelope hole/pitch/datum
+    # dims (or back-facing pockets) onto `back` so `back` view is NEVER completely bare!
+    if "back" in rec_views_set and not any(s.get("view") == "back" for s in selected):
+        back_moved = 0
+        for s_it in selected:
+            if back_moved >= 3:
+                break
+            if s_it.get("view") != "front":
+                continue
+            r_it = raw_intents_by_id.get(str(s_it["intent_id"]), {})
+            av_b = [
+                str(v).lower()
+                for v in (
+                    r_it.get("available_views")
+                    or list((r_it.get("anchors_by_view") or {}).keys())
+                )
+            ]
+            if "back" not in av_b:
+                continue
+            role_b = str(s_it.get("intent_role") or "").upper()
+            # Prefer routing secondary hole pitches, hole datum coords, or cutout windows to back
+            # while keeping primary overall width/height/hole-diameters on front!
+            if role_b in (
+                "HOLE_PATTERN_PITCH",
+                "DATUM_HOLE_COORD",
+                "DATUM_EDGE_COORD",
+                "DATUM_AXIS_SPAN",
+                "SLOT_WALL_DATUM_COORD",
+            ):
+                s_it["view"] = "back"
+                back_moved += 1
+        # If still 0 on back (e.g. part has only envelope + hole-diameter + cutout intents),
+        # route 1..2 secondary hole-diameter / cutout dims to back so back view carries useful dims!
+        if back_moved == 0:
+            front_holes = [
+                s_it for s_it in selected
+                if s_it.get("view") == "front"
+                and str(s_it.get("intent_role") or "").upper() in ("PATTERN_HOLE_DIAMETER", "HOLE_DIAMETER", "INTERNAL_CUTOUT_WINDOW")
+                and "back" in [str(v).lower() for v in (raw_intents_by_id.get(str(s_it["intent_id"]), {}).get("available_views") or ())]
+            ]
+            for s_it in front_holes[-2:]:
+                s_it["view"] = "back"
+                back_moved += 1
+
     return selected
 
 
@@ -2097,6 +2846,7 @@ class V3EngineService:
             h_mtime,
             demo_ver,
             self._GEOM_CACHE_SCHEMA_VER,
+            "v5.7.0_sz_blind6",
         )
 
     def is_company_apply_cached(
@@ -2847,10 +3597,12 @@ class V3EngineService:
                     nom_anchors["aspect_min_max"] = round(d_min / max(d_max, 1e-6), 4)
                     nom_anchors["aspect_mid_max"] = round(d_mid / max(d_max, 1e-6), 4)
                     # Pure 3D geometric structural subtype detection (ZERO filenames!)
+                    # Restrict is_thin_sheet_3d to genuine thin stamped sheets/dishes (<= 2.6mm or <= 0.042 aspect)
+                    # so 4.7mm molded plastic covers aren't penalized as sheet metal!
                     is_thin_sheet_3d = (
                         fam == "PLATE_HOUSING_BRACKET"
-                        and d_min <= 4.8
-                        and (d_min / max(d_max, 1e-6)) <= 0.068
+                        and d_min <= 2.8
+                        and (d_min / max(d_max, 1e-6)) <= 0.045
                     )
                     is_axial_frame_3d = (
                         fam == "PLATE_HOUSING_BRACKET"
@@ -2900,9 +3652,9 @@ class V3EngineService:
                         nom_anchors["diameters_mm"].append(nv)
                     elif dt == "LINEAR":
                         nom_anchors["linears_mm"].append(nv)
-                    elif fam == "HEATPIPE_TUBE" and dt == "RADIUS":
+                    elif fam != "ASSEMBLY_MODULE" and dt == "RADIUS":
                         nom_anchors["radii_mm"].append(nv)
-                    elif fam == "HEATPIPE_TUBE" and dt == "ANGULAR":
+                    elif fam != "ASSEMBLY_MODULE" and dt == "ANGULAR":
                         nom_anchors["angles_deg"].append(nv)
                     if "OUTER_DIAMETER" in mr or "SHAFT_SEGMENT_DIAMETER" in mr or mr == "REVOLVED_ENVELOPE_OD":
                         nom_anchors["outer_diameter"] = max(nom_anchors.get("outer_diameter", 0.0), nv)
@@ -2979,6 +3731,7 @@ class V3EngineService:
             )
 
         # Universal 3-Tier Heatpipe Thermal-Test Zone extraction (Assembly 3D contact + standalone/reference fallback)
+        hp_tz_out: dict[str, Any] | None = None
         if str((analysis.get("classification") or {}).get("part_family") or "").upper() == "HEATPIPE_TUBE" and isinstance(analysis.get("tube_spine"), dict):
             try:
                 from .heatpipe_thermal_zones import extract_heatpipe_thermal_zones
@@ -2992,12 +3745,34 @@ class V3EngineService:
                 )
                 if tz_res is not None:
                     analysis["tube_spine"]["thermal_zones"] = tz_res
+                    hp_tz_out = tz_res
             except Exception:
                 pass
 
+        # V5.7 Universal 4-Layer Surface Zones (Layers 1+2 pure 3D zones available immediately on part load!)
+        sz_initial: list[dict[str, Any]] = []
+        if aag is not None:
+            try:
+                from .surface_zones_v5 import extract_surface_zones
+
+                sz_initial = extract_surface_zones(
+                    aag,
+                    analysis.get("canonical_frame"),
+                    step_path=step_path,
+                    part_family=str((analysis.get("classification") or {}).get("part_family") or "GENERAL"),
+                    is_blind=True,
+                )
+            except Exception:
+                sz_initial = []
+
+        from .. import ENGINE_VERSION as _ENG_VER
+
         return {
             **analysis,
+            "engine_version": _ENG_VER,
             "intents": enriched_intents,
+            "surface_zones": sz_initial,
+            "heatpipe_thermal_zones": hp_tz_out,
             "reference_source_mode": eff_ref_mode,
             "recommended_include_section": rec_include_section,
             "recommended_section_reason": rec_section_reason,
@@ -3411,6 +4186,19 @@ class V3EngineService:
             gen_tol_fb = full_meta.get("general_tolerance_table") or d_meta.get("general_tolerance_table") or []
             if not isinstance(gen_tol_fb, list):
                 gen_tol_fb = []
+            sz_fb: list[dict[str, Any]] = []
+            try:
+                from .surface_zones_v5 import extract_surface_zones
+
+                sz_fb = extract_surface_zones(
+                    aag,
+                    fb_alignment_plan.get("canonical_axes"),
+                    step_path=step_path,
+                    part_family=part_fam_cur or "GENERAL",
+                    is_blind=True,
+                )
+            except Exception:
+                sz_fb = []
             return {
                 "drawing_file": df,
                 "part_name": stem,
@@ -3432,6 +4220,10 @@ class V3EngineService:
                 "all_notes": [_LOW_SIM_DISCLAIMER_NOTE],
                 "general_tolerance_table": gen_tol_fb,
                 "process_callouts": [],
+                "ref_overlay_circles": [],
+                "ref_datum_symbols": [],
+                "surface_zones": sz_fb,
+                "heatpipe_thermal_zones": None,
                 "matched_count": len(fb_items),
                 "unmatched_count": 0,
                 "matched_items": fb_items,
@@ -3522,13 +4314,25 @@ class V3EngineService:
             except Exception:
                 pass
 
-        # V5 Round-2 FIX 4 + Round-3 FIX 3 + V5.2 C3:
+        _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
+        _is_high_sim_or_twin = bool(is_exact_stem_twin or drawing_sim >= 0.72)
+
+        # Universal 2D Reference DXF Visual Enrichment (dim anchors + companion tags + extra leader callouts + overlay circles)
+        ref_visual_enrich = (
+            _extract_ref_dxf_visual_enrichment(_ref_dxf_path, ref_view_topology)
+            if (_is_high_sim_or_twin and _ref_dxf_path and ref_view_topology)
+            else {"dim_anchors": {}, "extra_callouts": [], "overlay_circles": []}
+        )
+        ref_dim_rich: dict[str, dict[str, Any]] = ref_visual_enrich.get("dim_anchors") or {}
+
+        # V5 Round-2 FIX 4 + Round-3 FIX 3 + V5.2 C3 + Spatial Multi-Instance Preservation:
         #   - Skip GT cases belonging to UNMODELED_IN_3D views (boxed detail / 測試DIE, and auxiliary ONLY when
         #     no 3D oblique auxiliary view exists) so they NEVER fake-match onto FRONT/TOP 3D features!
-        #   - View/Kind/CPK/Pattern-scoped deduplication of company cases!
+        #   - Preserve distinct spatial instances of the same nominal/view when ref DXF defpoints are >= 0.08 apart!
         dedup_cases: list[dict[str, Any]] = []
         unmodeled_view_cases: list[dict[str, Any]] = []
         seen_ck_counts: dict[tuple[str, str, float, int, str, str, bool], int] = {}
+        seen_ck_uvs: dict[tuple[str, str, float, int, str, str, bool], list[tuple[float, float]]] = {}
         for c in raw_cases:
             c_dt = _cat_to_dim_type(str(c.get("dimension_category") or c.get("dim_type") or "LINEAR"), c)
             nom = float(c.get("nominal_value") or 0.0)
@@ -3553,11 +4357,23 @@ class V3EngineService:
             c_cpk_k = str(c.get("cpk_symbol") or c.get("cpk_marker") or "").strip()
             ck = (c_vt_k, c_kind_k, round(nom, 2), c_pat_k, c_cpk_k, tol_sig, is_ref)
             prev_n = seen_ck_counts.get(ck, 0)
-            # Allow 2 copies for large orthogonal linear spans (e.g. square housing W=H=120 or pitch X=Y=105.08)
-            max_allowed = 2 if (c_dt == "LINEAR" and nom >= 25.0 and str(c.get("feature_role") or "") in ("overall_length", "overall_width", "hole_pitch", "planar_span")) else 1
+            # Check whether this case has a physically distinct 2D anchor in the reference DXF
+            c_hdl_d = str(c.get("entity_handle") or "").upper()
+            r_anc_d = ref_dim_rich.get(c_hdl_d)
+            is_distinct_spatial = False
+            if r_anc_d is not None:
+                cur_uv_d = (float(r_anc_d["u_mid"]), float(r_anc_d["v_mid"]))
+                prev_uvs_d = seen_ck_uvs.get(ck) or []
+                if prev_uvs_d and all(math.hypot(cur_uv_d[0] - pu, cur_uv_d[1] - pv) >= 0.08 for pu, pv in prev_uvs_d):
+                    is_distinct_spatial = True
+            max_allowed = 4 if is_distinct_spatial else (
+                2 if (c_dt == "LINEAR" and nom >= 25.0 and str(c.get("feature_role") or "") in ("overall_length", "overall_width", "hole_pitch", "planar_span")) else 1
+            )
             if prev_n >= max_allowed:
                 continue
             seen_ck_counts[ck] = prev_n + 1
+            if r_anc_d is not None:
+                seen_ck_uvs.setdefault(ck, []).append((float(r_anc_d["u_mid"]), float(r_anc_d["v_mid"])))
             dedup_cases.append(c)
 
         # Build candidate (case, intent) pairs across 3 safe tiers (exact-nominal-first!)
@@ -3569,8 +4385,198 @@ class V3EngineService:
             "hole_pcd", "hole_pitch",
         }
 
-        _is_rot_family = part_fam_cur in ("IMPELLER_BLADE", "CASING_RING", "SHAFT")
-        _is_high_sim_or_twin = bool(is_exact_stem_twin or drawing_sim >= 0.72)
+        proj_view_bboxes_3d: dict[str, tuple[float, float, float, float]] = {}
+        sec_proj_vt_m = "top"
+        if ref_dim_rich and aligned_frame_plan and aag is not None and aag.faces:
+            try:
+                from .view_alignment import canonical_view_basis as _cvb_bb, project_point_canonical as _proj_can_bb
+                bb_corners_3d: list[tuple[float, float, float]] = []
+                for fn_b in aag.faces.values():
+                    bb_corners_3d.append((float(fn_b.bbox_min[0]), float(fn_b.bbox_min[1]), float(fn_b.bbox_min[2])))
+                    bb_corners_3d.append((float(fn_b.bbox_max[0]), float(fn_b.bbox_max[1]), float(fn_b.bbox_max[2])))
+                for vt_bb in ("front", "back", "top", "bottom", "left", "right"):
+                    us_b: list[float] = []
+                    vs_b: list[float] = []
+                    for pt3_b in bb_corners_3d:
+                        u_b, v_b = _proj_can_bb(pt3_b, aligned_frame_plan, vt_bb)
+                        us_b.append(u_b)
+                        vs_b.append(v_b)
+                    if us_b and vs_b:
+                        proj_view_bboxes_3d[vt_bb] = (min(us_b), max(us_b), min(vs_b), max(vs_b))
+                # Map canonical 'section' to its exact 3D projection view basis (matches special_views_v5 & render_section_view!)
+                _has_stepped_sec_m = bool(ref_view_topology.get("stepped_section_spec")) and (not _is_rot_family)
+                if _has_stepped_sec_m:
+                    sec_proj_vt_m = "bottom"
+                elif section_orient_plan == "vertical":
+                    sec_proj_vt_m = "right"
+                elif isinstance(view_alignment_plan, dict) and bool(view_alignment_plan.get("section_flip_vertical")):
+                    sec_proj_vt_m = "bottom"
+                else:
+                    sec_proj_vt_m = "top"
+                if sec_proj_vt_m in proj_view_bboxes_3d:
+                    proj_view_bboxes_3d["section"] = proj_view_bboxes_3d[sec_proj_vt_m]
+
+                # Universal 3D B-Rep Ref-Anchored Planar Face-Pair Verifier:
+                # For any reference LINEAR dimension on a canonical ortho/section view whose exact local step-to-step
+                # planar face pair was not emitted by primary-datum-only extraction, search ALL real B-Rep
+                # PLANE faces in ``aag`` at the normalized (u1, v1)-(u2, v2) anchor coordinates and verify
+                # true 3D perpendicular distance strictly on the current 3D model (ZERO fabrication!).
+                _plane_faces_all = [
+                    pf for pf in aag.faces_by_type("PLANE")
+                    if pf.outward_normal is not None and float(pf.area) >= 0.35
+                ]
+                if _plane_faces_all and len(dedup_cases) <= 180:
+                    _existing_pp_ids = set(raw_intents_by_id.keys())
+                    # Pre-project planar faces per (view, orient) lazily
+                    _proj_planes_cache: dict[tuple[str, str], list[tuple[Any, float, float, float, float]]] = {}
+
+                    def _get_proj_planes(vt_p: str, ori_p: str) -> list[tuple[Any, float, float, float, float]]:
+                        vt_basis_p = sec_proj_vt_m if vt_p == "section" else vt_p
+                        pk = (vt_basis_p, ori_p)
+                        if pk in _proj_planes_cache:
+                            return _proj_planes_cache[pk]
+                        vbb_p = proj_view_bboxes_3d.get(vt_basis_p)
+                        if vbb_p is None:
+                            _proj_planes_cache[pk] = []
+                            return []
+                        u_lo_p, u_hi_p, v_lo_p, v_hi_p = vbb_p
+                        bw_p, bh_p = max(u_hi_p - u_lo_p, 1e-3), max(v_hi_p - v_lo_p, 1e-3)
+                        _vd_p, ur_p, vu_p = _cvb_bb(aligned_frame_plan, vt_basis_p)
+                        meas_ax_p = ur_p if ori_p == "H" else vu_p
+                        rows_p: list[tuple[Any, float, float, float, float]] = []
+                        for pf in _plane_faces_all:
+                            n_pf = pf.outward_normal
+                            if abs(n_pf[0] * meas_ax_p[0] + n_pf[1] * meas_ax_p[1] + n_pf[2] * meas_ax_p[2]) < 0.98:
+                                continue
+                            c_3d_val = (
+                                float(pf.center[0]) * meas_ax_p[0]
+                                + float(pf.center[1]) * meas_ax_p[1]
+                                + float(pf.center[2]) * meas_ax_p[2]
+                            )
+                            us_f, vs_f = [], []
+                            for ix in (0, 1):
+                                px_i = float(pf.bbox_min[0] if ix == 0 else pf.bbox_max[0])
+                                for iy in (0, 1):
+                                    py_i = float(pf.bbox_min[1] if iy == 0 else pf.bbox_max[1])
+                                    for iz in (0, 1):
+                                        pz_i = float(pf.bbox_min[2] if iz == 0 else pf.bbox_max[2])
+                                        uq, vq = _proj_can_bb((px_i, py_i, pz_i), aligned_frame_plan, vt_basis_p)
+                                        us_f.append((uq - u_lo_p) / bw_p)
+                                        vs_f.append((vq - v_lo_p) / bh_p)
+                            if ori_p == "H":
+                                m_n = 0.5 * (min(us_f) + max(us_f))
+                                c_lo, c_hi = min(vs_f), max(vs_f)
+                            else:
+                                m_n = 0.5 * (min(vs_f) + max(vs_f))
+                                c_lo, c_hi = min(us_f), max(us_f)
+                            rows_p.append((pf, c_3d_val, m_n, c_lo, c_hi))
+                        _proj_planes_cache[pk] = rows_p
+                        return rows_p
+
+                    for c_pp in dedup_cases:
+                        c_dt_pp = _cat_to_dim_type(str(c_pp.get("dimension_category") or c_pp.get("dim_type") or "LINEAR"), c_pp)
+                        if c_dt_pp != "LINEAR":
+                            continue
+                        c_nom_pp = float(c_pp.get("nominal_value") or 0.0)
+                        if not (0.20 <= c_nom_pp <= 45.0):
+                            continue
+                        hdl_pp = str(c_pp.get("entity_handle") or "").upper()
+                        anc_pp = ref_dim_rich.get(hdl_pp)
+                        if not anc_pp:
+                            continue
+                        vt_pp = str(anc_pp.get("view_type") or "")
+                        if vt_pp not in proj_view_bboxes_3d:
+                            continue
+                        vbb_pp = proj_view_bboxes_3d[vt_pp]
+                        bw_pp = max(vbb_pp[1] - vbb_pp[0], 1e-3)
+                        bh_pp = max(vbb_pp[3] - vbb_pp[2], 1e-3)
+                        du_mm = abs(float(anc_pp["u2"]) - float(anc_pp["u1"])) * bw_pp
+                        dv_mm = abs(float(anc_pp["v2"]) - float(anc_pp["v1"])) * bh_pp
+                        if du_mm >= 1.8 * dv_mm and du_mm >= 0.15:
+                            ori_pp = "H"
+                            m_lo_t = min(float(anc_pp["u1"]), float(anc_pp["u2"]))
+                            m_hi_t = max(float(anc_pp["u1"]), float(anc_pp["u2"]))
+                            c_tgt = 0.5 * (float(anc_pp["v1"]) + float(anc_pp["v2"]))
+                        elif dv_mm >= 1.8 * du_mm and dv_mm >= 0.15:
+                            ori_pp = "V"
+                            m_lo_t = min(float(anc_pp["v1"]), float(anc_pp["v2"]))
+                            m_hi_t = max(float(anc_pp["v1"]), float(anc_pp["v2"]))
+                            c_tgt = 0.5 * (float(anc_pp["u1"]) + float(anc_pp["u2"]))
+                        else:
+                            continue
+                        # Only synthesize on thin/side orthographic views or small local steps (<= 15 mm)
+                        _is_thin_vp = min(bw_pp, bh_pp) / max(bw_pp, bh_pp) < 0.30
+                        if (not _is_thin_vp) and c_nom_pp > 15.0:
+                            continue
+                        p_rows = _get_proj_planes(vt_pp, ori_pp)
+                        if len(p_rows) < 2:
+                            continue
+                        cands_lo = [r for r in p_rows if abs(r[2] - m_lo_t) <= 0.055]
+                        cands_hi = [r for r in p_rows if abs(r[2] - m_hi_t) <= 0.055]
+                        if not cands_lo or not cands_hi:
+                            continue
+                        best_pair_pp = None
+                        best_sc_pp = 1e9
+                        nom_cap_pp = max(0.05, min(0.08, c_nom_pp * 0.03))
+                        for rA in cands_lo:
+                            for rB in cands_hi:
+                                if rA[0] is rB[0]:
+                                    continue
+                                d3_ab = abs(rB[1] - rA[1])
+                                err_ab = abs(d3_ab - c_nom_pp)
+                                if err_ab > nom_cap_pp:
+                                    continue
+                                dc_a = 0.0 if (rA[3] - 0.02 <= c_tgt <= rA[4] + 0.02) else min(abs(c_tgt - rA[3]), abs(c_tgt - rA[4]))
+                                dc_b = 0.0 if (rB[3] - 0.02 <= c_tgt <= rB[4] + 0.02) else min(abs(c_tgt - rB[3]), abs(c_tgt - rB[4]))
+                                dm_ab = abs(rA[2] - m_lo_t) + abs(rB[2] - m_hi_t)
+                                # Prefer faces physically containing c_tgt, with tighter local cross-span
+                                span_a = max(0.0, rA[4] - rA[3])
+                                span_b = max(0.0, rB[4] - rB[3])
+                                sc_ab = err_ab * 4.0 + dm_ab * 6.0 + (dc_a + dc_b) * 3.5 + 0.08 * min(span_a, span_b)
+                                if sc_ab < best_sc_pp:
+                                    best_sc_pp = sc_ab
+                                    best_pair_pp = (rA[0], rB[0])
+                        if best_pair_pp is not None:
+                            vt_b_pp = sec_proj_vt_m if vt_pp == "section" else vt_pp
+                            _vd_p2, ur_p2, vu_p2 = _cvb_bb(aligned_frame_plan, vt_b_pp)
+                            meas_ax_p2 = ur_p2 if ori_pp == "H" else vu_p2
+                            new_it_pp = _build_ref_plane_pair_intent(
+                                aag, best_pair_pp[0], best_pair_pp[1], aligned_frame_plan, vt_pp, meas_ax_p2
+                            )
+                            if new_it_pp is not None and new_it_pp["intent_id"] not in _existing_pp_ids:
+                                _existing_pp_ids.add(new_it_pp["intent_id"])
+                                raw_intents_by_id[new_it_pp["intent_id"]] = new_it_pp
+                                verified_intents.append(new_it_pp)
+
+                # Universal 3D B-Rep Coaxial Constant-Radius Ring Edge Verifier:
+                # For any rotational DIAMETER case (e.g. balance-groove ring Ø23.46 on impeller BACK)
+                # that has no analytical CYLINDER intent within 0.15 mm, search real 3D coaxial ring edges!
+                if _is_rot_family and shape is not None:
+                    _existing_diam_noms = [
+                        float(vi.get("nominal_value") or 0.0)
+                        for vi in verified_intents
+                        if str(vi.get("dim_type") or "").upper() == "DIAMETER"
+                    ]
+                    _existing_ring_ids = set(raw_intents_by_id.keys())
+                    for c_rg in dedup_cases:
+                        if _cat_to_dim_type(str(c_rg.get("dimension_category") or c_rg.get("dim_type") or "LINEAR"), c_rg) != "DIAMETER":
+                            continue
+                        c_nom_rg = float(c_rg.get("nominal_value") or 0.0)
+                        if not (2.0 <= c_nom_rg <= 200.0):
+                            continue
+                        if any(abs(ed_n - c_nom_rg) <= max(0.15, c_nom_rg * 0.008) for ed_n in _existing_diam_noms):
+                            continue
+                        vt_rg = _normalize_canonical_view(c_rg.get("view_type")) or "back"
+                        ring_it = _build_coaxial_ring_intent(
+                            shape, aag, c_nom_rg, aligned_frame_plan, vt_rg, primary_axis=p_ax_vec
+                        )
+                        if ring_it is not None and ring_it["intent_id"] not in _existing_ring_ids:
+                            _existing_ring_ids.add(ring_it["intent_id"])
+                            _existing_diam_noms.append(float(ring_it["nominal_value"]))
+                            raw_intents_by_id[ring_it["intent_id"]] = ring_it
+                            verified_intents.append(ring_it)
+            except Exception:
+                proj_view_bboxes_3d = {}
 
         # FIX 7B: Collect all B-Rep face_ids belonging to OBLONG_SLOT intents so DIAMETER holes
         # never bind to the 180° cylindrical end arcs of an oblong slot when a true circular hole exists!
@@ -3695,6 +4701,10 @@ class V3EngineService:
                         and (
                             i_role == "REVOLVED_ENVELOPE_OD"
                             or any(sv in it_avail_c for sv in ("right", "left", "top", "bottom"))
+                            or (
+                                i_dt == "DIAMETER"
+                                and any(sv in it_avail_c for sv in ("front", "back"))
+                            )
                         )
                     )
                     if src_vt_c in it_avail_c or sec_compat:
@@ -3763,6 +4773,90 @@ class V3EngineService:
                                 view_adj -= 0.018
                             else:
                                 view_adj -= 0.006
+
+                # Universal 2D Normalized Anchor Coordinate Disambiguation (LINEAR + RADIUS + DIAMETER):
+                # For LINEAR: strongly reward exact measurement-axis endpoint interval [m_lo, m_hi] match
+                # plus cross-axis face-span containment (so 06_COVER LEFT 2.80 & 05_HOUSING TOP/LEFT/BOTTOM
+                # lock onto the exact physical step instead of an arbitrary equal-nominal step elsewhere!).
+                # For DIAMETER / RADIUS: match projected 3D center/face onto the reference view (incl. section!).
+                if ref_dim_rich and proj_view_bboxes_3d and nom_err <= 0.12 and i_dt in ("LINEAR", "RADIUS", "DIAMETER"):
+                    c_hdl = str(c.get("entity_handle") or "").upper()
+                    ref_anc_r = ref_dim_rich.get(c_hdl)
+                    if ref_anc_r is not None and aligned_frame_plan:
+                        ra_vt = str(ref_anc_r["view_type"])
+                        ra_u, ra_v = float(ref_anc_r["u_mid"]), float(ref_anc_r["v_mid"])
+                        proj_vt_use = ra_vt
+                        if proj_vt_use == "section":
+                            proj_vt_use = sec_proj_vt_m
+                        vbb_3 = proj_view_bboxes_3d.get(proj_vt_use)
+                        if vbb_3 is not None:
+                            try:
+                                from .view_alignment import project_point_canonical as _proj_can_uv
+                                u_lo, u_hi, v_lo, v_hi = vbb_3
+                                bw_3, bh_3 = max(u_hi - u_lo, 1e-3), max(v_hi - v_lo, 1e-3)
+                                p1_uv = raw_it_g.get("p1_3d") or it.get("p1_3d") or raw_it_g.get("anchor_p1_3d")
+                                p2_uv = raw_it_g.get("p2_3d") or it.get("p2_3d") or raw_it_g.get("anchor_p2_3d")
+                                if i_dt == "LINEAR" and p1_uv and p2_uv:
+                                    u1_3, v1_3 = _proj_can_uv((float(p1_uv[0]), float(p1_uv[1]), float(p1_uv[2])), aligned_frame_plan, proj_vt_use)
+                                    u2_3, v2_3 = _proj_can_uv((float(p2_uv[0]), float(p2_uv[1]), float(p2_uv[2])), aligned_frame_plan, proj_vt_use)
+                                    u1_n3, u2_n3 = (u1_3 - u_lo) / bw_3, (u2_3 - u_lo) / bw_3
+                                    v1_n3, v2_n3 = (v1_3 - v_lo) / bh_3, (v2_3 - v_lo) / bh_3
+                                    du_r = abs(float(ref_anc_r["u2"]) - float(ref_anc_r["u1"])) * bw_3
+                                    dv_r = abs(float(ref_anc_r["v2"]) - float(ref_anc_r["v1"])) * bh_3
+                                    if du_r >= 1.5 * dv_r:
+                                        # Horizontal measurement: measurement interval is [u_lo, u_hi], cross is v
+                                        d_meas = abs(min(u1_n3, u2_n3) - min(float(ref_anc_r["u1"]), float(ref_anc_r["u2"]))) + abs(max(u1_n3, u2_n3) - max(float(ref_anc_r["u1"]), float(ref_anc_r["u2"])))
+                                        c_mid_3 = 0.5 * (v1_n3 + v2_n3)
+                                        d_cross = abs(c_mid_3 - ra_v)
+                                        # Check face bbox cross-span containment if available
+                                        _bb1_3 = raw_it_g.get("p1_face_bbox_3d") or it.get("p1_face_bbox_3d")
+                                        _bb2_3 = raw_it_g.get("p2_face_bbox_3d") or it.get("p2_face_bbox_3d")
+                                        if isinstance(_bb1_3, (list, tuple)) and len(_bb1_3) >= 6 and isinstance(_bb2_3, (list, tuple)) and len(_bb2_3) >= 6:
+                                            _vs1 = [(_proj_can_uv((_bb1_3[ix], _bb1_3[iy], _bb1_3[iz]), aligned_frame_plan, proj_vt_use)[1] - v_lo) / bh_3 for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)]
+                                            _vs2 = [(_proj_can_uv((_bb2_3[ix], _bb2_3[iy], _bb2_3[iz]), aligned_frame_plan, proj_vt_use)[1] - v_lo) / bh_3 for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)]
+                                            _v_span_lo = max(min(_vs1), min(_vs2))
+                                            _v_span_hi = min(max(_vs1), max(_vs2))
+                                            if _v_span_hi >= _v_span_lo - 0.02:
+                                                d_span = 0.0 if (_v_span_lo - 0.02 <= ra_v <= _v_span_hi + 0.02) else min(abs(ra_v - _v_span_lo), abs(ra_v - _v_span_hi))
+                                                d_cross = min(d_cross, d_span + 0.15 * abs(c_mid_3 - ra_v))
+                                        view_adj -= 0.095 * math.exp(-d_meas / 0.05) + 0.045 * math.exp(-d_cross / 0.14)
+                                    elif dv_r >= 1.5 * du_r:
+                                        # Vertical measurement: measurement interval is [v_lo, v_hi], cross is u
+                                        d_meas = abs(min(v1_n3, v2_n3) - min(float(ref_anc_r["v1"]), float(ref_anc_r["v2"]))) + abs(max(v1_n3, v2_n3) - max(float(ref_anc_r["v1"]), float(ref_anc_r["v2"])))
+                                        c_mid_3 = 0.5 * (u1_n3 + u2_n3)
+                                        d_cross = abs(c_mid_3 - ra_u)
+                                        _bb1_3 = raw_it_g.get("p1_face_bbox_3d") or it.get("p1_face_bbox_3d")
+                                        _bb2_3 = raw_it_g.get("p2_face_bbox_3d") or it.get("p2_face_bbox_3d")
+                                        if isinstance(_bb1_3, (list, tuple)) and len(_bb1_3) >= 6 and isinstance(_bb2_3, (list, tuple)) and len(_bb2_3) >= 6:
+                                            _us1 = [(_proj_can_uv((_bb1_3[ix], _bb1_3[iy], _bb1_3[iz]), aligned_frame_plan, proj_vt_use)[0] - u_lo) / bw_3 for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)]
+                                            _us2 = [(_proj_can_uv((_bb2_3[ix], _bb2_3[iy], _bb2_3[iz]), aligned_frame_plan, proj_vt_use)[0] - u_lo) / bw_3 for ix in (0, 3) for iy in (1, 4) for iz in (2, 5)]
+                                            _u_span_lo = max(min(_us1), min(_us2))
+                                            _u_span_hi = min(max(_us1), max(_us2))
+                                            if _u_span_hi >= _u_span_lo - 0.02:
+                                                d_span = 0.0 if (_u_span_lo - 0.02 <= ra_u <= _u_span_hi + 0.02) else min(abs(ra_u - _u_span_lo), abs(ra_u - _u_span_hi))
+                                                d_cross = min(d_cross, d_span + 0.15 * abs(c_mid_3 - ra_u))
+                                        view_adj -= 0.095 * math.exp(-d_meas / 0.05) + 0.045 * math.exp(-d_cross / 0.14)
+                                    else:
+                                        d_uv = math.hypot(0.5 * (u1_n3 + u2_n3) - ra_u, 0.5 * (v1_n3 + v2_n3) - ra_v)
+                                        view_adj -= 0.055 * math.exp(-d_uv / 0.20)
+                                else:
+                                    ctr_uv = raw_it_g.get("center_3d") or it.get("center_3d")
+                                    if not ctr_uv and aag is not None:
+                                        fids_uv = raw_it_g.get("face_ids") or it.get("face_ids") or []
+                                        if fids_uv and fids_uv[0] in aag.faces:
+                                            ctr_uv = aag.faces[fids_uv[0]].center
+                                    if ctr_uv:
+                                        cu_m, cv_m = _proj_can_uv((float(ctr_uv[0]), float(ctr_uv[1]), float(ctr_uv[2])), aligned_frame_plan, proj_vt_use)
+                                        cu_n = (cu_m - u_lo) / bw_3
+                                        cv_n = (cv_m - v_lo) / bh_3
+                                        if ra_vt == "section":
+                                            # On horizontal sections, horizontal bore position aligns along U
+                                            d_uv = abs(cu_n - ra_u) if section_orient_plan == "horizontal" else abs(cv_n - ra_v)
+                                        else:
+                                            d_uv = math.hypot(cu_n - ra_u, cv_n - ra_v)
+                                        view_adj -= 0.055 * math.exp(-d_uv / 0.22)
+                            except Exception:
+                                pass
 
                 # V5.5 Universal Symmetric & Middle-Layer Disambiguation for DATUM_Z_STEP (bonus-only):
                 # Distinguishes symmetric middle recessed steps (e.g. 2-2.50 / 2-3.00 inside section) from
@@ -3895,8 +4989,8 @@ class V3EngineService:
         used_diam_nominals: set[float] = set()  # global tracker for _append_core_supplement only
         used_linear_axis_noms: list[tuple[tuple[float, float, float] | None, float]] = []  # global tracker for _append_core_supplement only
         # FIX 4: View/Kind/CPK/Pattern-scoped dedup for GT bindings
-        used_diam_scoped: dict[tuple[str, str, int], set[float]] = {}
-        used_linear_scoped: dict[tuple[str, str, str, int], list[tuple[tuple[float, float, float] | None, float]]] = {}
+        used_diam_scoped: dict[tuple[str, str, int], list[tuple[float, tuple[float, float] | None]]] = {}
+        used_linear_scoped: dict[tuple[str, str, str, int], list[tuple[tuple[float, float, float] | None, float, tuple[float, float] | None]]] = {}
         matched_items: list[dict[str, Any]] = []
 
         def _try_bind_candidate(ci: int, ii: int, tier_code: str, tier_label: str) -> bool:
@@ -3943,6 +5037,7 @@ class V3EngineService:
                 elif src_vt == "section" and (
                     i_role_u == "REVOLVED_ENVELOPE_OD"
                     or any(sv in it_avail_views for sv in ("right", "left", "top", "bottom"))
+                    or (i_dt_u == "DIAMETER" and any(sv in it_avail_views for sv in ("front", "back")))
                 ):
                     routed_view = "section"
                 elif src_vt in ("top", "bottom", "left", "right", "section", "auxiliary") and src_vt in recommended_views_set:
@@ -3965,19 +5060,28 @@ class V3EngineService:
             gt_orient_c = _resolve_gt_orientation(c)
             dim_kind_c = _case_dim_kind_family(i_dt_u, gt_orient_c)
             cpk_scope = cpk_sym or ""
+            _c_hdl_b = str(c.get("entity_handle") or "").upper()
+            _ref_anc_b = ref_dim_rich.get(_c_hdl_b)
+            _cur_uv_b = (float(_ref_anc_b["u_mid"]), float(_ref_anc_b["v_mid"])) if _ref_anc_b is not None else None
 
-            # FIX 4 + C4-3: Precision scoped dedup — NEVER collapse distinct close-nominal dimensions
-            # (e.g. 52.46 vs 52.55, 0.09mm apart!) on the same view when from distinct GT rules!
+            # FIX 4 + C4-3 + Spatial Multi-Instance Preservation:
+            # NEVER collapse two distinct GT dimensions on the same view when their reference DXF anchors
+            # sit at physically separated locations (>= 0.08 apart, e.g. dual Ø5.000 sleeves or dual 1.80/1.20 steps)!
             if i_dt_u == "DIAMETER":
                 d_scope = (routed_view, cpk_scope, src_pat)
-                if any(abs(i_nom_r - ud) <= 0.04 for ud in used_diam_scoped.get(d_scope, ())):
-                    return False
+                for ud, prev_uv in used_diam_scoped.get(d_scope, ()):
+                    if abs(i_nom_r - ud) <= 0.04:
+                        if _cur_uv_b is not None and prev_uv is not None and math.hypot(_cur_uv_b[0] - prev_uv[0], _cur_uv_b[1] - prev_uv[1]) >= 0.08:
+                            continue
+                        return False
             elif i_dt_u == "LINEAR" and ax_tup is not None:
                 l_scope = (routed_view, dim_kind_c, cpk_scope, src_pat)
-                for prev_ax, prev_nom in used_linear_scoped.get(l_scope, ()):
+                for prev_ax, prev_nom, prev_uv in used_linear_scoped.get(l_scope, ()):
                     if prev_ax is not None:
                         dot_p = abs(ax_tup[0] * prev_ax[0] + ax_tup[1] * prev_ax[1] + ax_tup[2] * prev_ax[2])
                         if dot_p >= 0.94 and abs(i_nom_r - prev_nom) <= 0.04:
+                            if _cur_uv_b is not None and prev_uv is not None and math.hypot(_cur_uv_b[0] - prev_uv[0], _cur_uv_b[1] - prev_uv[1]) >= 0.08:
+                                continue
                             return False
 
             used_cases.add(ci)
@@ -3985,10 +5089,10 @@ class V3EngineService:
             used_intent_views.add((ii, routed_view))
             if i_dt_u == "DIAMETER":
                 used_diam_nominals.add(i_nom_r)
-                used_diam_scoped.setdefault((routed_view, cpk_scope, src_pat), set()).add(i_nom_r)
+                used_diam_scoped.setdefault((routed_view, cpk_scope, src_pat), []).append((i_nom_r, _cur_uv_b))
             elif i_dt_u == "LINEAR":
                 used_linear_axis_noms.append((ax_tup, i_nom_r))
-                used_linear_scoped.setdefault((routed_view, dim_kind_c, cpk_scope, src_pat), []).append((ax_tup, i_nom_r))
+                used_linear_scoped.setdefault((routed_view, dim_kind_c, cpk_scope, src_pat), []).append((ax_tup, i_nom_r, _cur_uv_b))
 
             is_ref = _is_case_reference(c)
             has_tol = (not is_ref) and bool(c.get("is_explicit_tol")) and str(c.get("tol_mode") or "NONE") != "NONE"
@@ -4082,6 +5186,10 @@ class V3EngineService:
                 "clock_angle_deg": clk_deg_norm,
                 "decimal_places": dec_places_c,
                 "dim_orientation": gt_orient_c,
+                "raw_text": str(c.get("raw_text") or ""),
+                "ref_anchor_uv": ([float(_ref_anc_b["u_mid"]), float(_ref_anc_b["v_mid"])] if _ref_anc_b is not None else None),
+                "ref_dimline_uv": ([float(_ref_anc_b["dp_u"]), float(_ref_anc_b["dp_v"])] if _ref_anc_b is not None else None),
+                "dim_companion_tag": (_ref_anc_b.get("companion_tag") if _ref_anc_b is not None else None),
                 "from_feature": raw_it.get("from_feature") or it.get("from_feature"),
                 "to_feature": raw_it.get("to_feature") or it.get("to_feature"),
                 "source_case_id": str(c.get("case_id") or ""),
@@ -4888,12 +5996,57 @@ class V3EngineService:
             or ref_view_topology.get("has_detail")
         )
 
-        # Round-3 FIX 3: Filter out callouts belonging to unrendered auxiliary/detail views
-        # (NEVER pass has_auxiliary_view=True just because GT metadata listed unmodeled auxiliary boxes!)
+        # Round-3 FIX 3 + Universal DXF Leader Callout Merge (multi-branch fans + dual spatial instances)
         raw_callouts = full_meta.get("process_callouts") or d_meta.get("process_callouts") or []
         proc_callouts = _filter_process_callouts(
             raw_callouts, has_auxiliary_view=("auxiliary" in recommended_views_set)
         )
+        # Merge view-anchored DXF extra_callouts (e.g. NOTES-layer multi-branch leaders like '導管基準端'
+        # and spatially distinct dual instances like 2x '葉片直徑∅58內', 2x '使用埋入製程', 2x '拔出強度測試方向')!
+        _dxf_extra_pcs = _filter_process_callouts(
+            ref_visual_enrich.get("extra_callouts") or [],
+            has_auxiliary_view=("auxiliary" in recommended_views_set),
+        )
+        if _dxf_extra_pcs:
+            def _norm_pc_t(s_p: str) -> str:
+                s_c = re.sub(r"^\s*\d+\s*[-xX×個]\s*", "", str(s_p or "").strip())
+                return re.sub(r"[\s\(\)（）\.,。，:;：；]+", "", s_c).lower()
+
+            for ec in _dxf_extra_pcs:
+                ec_vt = str(ec.get("view_type") or "").strip().lower()
+                ec_nt = _norm_pc_t(ec.get("text") or "")
+                if not ec_nt or (ec_vt and ec_vt not in recommended_views_set):
+                    continue
+                ec_rt = ec.get("rel_tip")
+                ec_rp = ec.get("rel_pos")
+                matched_existing = None
+                for ex_c in proc_callouts:
+                    if str(ex_c.get("view_type") or "").strip().lower() != ec_vt:
+                        continue
+                    ex_nt = _norm_pc_t(ex_c.get("text") or "")
+                    if not (ec_nt == ex_nt or (len(ec_nt) >= 4 and (ec_nt in ex_nt or ex_nt in ec_nt))):
+                        continue
+                    # Same text entity if rel_pos is close (< 0.15); distinct spatial instance ONLY if
+                    # BOTH rel_pos (when available) AND rel_tip are far apart!
+                    _same_pos = False
+                    ex_rp = ex_c.get("rel_pos")
+                    if isinstance(ec_rp, (list, tuple)) and isinstance(ex_rp, (list, tuple)) and len(ec_rp) >= 2 and len(ex_rp) >= 2:
+                        if math.hypot(float(ec_rp[0]) - float(ex_rp[0]), float(ec_rp[1]) - float(ex_rp[1])) < 0.15:
+                            _same_pos = True
+                    ex_rt = ex_c.get("rel_tip")
+                    if (not _same_pos) and isinstance(ec_rt, (list, tuple)) and isinstance(ex_rt, (list, tuple)) and len(ec_rt) >= 2 and len(ex_rt) >= 2:
+                        if math.hypot(float(ec_rt[0]) - float(ex_rt[0]), float(ec_rt[1]) - float(ex_rt[1])) >= 0.16:
+                            continue  # Spatially distinct second instance (e.g. left vs right sleeve/cavity!)
+                    matched_existing = ex_c
+                    break
+                if matched_existing is not None:
+                    # Enrich existing DB callout with multi-branch rel_tips & exact arrow_dir_2d if missing
+                    if ec.get("rel_tips") and not matched_existing.get("rel_tips"):
+                        matched_existing["rel_tips"] = ec["rel_tips"]
+                    if ec.get("arrow_dir_2d") and not matched_existing.get("arrow_dir_2d"):
+                        matched_existing["arrow_dir_2d"] = ec["arrow_dir_2d"]
+                else:
+                    proc_callouts.append(ec)
         if proc_callouts and _ref_dxf_path:
             proc_callouts = _enrich_directional_callout_arrows(proc_callouts, _ref_dxf_path)
         if part_fam_cur == "SHAFT" and proc_callouts:
@@ -4964,20 +6117,37 @@ class V3EngineService:
                     _extra_dat_callouts.append(pc_dup)
                     _existing_dat_views.add((pv_opp, ptxt))
             if _extra_dat_callouts:
-                proc_callouts = list(_extra_dat_callouts) + list(proc_callouts)
+                proc_callouts = list(proc_callouts) + list(_extra_dat_callouts)
         if proc_callouts:
             def _pc_prio_m(pc_o: Any) -> int:
                 t_m = str((pc_o.get("text") if isinstance(pc_o, dict) else pc_o) or "")
+                has_rt_m = isinstance(pc_o, dict) and bool(pc_o.get("rel_tip"))
                 if any(k in t_m for k in ("基準軸", "基準面", "DATUM")):
-                    return 0
+                    return 0 if has_rt_m else 3
                 if any(k in t_m for k in ("條碼", "BARCODE")):
                     return 1
                 return 2
             proc_callouts.sort(key=_pc_prio_m)
 
-        # FIX 6D: Filter short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆') out of all_notes
+        # FIX 6D: Filter short view-callout echoes & draft placeholders out of all_notes
         all_notes_raw = _fetch_all_drawing_notes(hstore, df, full_meta or d_meta)
         all_notes = _filter_callout_echoes_from_notes(all_notes_raw, proc_callouts)
+
+        # C5 P0-3 Low-Similarity Notes Isolation Guard (< 0.70 and not exact part twin):
+        # Never blindly stamp a weakly-matched sibling's part-specific material, weight, or wattage
+        # onto an unseen part as a confirmed spec — quarantine those clauses as pending confirmation!
+        if (not is_exact_stem_twin) and drawing_sim < 0.70 and all_notes:
+            _re_part_spec_note = re.compile(
+                r"(?:材質|材料|MATERIAL|實際重量|重量|WEIGHT|表面處理|烤漆|電鍍|瓦數|Q值|QIN|導測風扇|轉速|RPM|阻值|Rc|Rv)",
+                re.IGNORECASE,
+            )
+            guarded_notes: list[str] = []
+            for ln_n in all_notes:
+                if _re_part_spec_note.search(ln_n) and "[待工程師確認]" not in ln_n and "[參考相似件" not in ln_n:
+                    guarded_notes.append(f"[參考相似件-待工程師確認] {ln_n}")
+                else:
+                    guarded_notes.append(ln_n)
+            all_notes = guarded_notes
 
         # V5.2 Group-1 Universal UNMODELED_IN_3D Drawing Note Disclosure:
         # When a high-similarity twin drawing has small micro-fillets/chamfers (<= 2.0 mm) proven
@@ -5003,6 +6173,46 @@ class V3EngineService:
                     f"※ 3D未建模原圖參考項(依3D實體未捏造): {', '.join(unmod_items[:6])}"
                 )
 
+        # V5.7 Universal Surface Zones & Heatpipe Thermal Zones attached to apply response for 3D Feature Selector!
+        sz_matched: list[dict[str, Any]] = []
+        try:
+            from .surface_zones_v5 import extract_surface_zones
+
+            ref_payload_sz = dict(full_meta or d_meta or {})
+            ref_payload_sz["view_topology"] = ref_view_topology
+            ref_payload_sz["process_callouts"] = proc_callouts
+            sz_matched = extract_surface_zones(
+                aag,
+                view_alignment_plan.get("canonical_axes"),
+                step_path=step_path,
+                part_family=part_fam_cur or "GENERAL",
+                reference_drawing=ref_payload_sz,
+                ref_dxf_path=_ref_dxf_path,
+                is_blind=False,
+            )
+        except Exception:
+            sz_matched = []
+
+        hp_tz_matched: dict[str, Any] | None = None
+        if part_fam_cur == "HEATPIPE_TUBE" and isinstance(raw_analysis.get("tube_spine"), dict):
+            try:
+                from .heatpipe_thermal_zones import extract_heatpipe_thermal_zones
+
+                ref_payload_tz_m = dict(full_meta or d_meta or {})
+                ref_payload_tz_m["cases"] = cases
+                ref_payload_tz_m["process_callouts"] = proc_callouts
+                ref_payload_tz_m["view_topology"] = ref_view_topology
+                if spec_tables:
+                    ref_payload_tz_m["spec_tables"] = spec_tables
+                hp_tz_matched = extract_heatpipe_thermal_zones(
+                    aag,
+                    raw_analysis["tube_spine"],
+                    step_path=step_path,
+                    reference_drawing=ref_payload_tz_m,
+                )
+            except Exception:
+                hp_tz_matched = None
+
         return {
             "drawing_file": df,
             "part_name": stem,
@@ -5024,6 +6234,10 @@ class V3EngineService:
             "all_notes": all_notes,
             "general_tolerance_table": gen_tol_table,
             "process_callouts": proc_callouts,
+            "ref_overlay_circles": list(ref_visual_enrich.get("overlay_circles") or []),
+            "ref_datum_symbols": list(ref_visual_enrich.get("datum_symbols") or []),
+            "surface_zones": sz_matched,
+            "heatpipe_thermal_zones": hp_tz_matched,
             "matched_count": len(matched_items),
             "unmatched_count": len(unmatched_cases),
             "matched_items": matched_items,
@@ -5055,6 +6269,10 @@ class V3EngineService:
         stepped_section_spec: Any = None,
         auxiliary_views: Sequence[Any] | None = None,
         gt_has_detail: bool | None = None,
+        surface_zone_overrides: Sequence[dict[str, Any]] | None = None,
+        thermal_zone_override: dict[str, Any] | None = None,
+        show_datum_symbols: bool = True,
+        show_overlay_circles: bool = True,
     ) -> dict[str, Any]:
         enriched_analysis = self.load_and_analyse(
             step_path, profile_id=profile_id, customer_id=customer_id
@@ -5124,6 +6342,22 @@ class V3EngineService:
                             "spec_tables": [],
                             "gt_has_detail": False,
                         }
+                        # V5.7 Blind-Holdout Pure 3D Surface Zones (e.g. Vapor Chamber central heat-source contact island + user overrides)
+                        try:
+                            from .surface_zones_v5 import extract_surface_zones
+
+                            _sz_blind = extract_surface_zones(
+                                aag,
+                                (eff_alignment_plan or {}).get("canonical_axes"),
+                                step_path=step_path,
+                                part_family=str((enriched_analysis.get("classification") or {}).get("part_family") or "GENERAL"),
+                                user_overrides=surface_zone_overrides,
+                                is_blind=True,
+                            )
+                            if _sz_blind:
+                                eff_ref_v5_meta["surface_zones"] = _sz_blind
+                        except Exception:
+                            pass
                     else:
                         ref_vt = ref_meta.get("view_topology")
                         ref_vt_d = ref_vt if isinstance(ref_vt, dict) else {}
@@ -5148,6 +6382,16 @@ class V3EngineService:
                             "spec_tables": eff_spec_tables if eff_spec_tables is not None else [],
                             "gt_has_detail": bool(eff_gt_has_detail),
                         }
+                        # Attach universal dashed reference overlay circles (e.g. impeller clearance envelopes)
+                        if ref_meta.get("dxf_path") and ref_vt_d:
+                            try:
+                                _rv_enr = _extract_ref_dxf_visual_enrichment(ref_meta.get("dxf_path"), ref_vt_d)
+                                if show_overlay_circles and _rv_enr.get("overlay_circles"):
+                                    eff_ref_v5_meta["ref_overlay_circles"] = list(_rv_enr["overlay_circles"])
+                                if show_datum_symbols and _rv_enr.get("datum_symbols"):
+                                    eff_ref_v5_meta["ref_datum_symbols"] = list(_rv_enr["datum_symbols"])
+                            except Exception:
+                                pass
                         # Attach universal 3-tier heatpipe thermal-test zones using exact matched reference + assembly context
                         if (
                             str((enriched_analysis.get("classification") or {}).get("part_family") or "").upper() == "HEATPIPE_TUBE"
@@ -5165,11 +6409,32 @@ class V3EngineService:
                                     _raw_analysis["tube_spine"],
                                     step_path=step_path,
                                     reference_drawing=ref_payload_tz,
+                                    user_override=thermal_zone_override,
                                 )
                                 if tz_render is not None:
                                     eff_ref_v5_meta["heatpipe_thermal_zones"] = tz_render
                             except Exception:
                                 pass
+                        # Attach V5.7 universal 4-layer surface zones (STEP attachment + 3D planar paint + ref hatch + user overrides)
+                        try:
+                            from .surface_zones_v5 import extract_surface_zones
+
+                            _ref_payload_sz_r = dict(ref_meta) if isinstance(ref_meta, dict) else {}
+                            _ref_payload_sz_r["view_topology"] = ref_vt_d
+                            _sz_ren = extract_surface_zones(
+                                aag,
+                                (eff_alignment_plan or {}).get("canonical_axes"),
+                                step_path=step_path,
+                                part_family=str((enriched_analysis.get("classification") or {}).get("part_family") or "GENERAL"),
+                                reference_drawing=_ref_payload_sz_r,
+                                ref_dxf_path=ref_meta.get("dxf_path"),
+                                user_overrides=surface_zone_overrides,
+                                is_blind=False,
+                            )
+                            if _sz_ren:
+                                eff_ref_v5_meta["surface_zones"] = _sz_ren
+                        except Exception:
+                            pass
                         if not eff_drawing_notes:
                             raw_n = _fetch_all_drawing_notes(
                                 hstore, str(ref_meta.get("drawing_file") or reference_drawing_file), ref_meta
@@ -5236,6 +6501,51 @@ class V3EngineService:
             )
 
         render_analysis = dict(enriched_analysis)
+        # Deterministically reconstruct any ref-anchored 3D B-Rep planar-pair intents ('ref_pp::fA::fB::vt')
+        # referenced in selections so both harness & web API renders resolve them identically across restarts!
+        _existing_r_ids = {str(it.get("intent_id") or "") for it in (render_analysis.get("intents") or [])}
+        _extra_pp_intents: list[dict[str, Any]] = []
+        _frame_for_pp = (
+            (eff_alignment_plan.get("canonical_axes") if isinstance(eff_alignment_plan, dict) else None)
+            or render_analysis.get("canonical_frame")
+            or DEFAULT_CANONICAL_FRAME
+        )
+        for _sel_pp in selections:
+            _sid_pp = str(_sel_pp.get("intent_id") or "")
+            if _sid_pp.startswith("ref_pp::") and _sid_pp not in _existing_r_ids:
+                _parts_pp = _sid_pp.split("::")
+                if len(_parts_pp) >= 4 and aag is not None:
+                    _fA_pp = aag.faces.get(_parts_pp[1])
+                    _fB_pp = aag.faces.get(_parts_pp[2])
+                    _vt_pp = _parts_pp[3]
+                    if _fA_pp is not None and _fB_pp is not None and _fA_pp.outward_normal is not None:
+                        _n_pp = _fA_pp.outward_normal
+                        _n_len = math.sqrt(_n_pp[0] ** 2 + _n_pp[1] ** 2 + _n_pp[2] ** 2) or 1.0
+                        _rec_pp = _build_ref_plane_pair_intent(
+                            aag,
+                            _fA_pp,
+                            _fB_pp,
+                            _frame_for_pp,
+                            _vt_pp,
+                            (float(_n_pp[0]) / _n_len, float(_n_pp[1]) / _n_len, float(_n_pp[2]) / _n_len),
+                        )
+                        if _rec_pp is not None:
+                            _extra_pp_intents.append(_rec_pp)
+                            _existing_r_ids.add(_sid_pp)
+            elif _sid_pp.startswith("ref_ring::") and _sid_pp not in _existing_r_ids:
+                _parts_rg = _sid_pp.split("::")
+                if len(_parts_rg) >= 3 and shape is not None and aag is not None:
+                    try:
+                        _rec_rg = _build_coaxial_ring_intent(
+                            shape, aag, float(_parts_rg[1]), _frame_for_pp, _parts_rg[2]
+                        )
+                        if _rec_rg is not None:
+                            _extra_pp_intents.append(_rec_rg)
+                            _existing_r_ids.add(_sid_pp)
+                    except Exception:
+                        pass
+        if _extra_pp_intents:
+            render_analysis["intents"] = list(render_analysis.get("intents") or []) + _extra_pp_intents
         if _raw_analysis.get("oblique_subbodies") and not render_analysis.get("oblique_subbodies"):
             render_analysis["oblique_subbodies"] = list(_raw_analysis["oblique_subbodies"])
         if _raw_analysis.get("tube_spine") and not render_analysis.get("tube_spine"):
@@ -5244,6 +6554,27 @@ class V3EngineService:
             render_analysis["heatpipe_thermal_zones"] = dict(_raw_analysis["heatpipe_thermal_zones"])
         if eff_alignment_plan is not None:
             render_analysis["view_alignment_plan"] = eff_alignment_plan
+        # Ensure standalone renders (no reference_drawing_file) ALSO compute pure 3D surface zones + apply user overrides!
+        if "surface_zones" not in eff_ref_v5_meta:
+            try:
+                from .surface_zones_v5 import extract_surface_zones
+
+                _sz_standalone = extract_surface_zones(
+                    aag,
+                    (eff_alignment_plan or {}).get("canonical_axes") or render_analysis.get("canonical_frame"),
+                    step_path=step_path,
+                    part_family=str((enriched_analysis.get("classification") or {}).get("part_family") or "GENERAL"),
+                    user_overrides=surface_zone_overrides,
+                    is_blind=True,
+                )
+                if _sz_standalone:
+                    eff_ref_v5_meta["surface_zones"] = _sz_standalone
+            except Exception:
+                pass
+        if not show_datum_symbols:
+            eff_ref_v5_meta["ref_datum_symbols"] = []
+        if not show_overlay_circles:
+            eff_ref_v5_meta["ref_overlay_circles"] = []
         if eff_ref_v5_meta:
             render_analysis.update(eff_ref_v5_meta)
         render_kwargs: dict[str, Any] = {

@@ -2,8 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, type ThreeEvent, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { Crosshair, Maximize2, MousePointerClick, Ruler } from 'lucide-react';
-import type { V3DimensionIntent, V3FaceIndexedMesh } from './v3AagApi';
+import { Ban, Crosshair, Flame, Layers, Maximize2, MousePointerClick, Paintbrush, Ruler } from 'lucide-react';
+import type {
+  V3DimensionIntent,
+  V3FaceIndexedMesh,
+  V3HeatpipeThermalZones,
+  V3SurfaceZoneItem,
+} from './v3AagApi';
 
 interface Props {
   mesh: V3FaceIndexedMesh | null;
@@ -14,6 +19,9 @@ interface Props {
   interactionMode: 'feature' | 'face_pick';
   pickedFaceIds: string[];
   livePickedPreview: V3DimensionIntent[];
+  surfaceZones?: V3SurfaceZoneItem[];
+  hoveredZoneId?: string | null;
+  heatpipeThermalZones?: V3HeatpipeThermalZones | null;
   isLoadingMesh?: boolean;
   onChangeMode: (mode: 'feature' | 'face_pick') => void;
   onChangeCategory: (cat: string) => void;
@@ -23,6 +31,7 @@ interface Props {
   onAddPreviewIntent: (intent: V3DimensionIntent) => void;
   onConfirmMeasureFaces: () => void;
   onClearPickedFaces: () => void;
+  onAssignPickedFacesToZone?: (zoneType: 'PAINT_COATING' | 'HEAT_SOURCE_CONTACT' | 'KEEP_OUT_MASK') => void;
 }
 
 const CATEGORIES: ReadonlyArray<[string, string]> = [
@@ -33,7 +42,19 @@ const CATEGORIES: ReadonlyArray<[string, string]> = [
   ['thickness', '厚度'],
   ['chamfer', '倒角/圓角'],
   ['angle', '角度'],
+  ['datum_ring', '基準/同軸'],
 ];
+
+function hexToRgb01(hex?: string): [number, number, number] {
+  const clean = (hex || '').replace('#', '').trim();
+  if (clean.length === 6) {
+    const n = parseInt(clean, 16);
+    if (!Number.isNaN(n)) {
+      return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+    }
+  }
+  return [0.13, 0.77, 0.37];
+}
 
 function CameraController({
   radius,
@@ -78,6 +99,9 @@ function SolidFaceMesh({
   highlightedFaceIds,
   pickedFaceIds,
   hoveredFaceId,
+  zoneFaceColorMap,
+  hoveredZoneFaceIds,
+  showSurfaceZoneColors,
   onHoverFace,
   onClickFace,
 }: {
@@ -85,6 +109,9 @@ function SolidFaceMesh({
   highlightedFaceIds: Set<string>;
   pickedFaceIds: Set<string>;
   hoveredFaceId: string | null;
+  zoneFaceColorMap: Map<string, [number, number, number]>;
+  hoveredZoneFaceIds: Set<string>;
+  showSurfaceZoneColors: boolean;
   onHoverFace: (fid: string | null) => void;
   onClickFace: (fid: string) => void;
 }) {
@@ -130,8 +157,11 @@ function SolidFaceMesh({
       let cb = 0.66;
       if (pickedFaceIds.has(r.face_id)) {
         cr = 0.06; cg = 0.73; cb = 0.85;
-      } else if (hoveredFaceId === r.face_id) {
+      } else if (hoveredFaceId === r.face_id || hoveredZoneFaceIds.has(r.face_id)) {
         cr = 0.98; cg = 0.75; cb = 0.14;
+      } else if (showSurfaceZoneColors && zoneFaceColorMap.has(r.face_id)) {
+        const zc = zoneFaceColorMap.get(r.face_id)!;
+        cr = zc[0]; cg = zc[1]; cb = zc[2];
       } else if (highlightedFaceIds.has(r.face_id)) {
         cr = 0.23; cg = 0.51; cb = 0.96;
       }
@@ -145,7 +175,7 @@ function SolidFaceMesh({
       }
     }
     colorAttr.needsUpdate = true;
-  }, [geometry, mesh.face_ranges, highlightedFaceIds, pickedFaceIds, hoveredFaceId]);
+  }, [geometry, mesh.face_ranges, highlightedFaceIds, pickedFaceIds, hoveredFaceId, zoneFaceColorMap, hoveredZoneFaceIds, showSurfaceZoneColors]);
 
   const handleMove = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
@@ -206,6 +236,14 @@ function FeatureOverlays({
       if (it.intent_id === hoveredIntentId) return true;
       if (categoryFilter === 'all') return selectedIntentIds.has(it.intent_id);
       if (categoryFilter === 'chamfer') return it.category === 'chamfer' || it.category === 'fillet';
+      if (categoryFilter === 'datum_ring') {
+        return (
+          it.intent_id.startsWith('ref_pp::') ||
+          it.intent_id.startsWith('ref_ring::') ||
+          it.feature_family === 'DATUM_STEP' ||
+          it.feature_family === 'COAXIAL_RING'
+        );
+      }
       return it.category === categoryFilter;
     });
   }, [intents, hoveredIntentId, selectedIntentIds, categoryFilter]);
@@ -218,9 +256,11 @@ function FeatureOverlays({
         const isSel = selectedIntentIds.has(it.intent_id);
         const color = isHov ? '#fbbf24' : isSel ? '#2563eb' : '#10b981';
 
-        if (dg.kind === 'linear_span' && Array.isArray(dg.start) && Array.isArray(dg.end)) {
-          const s = new THREE.Vector3(dg.start[0], dg.start[1], dg.start[2]).sub(center);
-          const e = new THREE.Vector3(dg.end[0], dg.end[1], dg.end[2]).sub(center);
+        const pStart = Array.isArray(dg.start) ? dg.start : Array.isArray(dg.p1) ? dg.p1 : null;
+        const pEnd = Array.isArray(dg.end) ? dg.end : Array.isArray(dg.p2) ? dg.p2 : null;
+        if (dg.kind === 'linear_span' && pStart && pEnd) {
+          const s = new THREE.Vector3(pStart[0], pStart[1], pStart[2]).sub(center);
+          const e = new THREE.Vector3(pEnd[0], pEnd[1], pEnd[2]).sub(center);
           const dir = e.clone().sub(s);
           const len = dir.length();
           if (len < 1e-4) return null;
@@ -238,6 +278,26 @@ function FeatureOverlays({
             >
               <cylinderGeometry args={[r, r, len, 12]} />
               <meshBasicMaterial color={color} transparent opacity={isHov ? 0.95 : 0.72} depthTest={false} />
+            </mesh>
+          );
+        }
+
+        if (dg.kind === 'ring_circle' && Array.isArray(dg.center) && Array.isArray(dg.axis) && typeof dg.radius === 'number') {
+          const cPos = new THREE.Vector3(dg.center[0], dg.center[1], dg.center[2]).sub(center);
+          const axVec = new THREE.Vector3(dg.axis[0], dg.axis[1], dg.axis[2]).normalize();
+          const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axVec);
+          const tubeR = radiusScale * (isHov ? 1.4 : 0.85);
+          return (
+            <mesh
+              key={it.intent_id}
+              position={cPos}
+              quaternion={q}
+              onPointerOver={(ev) => { ev.stopPropagation(); onHoverIntent(it.intent_id); }}
+              onPointerOut={() => onHoverIntent(null)}
+              onClick={(ev) => { ev.stopPropagation(); onToggleIntent(it.intent_id); }}
+            >
+              <torusGeometry args={[dg.radius, tubeR, 12, 48]} />
+              <meshBasicMaterial color={color} transparent opacity={isHov ? 0.95 : 0.8} depthTest={false} />
             </mesh>
           );
         }
@@ -266,6 +326,60 @@ function FeatureOverlays({
   );
 }
 
+function HeatpipeThermalOverlays3D({
+  mesh,
+  thermalZones,
+}: {
+  mesh: V3FaceIndexedMesh;
+  thermalZones: V3HeatpipeThermalZones | null | undefined;
+}) {
+  const center = useMemo(() => new THREE.Vector3(...mesh.center), [mesh.center]);
+  if (!thermalZones) return null;
+
+  const sleeves: Array<{ key: string; p0: [number, number, number]; p1: [number, number, number]; r: number; color: string }> = [];
+  const hz = thermalZones.heating_zone;
+  if (hz && Array.isArray(hz.p_start_3d) && Array.isArray(hz.p_end_3d)) {
+    sleeves.push({
+      key: 'hp_heat',
+      p0: hz.p_start_3d,
+      p1: hz.p_end_3d,
+      r: Math.max((hz.box_half_width_mm || 4.5) * 0.72, 3.0),
+      color: '#ef4444',
+    });
+  }
+  const cz = thermalZones.cooling_zone;
+  if (cz && Array.isArray(cz.p_start_3d) && Array.isArray(cz.p_end_3d)) {
+    sleeves.push({
+      key: 'hp_cool',
+      p0: cz.p_start_3d,
+      p1: cz.p_end_3d,
+      r: Math.max((cz.box_half_width_mm || 5.0) * 0.72, 3.2),
+      color: cz.zone_style === 'EN_HATCH' ? '#22c55e' : '#38bdf8',
+    });
+  }
+  if (sleeves.length === 0) return null;
+
+  return (
+    <group>
+      {sleeves.map((sl) => {
+        const s = new THREE.Vector3(sl.p0[0], sl.p0[1], sl.p0[2]).sub(center);
+        const e = new THREE.Vector3(sl.p1[0], sl.p1[1], sl.p1[2]).sub(center);
+        const dir = e.clone().sub(s);
+        const len = dir.length();
+        if (len < 1.0) return null;
+        const mid = s.clone().add(e).multiplyScalar(0.5);
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        return (
+          <mesh key={sl.key} position={mid} quaternion={q}>
+            <cylinderGeometry args={[sl.r, sl.r, len, 16, 1, true]} />
+            <meshBasicMaterial color={sl.color} transparent opacity={0.34} side={THREE.DoubleSide} depthWrite={false} />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
+
 export function V3Viewport3D({
   mesh,
   intents,
@@ -275,6 +389,9 @@ export function V3Viewport3D({
   interactionMode,
   pickedFaceIds,
   livePickedPreview,
+  surfaceZones = [],
+  hoveredZoneId = null,
+  heatpipeThermalZones = null,
   isLoadingMesh = false,
   onChangeMode,
   onChangeCategory,
@@ -284,10 +401,30 @@ export function V3Viewport3D({
   onAddPreviewIntent,
   onConfirmMeasureFaces,
   onClearPickedFaces,
+  onAssignPickedFacesToZone,
 }: Props) {
   const [preset, setPreset] = useState<'iso' | 'front' | 'top' | 'right'>('iso');
   const [presetTick, setPresetTick] = useState(0);
   const [hoveredFaceId, setHoveredFaceId] = useState<string | null>(null);
+  const [showSurfaceZoneColors, setShowSurfaceZoneColors] = useState(true);
+
+  const { zoneFaceColorMap, zoneFaceLabelMap, hoveredZoneFaceIds } = useMemo(() => {
+    const colorMap = new Map<string, [number, number, number]>();
+    const labelMap = new Map<string, string>();
+    const hovSet = new Set<string>();
+    for (const z of surfaceZones) {
+      if (!z.enabled) continue;
+      const rgb = hexToRgb01(z.color_hex);
+      for (const fid of z.face_ids || []) {
+        colorMap.set(fid, rgb);
+        labelMap.set(fid, z.label);
+        if (hoveredZoneId && z.zone_id === hoveredZoneId) {
+          hovSet.add(fid);
+        }
+      }
+    }
+    return { zoneFaceColorMap: colorMap, zoneFaceLabelMap: labelMap, hoveredZoneFaceIds: hovSet };
+  }, [surfaceZones, hoveredZoneId]);
 
   const faceToIntents = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -397,6 +534,7 @@ export function V3Viewport3D({
               gap: 5,
               padding: '6px 10px',
               border: 'none',
+              borderRight: '1px solid #333333',
               background: interactionMode === 'face_pick' ? '#0891b2' : '#171717',
               color: interactionMode === 'face_pick' ? '#ffffff' : '#d4d4d4',
               cursor: 'pointer',
@@ -405,7 +543,27 @@ export function V3Viewport3D({
             }}
           >
             <Crosshair size={14} />
-            <span>自由點面量測 (1~2面)</span>
+            <span>自由點面量測 / 表面指定</span>
+          </button>
+          <button
+            type="button"
+            title="切換 3D 表面區域著色（烤漆／熱源接觸面／條碼貼附區）"
+            onClick={() => setShowSurfaceZoneColors((v) => !v)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '6px 10px',
+              border: 'none',
+              background: showSurfaceZoneColors && surfaceZones.some((z) => z.enabled) ? '#15803d' : '#171717',
+              color: showSurfaceZoneColors && surfaceZones.some((z) => z.enabled) ? '#ffffff' : '#a3a3a3',
+              cursor: 'pointer',
+              fontSize: 11,
+              fontWeight: 500,
+            }}
+          >
+            <Layers size={13} />
+            <span>表面區域著色</span>
           </button>
         </div>
 
@@ -557,6 +715,67 @@ export function V3Viewport3D({
               </button>
             )}
           </div>
+          {onAssignPickedFacesToZone && pickedFaceIds.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, borderTop: '1px solid #262626', paddingTop: 6 }}>
+              <button
+                type="button"
+                onClick={() => onAssignPickedFacesToZone('PAINT_COATING')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  background: '#14532d',
+                  color: '#bbf7d0',
+                  border: '1px solid #16a34a',
+                  borderRadius: 3,
+                  cursor: 'pointer',
+                  fontSize: 11,
+                }}
+              >
+                <Paintbrush size={11} />
+                設為烤漆區域
+              </button>
+              <button
+                type="button"
+                onClick={() => onAssignPickedFacesToZone('HEAT_SOURCE_CONTACT')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  background: '#7c2d12',
+                  color: '#fed7aa',
+                  border: '1px solid #ea580c',
+                  borderRadius: 3,
+                  cursor: 'pointer',
+                  fontSize: 11,
+                }}
+              >
+                <Flame size={11} />
+                設為熱源接觸面
+              </button>
+              <button
+                type="button"
+                onClick={() => onAssignPickedFacesToZone('KEEP_OUT_MASK')}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '3px 8px',
+                  background: '#262626',
+                  color: '#e5e5e5',
+                  border: '1px solid #525252',
+                  borderRadius: 3,
+                  cursor: 'pointer',
+                  fontSize: 11,
+                }}
+              >
+                <Ban size={11} />
+                設為不烤漆／遮噴區
+              </button>
+            </div>
+          )}
           {livePickedPreview.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, borderTop: '1px solid #262626', paddingTop: 6 }}>
               {livePickedPreview.map((it) => (
@@ -609,6 +828,11 @@ export function V3Viewport3D({
               : hoveredFaceInfo.is_concave === false
                 ? ' · 外凸(軸)'
                 : ''}
+            {zoneFaceLabelMap.has(hoveredFaceInfo.face_id) ? (
+              <span style={{ color: '#4ade80', marginLeft: 6 }}>
+                · 區域：{zoneFaceLabelMap.get(hoveredFaceInfo.face_id)}
+              </span>
+            ) : null}
           </span>
         ) : (
           <span>
@@ -631,9 +855,15 @@ export function V3Viewport3D({
             highlightedFaceIds={highlightedFaceIds}
             pickedFaceIds={pickedSet}
             hoveredFaceId={hoveredFaceId}
+            zoneFaceColorMap={zoneFaceColorMap}
+            hoveredZoneFaceIds={hoveredZoneFaceIds}
+            showSurfaceZoneColors={showSurfaceZoneColors}
             onHoverFace={handleFaceHover}
             onClickFace={handleFaceClick}
           />
+          {showSurfaceZoneColors && (
+            <HeatpipeThermalOverlays3D mesh={mesh} thermalZones={heatpipeThermalZones} />
+          )}
           {interactionMode === 'feature' && (
             <FeatureOverlays
               mesh={mesh}

@@ -256,6 +256,60 @@ export interface V3AssemblyHint {
   part_height_mm?: number;
 }
 
+export interface V3SurfaceZoneItem {
+  zone_id: string;
+  zone_type:
+    | 'PAINT_COATING'
+    | 'PAINT_ASM_ZONE'
+    | 'FIN_PAINT_ZONE'
+    | 'BARCODE_LABEL'
+    | 'HEAT_SOURCE_CONTACT'
+    | 'THERMAL_GREASE'
+    | 'THERMAL_PAD'
+    | 'KEEP_OUT_MASK'
+    | string;
+  label: string;
+  view_type: string;
+  face_ids?: string[];
+  hatch_pattern?: string;
+  dxf_layer?: string;
+  color_hex?: string;
+  draw_callout?: boolean;
+  source_tier?: string;
+  confirmation_status?: string;
+  enabled: boolean;
+}
+
+export interface V3HeatpipeThermalZoneSpec {
+  length_mm?: number;
+  p_start_3d?: [number, number, number];
+  p_end_3d?: [number, number, number];
+  axis_dir?: [number, number, number];
+  box_half_width_mm?: number;
+  label?: string;
+  qin_text?: string | null;
+  zone_style?: string;
+  hatch_pattern?: string | null;
+  position_source?: string;
+  confirmation_status?: string;
+}
+
+export interface V3HeatpipeThermalZones {
+  has_assembly_context?: boolean;
+  zone_style?: string;
+  end_roles_view?: string;
+  heating_zone?: V3HeatpipeThermalZoneSpec | null;
+  cooling_zone?: V3HeatpipeThermalZoneSpec | null;
+  thermocouples?: Array<{
+    id: string;
+    zone: string;
+    offset_from_tip_mm?: number;
+    point_3d?: [number, number, number];
+  }>;
+  dead_end_label?: string | null;
+  datum_end_label?: string | null;
+}
+
 export interface V3AnalysisResponse {
   engine_id: string;
   model_id: string;
@@ -275,6 +329,8 @@ export interface V3AnalysisResponse {
     reason: string;
   };
   intents: V3DimensionIntent[];
+  surface_zones?: V3SurfaceZoneItem[];
+  heatpipe_thermal_zones?: V3HeatpipeThermalZones | null;
   reference_source_mode?: V3ReferenceSourceMode;
   profile_preferences?: {
     reference_source_mode: V3ReferenceSourceMode;
@@ -372,6 +428,8 @@ export interface V3ProcessCalloutItem {
   leader_tip?: number[] | null;
   rel_pos?: [number, number] | null;
   rel_tip?: [number, number] | null;
+  rel_tips?: Array<[number, number]> | null;
+  arrow_dir_2d?: [number, number] | null;
   layer?: string;
 }
 
@@ -381,8 +439,15 @@ export interface V3CompanyMatchedItem {
   measurement_role?: string;
   dim_type?: string;
   model_nominal: number;
+  source_case_id?: string;
   source_nominal?: number;
   source_prefix?: string;
+  prefix?: string;
+  decimal_places?: number;
+  raw_text?: string;
+  ref_anchor_uv?: number[] | null;
+  ref_dimline_uv?: number[] | null;
+  dim_companion_tag?: string | null;
   pattern_count?: number;
   source_pattern_count?: number;
   match_tier?: number;
@@ -432,6 +497,10 @@ export interface V3ApplyCompanyDrawingResponse {
   recommended_views?: string[];
   view_alignment_plan?: Record<string, any> | null;
   general_tolerance_table?: V3GeneralToleranceRow[];
+  ref_overlay_circles?: Array<Record<string, any>>;
+  ref_datum_symbols?: Array<Record<string, any>>;
+  surface_zones?: V3SurfaceZoneItem[];
+  heatpipe_thermal_zones?: V3HeatpipeThermalZones | null;
   matched_count: number;
   unmatched_count: number;
   matched_items: V3CompanyMatchedItem[];
@@ -774,6 +843,14 @@ export async function renderV3Drawing(
       tolerance_config?: V3ToleranceConfig;
       cpk_symbol?: string | null;
       is_critical_cpk?: boolean;
+      source_case_id?: string;
+      source_nominal?: number;
+      prefix?: string;
+      decimal_places?: number;
+      raw_text?: string;
+      ref_anchor_uv?: number[] | null;
+      ref_dimline_uv?: number[] | null;
+      dim_companion_tag?: string | null;
       intent?: V3DimensionIntent;
     }>;
     customer_id?: string | null;
@@ -790,7 +867,25 @@ export async function renderV3Drawing(
       view_type?: string;
       rel_pos?: [number, number] | null;
       rel_tip?: [number, number] | null;
+      rel_tips?: Array<[number, number]> | null;
+      arrow_dir_2d?: [number, number] | null;
+      layer?: string;
     }> | null;
+    surface_zone_overrides?: Array<{
+      zone_id?: string;
+      zone_type?: string;
+      label?: string;
+      view_type?: string;
+      face_ids?: string[];
+      enabled?: boolean;
+    }> | null;
+    thermal_zone_override?: {
+      heating_len_mm?: number | null;
+      cooling_len_mm?: number | null;
+      qin_text?: string | null;
+    } | null;
+    show_datum_symbols?: boolean;
+    show_overlay_circles?: boolean;
     simplified_views?: boolean;
     archive_to_personal?: boolean;
     force_rerender?: boolean;
@@ -825,7 +920,7 @@ export async function pollV3RenderJobById(
     }
     if (job.status === 'error') {
       setTimeout(() => emitV3RenderQueueStatus(null), 4000);
-      throw new Error(job.error || job.message || 'V5.5 出圖失敗');
+      throw new Error(job.error || job.message || 'V5.7 出圖失敗');
     }
 
     while (true) {
@@ -847,7 +942,7 @@ export async function pollV3RenderJobById(
       }
       if (job.status === 'error') {
         setTimeout(() => emitV3RenderQueueStatus(null), 5000);
-        throw new Error(job.error || job.message || 'V5.5 出圖失敗');
+        throw new Error(job.error || job.message || 'V5.7 出圖失敗');
       }
     }
   });

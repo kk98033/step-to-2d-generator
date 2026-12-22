@@ -1283,6 +1283,12 @@ def _normalize_render_request(
     approved_callouts = list(callouts_raw) if isinstance(callouts_raw, list) and len(callouts_raw) > 0 else None
     align_plan_raw = body.get("view_alignment_plan")
     view_alignment_plan = dict(align_plan_raw) if isinstance(align_plan_raw, dict) and len(align_plan_raw) > 0 else None
+    sz_ov_raw = body.get("surface_zone_overrides")
+    surface_zone_overrides = list(sz_ov_raw) if isinstance(sz_ov_raw, list) and len(sz_ov_raw) > 0 else None
+    tz_ov_raw = body.get("thermal_zone_override")
+    thermal_zone_override = dict(tz_ov_raw) if isinstance(tz_ov_raw, dict) and len(tz_ov_raw) > 0 else None
+    show_datum_symbols = bool(body.get("show_datum_symbols", True))
+    show_overlay_circles = bool(body.get("show_overlay_circles", True))
     return {
         "model_id": model_id,
         "part_id": part_id,
@@ -1301,6 +1307,10 @@ def _normalize_render_request(
         "general_tolerance_table": gen_tol_table,
         "approved_process_callouts": approved_callouts,
         "view_alignment_plan": view_alignment_plan,
+        "surface_zone_overrides": surface_zone_overrides,
+        "thermal_zone_override": thermal_zone_override,
+        "show_datum_symbols": show_datum_symbols,
+        "show_overlay_circles": show_overlay_circles,
         "force_rerender": bool(body.get("force_rerender", False)),
     }
 
@@ -1326,6 +1336,10 @@ def _compute_render_cache_key(params: Dict[str, Any]) -> str:
         "general_tolerance_table": params["general_tolerance_table"],
         "approved_process_callouts": params["approved_process_callouts"],
         "view_alignment_plan": params["view_alignment_plan"],
+        "surface_zone_overrides": params.get("surface_zone_overrides"),
+        "thermal_zone_override": params.get("thermal_zone_override"),
+        "show_datum_symbols": params.get("show_datum_symbols", True),
+        "show_overlay_circles": params.get("show_overlay_circles", True),
         "selections": params["selections"],
     }
     raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
@@ -1418,6 +1432,10 @@ def _execute_v3_render_payload(
         general_tolerance_table=params["general_tolerance_table"],
         approved_process_callouts=params["approved_process_callouts"],
         view_alignment_plan=params["view_alignment_plan"],
+        surface_zone_overrides=params.get("surface_zone_overrides"),
+        thermal_zone_override=params.get("thermal_zone_override"),
+        show_datum_symbols=bool(params.get("show_datum_symbols", True)),
+        show_overlay_circles=bool(params.get("show_overlay_circles", True)),
     )
 
     files_urls: Dict[str, str] = {}

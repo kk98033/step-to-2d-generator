@@ -1005,7 +1005,7 @@ def run_harness(args: argparse.Namespace) -> int:
             matched = ap.get("matched_items") or []
             rec_views = ap.get("recommended_views") or ["front", "section"]
             gen_tol = ap.get("general_tolerance_table")
-            callouts = (ap.get("process_callouts") or [])[:6]
+            callouts = list(ap.get("process_callouts") or [])
             vap = ap.get("view_alignment_plan")
 
             selections = []
@@ -1021,6 +1021,18 @@ def run_harness(args: argparse.Namespace) -> int:
                     "placement_side": m.get("placement_side"),
                     "clock_angle_deg": m.get("clock_angle_deg"),
                 }
+                for _opt_k in (
+                    "source_case_id",
+                    "source_nominal",
+                    "raw_text",
+                    "prefix",
+                    "decimal_places",
+                    "ref_anchor_uv",
+                    "ref_dimline_uv",
+                    "dim_companion_tag",
+                ):
+                    if m.get(_opt_k) is not None:
+                        sel[_opt_k] = m.get(_opt_k)
                 if m.get("pattern_count") is not None:
                     sel["pattern_count"] = int(m["pattern_count"])
                 selections.append(sel)

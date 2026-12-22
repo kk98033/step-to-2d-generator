@@ -413,6 +413,77 @@ def _compute_heatpipe_orthogonal_frame(
                 "longest_leg_axis_deg": 90.0 if r_leg["length"] >= f_leg["length"] else 0.0,
             }
 
+        # Universal Parallel U-Bend Heatpipe Polarity Lock (C5 P0-2):
+        # When a U-shaped heatpipe has two parallel straight legs (one flattened evaporator leg and
+        # one round condenser leg), lock +ex along the parallel legs (pointing from U-apex toward
+        # open leg tips) and +ey from the flattened leg toward the round leg so round Ø end sits on
+        # TOP (+Y) and flattened heating leg sits on BOTTOM (-Y) — eliminating 180° flips!
+        parallel_rounds = [r for r in round_legs if abs(_dot(r["axis_dir"], f_leg["axis_dir"])) >= 0.85]
+        if parallel_rounds and f_leg["p_mid"] is not None:
+            r_leg = max(parallel_rounds, key=lambda r: r["length"])
+            if r_leg["p_mid"] is not None:
+                ex_dir = f_leg["axis_dir"]
+                # Vector from flattened leg midpoint toward round leg midpoint -> defines U-plane +ey
+                v_fr = (
+                    r_leg["p_mid"][0] - f_leg["p_mid"][0],
+                    r_leg["p_mid"][1] - f_leg["p_mid"][1],
+                    r_leg["p_mid"][2] - f_leg["p_mid"][2],
+                )
+                d_fe = _dot(v_fr, ex_dir)
+                ey_raw = (
+                    v_fr[0] - d_fe * ex_dir[0],
+                    v_fr[1] - d_fe * ex_dir[1],
+                    v_fr[2] - d_fe * ex_dir[2],
+                )
+                if _norm(ey_raw) >= 4.0:
+                    ey_dir = _unit(ey_raw)
+                    # Orient +ex from U-bend apex toward the open free tips of the parallel legs
+                    leg_mid_avg = (
+                        0.5 * (f_leg["p_mid"][0] + r_leg["p_mid"][0]),
+                        0.5 * (f_leg["p_mid"][1] + r_leg["p_mid"][1]),
+                        0.5 * (f_leg["p_mid"][2] + r_leg["p_mid"][2]),
+                    )
+                    # Check where non-leg (U-bend apex) points sit relative to leg_mid_avg along ex_dir
+                    end_roles_s = spine_data.get("end_roles") or {}
+                    de_pt = (end_roles_s.get("dead_end") or {}).get("point_3d")
+                    da_pt = (end_roles_s.get("datum_end") or {}).get("point_3d")
+                    if de_pt is not None and da_pt is not None:
+                        tip_avg = (
+                            0.5 * (float(de_pt[0]) + float(da_pt[0])),
+                            0.5 * (float(de_pt[1]) + float(da_pt[1])),
+                            0.5 * (float(de_pt[2]) + float(da_pt[2])),
+                        )
+                        v_mt = (
+                            tip_avg[0] - leg_mid_avg[0],
+                            tip_avg[1] - leg_mid_avg[1],
+                            tip_avg[2] - leg_mid_avg[2],
+                        )
+                        if _dot(v_mt, ex_dir) < 0.0:
+                            ex_dir = _neg(ex_dir)
+                    ez_dir = _unit(_cross(ex_dir, ey_dir))
+                    ex, ey, ez = _orthonormalize_frame(ex_dir, ey_dir, ez_dir)
+                    origin = [float(aag.center[0]), float(aag.center[1]), float(aag.center[2])]
+                    exts = [
+                        round(_extent_along(pts, ex), 4),
+                        round(_extent_along(pts, ey), 4),
+                        round(_extent_along(pts, ez), 4),
+                    ]
+                    return {
+                        "ex": [round(ex[0], 8), round(ex[1], 8), round(ex[2], 8)],
+                        "ey": [round(ey[0], 8), round(ey[1], 8), round(ey[2], 8)],
+                        "ez": [round(ez[0], 8), round(ez[1], 8), round(ez[2], 8)],
+                        "origin": origin,
+                        "orientation_kind": "HEATPIPE_ORTHO",
+                        "extents": exts,
+                        "rotational_axis": None,
+                        "axial_aspect": None,
+                        "snapped_to_world": bool(
+                            _snap_tight_world(ex, 1.5)[1] and _snap_tight_world(ey, 1.5)[1] and _snap_tight_world(ez, 1.5)[1]
+                        ),
+                        "alignment_method_v5": "TUBE_SPINE_UBEND_POLARITY",
+                        "longest_leg_axis_deg": 0.0,
+                    }
+
     # 1. Dominant bend plane normal ez from weighted cross products of non-parallel straight legs
     cross_cands: list[tuple[Vec3, float]] = []
     for i in range(len(clean_segs)):
