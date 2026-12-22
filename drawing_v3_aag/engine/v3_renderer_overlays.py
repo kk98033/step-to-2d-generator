@@ -1885,7 +1885,13 @@ def _draw_industrial_sheet_and_title_block(
     bottom-left General Tolerance table, top-right Revisions table, bottom-right Corporate Title Block
     + ISO/CNS Third-Angle Projection symbol). Zero company names or PII.
     """
-    sheet = doc.layouts.new("V3_ENGINEERING_SHEET")
+    if "Layout1" in doc.layouts and "V3_ENGINEERING_SHEET" not in doc.layouts:
+        doc.layouts.rename("Layout1", "V3_ENGINEERING_SHEET")
+        sheet = doc.layouts.get("V3_ENGINEERING_SHEET")
+    elif "V3_ENGINEERING_SHEET" in doc.layouts:
+        sheet = doc.layouts.get("V3_ENGINEERING_SHEET")
+    else:
+        sheet = doc.layouts.new("V3_ENGINEERING_SHEET")
     sheet.page_setup(size=(width, height), margins=(0, 0, 0, 0))
 
     # 1. Outer & inner A3 drawing border + ISO 5457 zone grid dividers & labels (A-D, 1-8)

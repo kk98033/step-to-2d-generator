@@ -63,9 +63,12 @@ def test_autocad_dual_dxf_exporter_zero_audit_errors_and_true_scale(tmp_path: Pa
     assert d_ps.header.get("$TILEMODE") == 0
     assert "Layout1" not in [l.name for l in d_ps.layouts]
     assert len(d_ps.audit().errors) == 0
-    ps_vps = [(vp.dxf.id, vp.dxf.status) for vp in d_ps.layouts.get("V3_ENGINEERING_SHEET").query("VIEWPORT")]
-    assert ps_vps[0] == (1, 1)
+    ps_sheet = d_ps.layouts.get("V3_ENGINEERING_SHEET")
+    assert ps_sheet.dxf.taborder == 1
+    ps_vps = [(vp.dxf.id, vp.dxf.status, vp.dxf.layer) for vp in ps_sheet.query("VIEWPORT")]
+    assert ps_vps[0] == (1, 1, "VIEWPORTS")
     assert len(ps_vps) == 3
+    assert all(st == 2 and lyr == "VIEWPORTS" for _, st, lyr in ps_vps[1:])
 
     ms_path = tmp_path / "v3_multiview_modelspace.dxf"
     meta = export_autocad_modelspace_sheet_dxf(ps_path, ms_path, vp_specs=vp_specs, paper_scale=2.0)
@@ -78,9 +81,12 @@ def test_autocad_dual_dxf_exporter_zero_audit_errors_and_true_scale(tmp_path: Pa
     # Sheet texts cloned into Model Space
     msp_texts = [t.dxf.text for t in d_ms.modelspace().query("TEXT")]
     assert "PART-TEST-01" in msp_texts
-    # Paper space layout rebuilt with exact 1 main + 1 model viewport
-    ms_vps = [(vp.dxf.id, vp.dxf.status) for vp in d_ms.layouts.get("V3_ENGINEERING_SHEET").query("VIEWPORT")]
-    assert ms_vps == [(1, 1), (2, 2)]
+    # Paper space layout rebuilt cleanly at taborder=1 with native main VP + 1 model viewport
+    ms_sheet = d_ms.layouts.get("V3_ENGINEERING_SHEET")
+    assert ms_sheet.dxf.taborder == 1
+    ms_vps = [(vp.dxf.id, vp.dxf.status, vp.dxf.layer) for vp in ms_sheet.query("VIEWPORT")]
+    assert ms_vps[0] == (1, 1, "VIEWPORTS")
+    assert len(ms_vps) == 2 and ms_vps[1][1] == 2 and ms_vps[1][2] == "VIEWPORTS"
     # Primary view linear dimension kept true 40.0 mm span (rigid translation, zero scaling)
     dims = list(d_ms.modelspace().query("DIMENSION"))
     assert len(dims) == 1

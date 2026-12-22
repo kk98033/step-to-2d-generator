@@ -112,27 +112,46 @@ def _entity_anchor_xy(entity: Any) -> tuple[float, float] | None:
     return None
 
 
-def _remove_unused_layout1(doc: ezdxf.document.Drawing, keep_name: str = "V3_ENGINEERING_SHEET") -> None:
-    """Remove AutoCAD's empty default Layout1 when our named engineering sheet layout exists."""
-    try:
-        names = [l.name for l in doc.layouts]
-        if "Layout1" in names and keep_name in names:
-            l1 = doc.layouts.get("Layout1")
-            non_main = [
-                e for e in l1
-                if not (e.dxftype() == "VIEWPORT" and int(e.dxf.get("id", 0) or 0) == 1)
-            ]
-            if len(non_main) == 0:
+def _ensure_clean_layout_table(doc: ezdxf.document.Drawing, sheet_name: str = "V3_ENGINEERING_SHEET") -> Any:
+    """Ensure ``sheet_name`` sits cleanly at taborder=1 on native ``*Paper_Space`` with zero gaps."""
+    names = [l.name for l in doc.layouts]
+    if "Layout1" in names and sheet_name in names:
+        l1 = doc.layouts.get("Layout1")
+        non_main = [
+            e for e in l1
+            if not (e.dxftype() == "VIEWPORT" and int(e.dxf.get("id", 0) or 0) == 1)
+        ]
+        if len(non_main) == 0:
+            try:
+                doc.layouts.set_active_layout(sheet_name)
+            except Exception:
+                pass
+            try:
                 doc.layouts.delete("Layout1")
-    except Exception:
-        pass
+            except Exception:
+                pass
+    sheet = doc.layouts.get(sheet_name)
+    # Re-index paper space taborders sequentially starting at 1 so AutoCAD Web never sees a taborder gap!
+    order = 1
+    for lay in sorted(
+        (l for l in doc.layouts if l.name != "Model"),
+        key=lambda l: (0 if l.name == sheet_name else 1, int(l.dxf.get("taborder", 99) or 99)),
+    ):
+        lay.dxf.taborder = order
+        order += 1
+    return sheet
 
 
-def _ensure_defpoints_layer(doc: ezdxf.document.Drawing) -> None:
-    if "DEFPOINTS" not in doc.layers:
+def _ensure_viewports_layer(doc: ezdxf.document.Drawing) -> None:
+    if "VIEWPORTS" not in doc.layers:
         try:
-            lyr = doc.layers.add("DEFPOINTS", color=7)
+            lyr = doc.layers.add("VIEWPORTS", color=7)
             lyr.dxf.plot = 0
+        except Exception:
+            pass
+    else:
+        try:
+            doc.layers.get("VIEWPORTS").dxf.plot = 0
         except Exception:
             pass
 
@@ -185,39 +204,26 @@ def _normalize_paperspace_viewports(
     sheet: Any,
     sheet_size: tuple[float, float] = (420.0, 297.0),
 ) -> None:
-    """Ensure valid AutoCAD PaperSpace main viewport (id=1) and active status on all model viewports."""
-    _ensure_defpoints_layer(doc)
+    """Use ezdxf's native main viewport + standard AutoCAD status=2 on model viewports."""
+    _ensure_viewports_layer(doc)
     sw, sh = float(sheet_size[0]), float(sheet_size[1])
-    vps = list(sheet.query("VIEWPORT"))
-    has_main = any(int(vp.dxf.get("id", 0) or 0) == 1 for vp in vps)
-    if not has_main:
-        try:
-            main_vp = sheet.add_viewport(
-                center=(sw * 0.5, sh * 0.5),
-                size=(sw, sh),
-                view_center_point=(sw * 0.5, sh * 0.5),
-                view_height=sh,
-                status=1,
-            )
-            main_vp.dxf.id = 1
-            main_vp.dxf.layer = "DEFPOINTS"
-        except Exception:
-            pass
-    next_id = 2
-    for vp in vps:
+    try:
+        sheet.reset_main_viewport()
+    except Exception:
+        pass
+    for vp in sheet.query("VIEWPORT"):
         cur_id = int(vp.dxf.get("id", 0) or 0)
         if cur_id == 1:
             vp.dxf.status = 1
-            continue
-        vp.dxf.id = next_id
-        vp.dxf.status = next_id
-        vp.dxf.layer = "DEFPOINTS"
-        next_id += 1
+            vp.dxf.flags = 557088
+            vp.dxf.layer = "VIEWPORTS"
+        else:
+            # AutoCAD Web & Desktop expect status=2 (active on-screen) on standard PaperSpace viewports
+            vp.dxf.status = 2
+            vp.dxf.layer = "VIEWPORTS"
     try:
-        sheet.dxf.limmin = (0.0, 0.0)
-        sheet.dxf.limmax = (sw, sh)
-        sheet.dxf.extmin = (0.0, 0.0, 0.0)
-        sheet.dxf.extmax = (sw, sh, 0.0)
+        sheet.reset_extents((0.0, 0.0, 0.0), (sw, sh, 0.0))
+        sheet.reset_limits((0.0, 0.0), (sw, sh))
     except Exception:
         pass
 
@@ -227,16 +233,16 @@ def polish_paperspace_dxf(
     sheet: Any,
     sheet_size: tuple[float, float] = (420.0, 297.0),
 ) -> None:
-    """Upgrade a rendered V3/V5 PaperSpace document for native AutoCAD Layout opening."""
+    """Upgrade a rendered V3/V5 PaperSpace document for native AutoCAD Desktop & AutoCAD Web opening."""
+    _ensure_clean_layout_table(doc, sheet_name=sheet.name)
     _normalize_paperspace_viewports(doc, sheet, sheet_size=sheet_size)
-    _remove_unused_layout1(doc, keep_name=sheet.name)
     try:
         doc.layouts.set_active_layout(sheet.name)
     except Exception:
         pass
     sw, sh = float(sheet_size[0]), float(sheet_size[1])
-    _set_header_extents(doc, 0.0, 0.0, sw, sh, tilemode=0)
     try:
+        doc.header["$TILEMODE"] = 0
         doc.header["$PLIMMIN"] = (0.0, 0.0)
         doc.header["$PLIMMAX"] = (sw, sh)
         doc.header["$PEXTMIN"] = (0.0, 0.0, 0.0)
@@ -482,27 +488,10 @@ def export_autocad_modelspace_sheet_dxf(
             sheet.delete_entity(se)
         except Exception:
             pass
+    _ensure_clean_layout_table(doc, sheet_name=sheet.name)
+    _ensure_viewports_layer(doc)
     sheet.page_setup(size=(sw, sh), margins=(0, 0, 0, 0))
-    _ensure_defpoints_layer(doc)
-    existing_vps = list(sheet.query("VIEWPORT"))
-    if not any(int(vp.dxf.get("id", 0) or 0) == 1 for vp in existing_vps):
-        try:
-            main_vp = sheet.add_viewport(
-                center=(sw * 0.5, sh * 0.5),
-                size=(sw, sh),
-                view_center_point=(sw * 0.5, sh * 0.5),
-                view_height=sh,
-                status=1,
-            )
-            main_vp.dxf.id = 1
-            main_vp.dxf.layer = "DEFPOINTS"
-        except Exception:
-            pass
-    else:
-        for vp in existing_vps:
-            if int(vp.dxf.get("id", 0) or 0) == 1:
-                vp.dxf.status = 1
-                vp.dxf.layer = "DEFPOINTS"
+    sheet.reset_main_viewport()
     model_vp = sheet.add_viewport(
         center=(sw * 0.5, sh * 0.5),
         size=(sw, sh),
@@ -510,15 +499,16 @@ def export_autocad_modelspace_sheet_dxf(
         view_height=h_m,
         status=2,
     )
-    model_vp.dxf.id = 2
-    model_vp.dxf.layer = "DEFPOINTS"
-
-    # 5. Set AutoCAD Desktop & AutoCAD Web opening metadata ($TILEMODE=1, *Active zoom, clean extents)
-    _remove_unused_layout1(doc, keep_name=sheet.name)
+    model_vp.dxf.layer = "VIEWPORTS"
     try:
-        doc.layouts.set_active_layout("Model")
+        sheet.reset_extents((0.0, 0.0, 0.0), (sw, sh, 0.0))
+        sheet.reset_limits((0.0, 0.0), (sw, sh))
+        msp.reset_extents((0.0, 0.0, 0.0), (w_m, h_m, 0.0))
+        msp.reset_limits((0.0, 0.0), (w_m, h_m))
     except Exception:
         pass
+
+    # 5. Set AutoCAD Desktop & AutoCAD Web opening metadata ($TILEMODE=1, *Active zoom, clean extents)
     _set_header_extents(doc, 0.0, 0.0, w_m, h_m, tilemode=1)
     _configure_active_vport(
         doc,
