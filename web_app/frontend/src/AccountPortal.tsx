@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from 'react';
 import axios from 'axios';
 import CaseLibraryPanel from './CaseLibraryPanel';
+import { ForceconMark } from './BrandLogo';
 import {
   Archive, ArchiveRestore, BookmarkCheck, BookmarkPlus, Database, Download,
   FileText, History, KeyRound, LockKeyhole, LogIn, LogOut, RefreshCw, RotateCcw,
@@ -103,8 +104,14 @@ export function LoginPage({ onLogin }: { onLogin: (user: AuthUser) => void }) {
 
   return <div style={{ minHeight: '100vh', background: '#0a0a0a', color: '#fff', display: 'grid', placeItems: 'center', padding: 24 }}>
     <form onSubmit={submit} style={{ width: 430, maxWidth: '100%', background: '#171717', border: '1px solid #303030', borderRadius: 8, padding: 28 }}>
-      <div style={{ width: 42, height: 42, display: 'grid', placeItems: 'center', background: '#2563eb', borderRadius: 5, marginBottom: 18 }}><LockKeyhole size={22} /></div>
-      <h1 style={{ fontSize: 22, margin: '0 0 6px' }}>工程師帳號登入</h1>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+        <ForceconMark size="md" />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <span style={{ fontSize: 20, fontWeight: 700, color: '#fff', letterSpacing: 0.5, lineHeight: 1.1 }}>DrawBridge</span>
+          <span style={{ fontSize: 11, color: '#a3a3a3', letterSpacing: 0.3 }}>FORCECON 智慧工程圖平台</span>
+        </div>
+      </div>
+      <h1 style={{ fontSize: 19, margin: '0 0 6px', display: 'flex', alignItems: 'center', gap: 8 }}><LockKeyhole size={17} color="#60a5fa" />工程師帳號登入</h1>
       <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6, margin: '0 0 22px' }}>輸入公司 Email 的帳號部分，再選擇所屬公司域名。</p>
       <label style={{ display: 'block', fontSize: 12, color: '#aaa', marginBottom: 7 }}>公司 Email</label>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: 8 }}>

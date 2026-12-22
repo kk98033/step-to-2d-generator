@@ -12,6 +12,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Html, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { ForceconMark } from './BrandLogo';
 import {
   AlertTriangle,
   Box,
@@ -2080,25 +2081,18 @@ export function ModelDiffWorkbench({
           <button
             type="button"
             onClick={onBackHome}
-            title="返回首頁"
+            title="返回 DrawBridge 首頁"
             style={{
-              width: 32,
-              height: 32,
-              borderRadius: 4,
+              padding: 0,
               border: 'none',
-              background: COLORS.primary,
-              color: '#ffffff',
-              fontWeight: 700,
-              fontSize: 13,
-              letterSpacing: 0.5,
-              display: 'flex',
+              background: 'transparent',
+              display: 'inline-flex',
               alignItems: 'center',
-              justifyContent: 'center',
               cursor: 'pointer',
               flexShrink: 0,
             }}
           >
-            FC
+            <ForceconMark size="sm" />
           </button>
 
           <div

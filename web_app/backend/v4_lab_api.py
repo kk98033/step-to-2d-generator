@@ -462,6 +462,12 @@ def get_parametric_2d_sheet_file_v4(
 def _collect_allowed_reference_roots(db_path: Path) -> List[Path]:
     """Collect server-configured reference DXF root directories for strict containment checks."""
     roots: List[Path] = []
+    multi_dirs = os.environ.get("CAD_REFERENCE_DXF_DIRS", "").strip()
+    if multi_dirs:
+        for entry in multi_dirs.split(os.pathsep):
+            entry = entry.strip()
+            if entry and Path(entry).is_dir():
+                roots.append(Path(entry).resolve())
     for env_key in ("CAD_TOLERANCE_DXF_DIR", "CAD_NEW_EXAMPLE_DIR", "CAD_REFERENCE_DIR"):
         raw = os.environ.get(env_key, "").strip()
         if raw:

@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState, type MouseEvent } from 'react';
 import axios from 'axios';
-import { Activity, ArchiveRestore, ArrowLeft, Cpu, Database, Gauge, LayoutDashboard, Menu, Network, Power, Settings, ShieldCheck, Tags, Users, X } from 'lucide-react';
+import { Activity, ArchiveRestore, ArrowLeft, Cpu, Database, Gauge, LayoutDashboard, Menu, Network, Power, Settings, Tags, Users, X } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, type AuthUser } from './AccountPortal';
+import { ForceconMark } from './BrandLogo';
 import { accountSections, adminActivePath, adminGroups } from './adminNavigation';
 import { auditActionLabels, requestInfo } from './AuditRequestDetails';
 import './adminCenter.css';
@@ -90,7 +91,7 @@ export default function AdminCenter() {
   return <div className="admin-center" onClick={navigate}>
     <header className="admin-topbar">
       <button className="admin-menu-toggle" onClick={() => setMenuOpen(!menuOpen)} aria-label="切換管理導覽" aria-expanded={menuOpen}>{menuOpen ? <X size={19} /> : <Menu size={19} />}</button>
-      <a href="/admin" className="admin-brand"><ShieldCheck size={22} color="#60a5fa" />系統管理中心</a>
+      <a href="/admin" className="admin-brand" style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}><ForceconMark size="sm" /><span>DrawBridge 系統管理中心</span></a>
       <div className="admin-status"><SystemStatus snapshot={{ connected, maintenance: Boolean(runtime?.runtime?.maintenance_mode), online: workforce?.summary?.online ?? null, idle: workforce?.summary?.idle ?? null, executing: workforce?.summary?.active_cad_users ?? null, queued: workforce?.summary?.queued_cad_users ?? null }} /><span title="最後成功更新時間">更新 {sampledAt || '—'}</span></div>
       <span className="admin-identity">{user.display_name || user.email}</span><a href="/" className="admin-home"><ArrowLeft size={15} />主系統</a>
     </header>

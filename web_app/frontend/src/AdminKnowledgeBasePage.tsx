@@ -627,7 +627,7 @@ export default function AdminKnowledgeBasePage() {
                   type="text"
                   value={inboxInput}
                   onChange={e => setInboxInput(e.target.value)}
-                  placeholder="/home/ncku-install/drawbridge-data/inbox"
+                  placeholder="/data/drawbridge/inbox"
                   style={inputStyle}
                 />
               </div>
@@ -639,7 +639,7 @@ export default function AdminKnowledgeBasePage() {
                   type="text"
                   value={archiveInput}
                   onChange={e => setArchiveInput(e.target.value)}
-                  placeholder="/home/ncku-install/drawbridge-data/v3_historical/dxf_reference"
+                  placeholder="/data/drawbridge/v3_historical/dxf_reference"
                   style={inputStyle}
                 />
               </div>

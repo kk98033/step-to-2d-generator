@@ -15,6 +15,7 @@ import CaseLibraryPanel from './CaseLibraryPanel';
 import RecommendationScopePanel from './RecommendationScopePanel';
 import { readRecommendationScope, saveRecommendationScope } from './recommendationScopeStorage';
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
+import { ForceconMark } from './BrandLogo';
 import SystemStatus from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
 import { ModelDiffWorkbench } from './ModelDiffWorkbench';
@@ -2155,20 +2156,21 @@ function WorkspaceApp({
   if (status === 'idle' || !status) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#0A0A0A', padding: 24, overflowY: 'auto' }}>
-        {/* FC Logo and Title */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 40, margin: '0 auto' }}>
-          <div style={{ width: 48, height: 48, background: '#3B82F6', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontWeight: 800, fontSize: 22, boxShadow: '0 4px 20px rgba(59,130,246,0.4)' }}>
-            FC
+        {/* FORCECON Logo and DrawBridge Title */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 40, margin: '0 auto 36px' }}>
+          <ForceconMark size="lg" />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <h1 style={{ fontSize: 28, fontWeight: 700, color: '#fff', margin: 0, letterSpacing: 0.6, lineHeight: 1.1 }}>DrawBridge</h1>
+            <span style={{ fontSize: 12, color: '#a3a3a3', letterSpacing: 0.4 }}>FORCECON 智慧工程圖平台</span>
           </div>
-          <h1 style={{ fontSize: 28, fontWeight: 700, color: '#fff', margin: 0, letterSpacing: 0.5 }}>Auto 2D Drawing System</h1>
         </div>
 
         {/* Upload Container */}
         <div style={{ maxWidth: 480, width: '100%', background: '#171717', padding: 32, borderRadius: 12, border: '1px solid #262626', boxShadow: '0 25px 50px rgba(0,0,0,0.5)', textAlign: 'center', margin: '0 auto' }}>
-          <div style={{ width: 64, height: 64, background: 'rgba(59,130,246,0.1)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px' }}>
+          <div style={{ width: 64, height: 64, background: 'rgba(59,130,246,0.1)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px' }}>
             <File color="#3B82F6" size={32} />
           </div>
-          <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 8 }}>FORCECON Auto 2D</h1>
+          <h2 style={{ fontSize: 22, fontWeight: 700, margin: '0 0 8px', color: '#fff' }}>DrawBridge</h2>
           {user.role === 'ADMIN' && (
             <>
               <a
@@ -2536,12 +2538,12 @@ function WorkspaceApp({
       <header style={{ height: 56, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
         <div 
           onClick={resetToHome}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', opacity: 0.9, transition: 'opacity 0.2s' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', opacity: 0.95, transition: 'opacity 0.2s' }}
           onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '1'; }}
-          onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '0.9'; }}
+          onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '0.95'; }}
         >
-          <div style={{ width: 32, height: 32, background: '#3B82F6', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 14 }}>FC</div>
-          <span style={{ fontWeight: 600, fontSize: 18, letterSpacing: 0.5 }}>Auto 2D Drawing System</span>
+          <ForceconMark size="sm" />
+          <span style={{ fontWeight: 700, fontSize: 18, letterSpacing: 0.6 }}>DrawBridge</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
           <CheckCircle size={16} color="#22c55e" />
@@ -4876,7 +4878,7 @@ function App() {
           <ShieldCheck size={15} color="#60a5fa" />
           <span className="system-session-label" style={{ color: '#737373' }}>工程師工作階段</span>
           <span style={{ border: '1px solid #3a3a3a', background: '#1f1f1f', padding: '2px 6px', color: user.role === 'ADMIN' ? '#93c5fd' : '#cbd5e1' }}>{user.role}</span>
-          {(v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
+          {Boolean(v4LabInfo?.sandbox_isolated) && (v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
             <span
               title={`${v4LabInfo.v5_engine_active ? 'V5.0 通用工程圖引擎實驗沙盒' : 'V4 實驗沙盒'} · 隔離=${v4LabInfo.sandbox_isolated ? '是' : '否'} · DB=${v4LabInfo.db_name} · 圖庫=${v4LabInfo.db_drawings_count} · BOM=${v4LabInfo.bom_non_blind_count}`}
               style={{
@@ -4912,7 +4914,7 @@ function App() {
               )}
             </span>
           )}
-          {(v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
+          {user.role === 'ADMIN' && Boolean(v4LabInfo?.sandbox_isolated) && (v4LabInfo?.engine_edition === 'V4_LAB' || v4LabInfo?.engine_edition === 'V5_LAB') && (
             <a
               href="/convergence"
               target="_blank"

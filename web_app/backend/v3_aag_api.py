@@ -1893,6 +1893,14 @@ def _resolve_reference_dxf_path(dxf_path_str: str, drawing_ref: str) -> Optional
         candidate_names.append(ref_l if ref_l.endswith(".dxf") else f"{ref_l}.dxf")
 
     search_roots: list[Path] = []
+    multi_dirs = os.environ.get("CAD_REFERENCE_DXF_DIRS", "").strip()
+    if multi_dirs:
+        for entry in multi_dirs.split(os.pathsep):
+            entry = entry.strip()
+            if entry:
+                p = Path(entry)
+                if p.is_dir() and p not in search_roots:
+                    search_roots.append(p)
     for env_key in ("CAD_TOLERANCE_DXF_DIR", "CAD_NEW_EXAMPLE_DIR", "CAD_REFERENCE_DIR"):
         raw = os.environ.get(env_key, "").strip()
         if raw:
