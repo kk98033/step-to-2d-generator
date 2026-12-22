@@ -5054,7 +5054,12 @@ async def get_results(job_id: str, current_user: CurrentUser = Depends(require_u
         "diff_result": job.get("diff_result"),
         "stats": job.get("stats"),
         "tree_old": job.get("tree_old"),
-        "tree_new": job.get("tree_new")
+        "tree_new": job.get("tree_new"),
+        "parts_diff": job.get("parts_diff"),
+        "diff_regions": job.get("diff_regions"),
+        "reports": job.get("reports"),
+        "filename": job.get("filename"),
+        "engine_version": job.get("engine_version"),
     }
 
 # === 模型比對 API ===
@@ -5066,44 +5071,55 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
         _set_job_state(
             job_id,
             status="processing",
-            message="已取得工作執行權，準備比對模型...",
+            message="已取得工作執行權，V2 B-Rep 面級 3D 差異分析啟動中...",
             started_at=_utc_iso(),
         )
-        from auto_2d_drawing.compare_models import compare_step_files
+        from drawing_v3_aag.engine.model_diff_v2 import compare_step_files_v2
         output_dir_name = f"diff_{job_id[:8]}"
         output_dir = os.path.join(OUTPUT_DIR, output_dir_name)
-        
+
         def progress_cb(msg):
             with jobs_lock:
                 logs = list(jobs[job_id].get("logs", []))
                 logs.append(msg)
             _set_job_state(job_id, message=msg, logs=logs[-200:])
-            
-        results = compare_step_files(old_path, new_path, output_dir, progress_callback=progress_cb)
-        
-        # 提取非路徑的資料
-        stats = results.pop('stats', None)
-        tree_old = results.pop('tree_old', None)
-        tree_new = results.pop('tree_new', None)
-        
-        # 將本地路徑轉換為 URL
+
+        results = compare_step_files_v2(old_path, new_path, output_dir, progress_callback=progress_cb)
+
+        stats = results.pop("stats", None)
+        tree_old = results.pop("tree_old", None)
+        tree_new = results.pop("tree_new", None)
+        parts_diff = results.pop("parts_diff", [])
+        diff_regions = results.pop("diff_regions", [])
+        raw_reports = results.pop("reports", {}) or {}
+        engine_ver = results.pop("engine_version", "model_diff_v2")
+
+        # Convert generated STL paths and ECN report paths to authenticated /api/files URLs
         diff_urls = {}
         for key, path in results.items():
-            if isinstance(path, str) and path.endswith('.stl'):
-                filename = os.path.basename(path)
-                diff_urls[key] = f"/api/files/{output_dir_name}/{filename}"
-            
+            if isinstance(path, str) and path.lower().endswith(".stl") and os.path.isfile(path):
+                diff_urls[key] = f"/api/files/{output_dir_name}/{os.path.basename(path)}"
+
+        report_urls = {}
+        for rkey, rpath in raw_reports.items():
+            if isinstance(rpath, str) and os.path.isfile(rpath):
+                report_urls[rkey] = f"/api/files/{output_dir_name}/{os.path.basename(rpath)}"
+
         jobs[job_id]["diff_result"] = diff_urls
         jobs[job_id]["stats"] = stats
         jobs[job_id]["tree_old"] = tree_old
         jobs[job_id]["tree_new"] = tree_new
+        jobs[job_id]["parts_diff"] = parts_diff
+        jobs[job_id]["diff_regions"] = diff_regions
+        jobs[job_id]["reports"] = report_urls
+        jobs[job_id]["engine_version"] = engine_ver
         jobs[job_id]["output_dir"] = output_dir_name
         identity_store.claim_model(
             output_dir_name,
             jobs[job_id]["owner_user_id"],
             jobs[job_id].get("filename"),
         )
-        _set_job_state(job_id, status="completed", message="比對完成", completed_at=_utc_iso())
+        _set_job_state(job_id, status="completed", message="3D 版本比對與差異報表產出完成", completed_at=_utc_iso())
         
     except Exception as e:
         _set_job_state(job_id, status="error", message=f"比對發生錯誤: {str(e)}", completed_at=_utc_iso())
@@ -5568,8 +5584,9 @@ def tolerance_audit_v2_page():
     return FileResponse(public_page, media_type="text/html")
 
 
-@app.get("/convergence", include_in_schema=False)
-@app.get("/convergence/", include_in_schema=False)
+@app.get("/convergence", include_in_schema=False, dependencies=[Depends(require_admin)])
+@app.get("/convergence/", include_in_schema=False, dependencies=[Depends(require_admin)])
+@app.get("/v5-convergence-monitor.html", include_in_schema=False, dependencies=[Depends(require_admin)])
 def v5_convergence_monitor_page():
     """Serve the live V5.1 autonomous convergence monitor (lab sandbox only)."""
     if os.environ.get("CAD_V4_LAB_MODE", "").strip().lower() not in {"1", "true", "yes", "on"}:

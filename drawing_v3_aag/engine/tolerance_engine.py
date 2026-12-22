@@ -517,22 +517,28 @@ class V3ToleranceEngine:
         similar_drawing_scores: dict[str, float] | None = None,
         ranked_similar_drawings: Sequence[tuple[str, float, bool]] | None = None,
         reference_drawing_file: str | None = None,
+        reference_source_mode: str | None = None,
     ) -> dict[str, Any]:
         profile = self.store.get_profile(profile_id)
         display_format = str(profile.get("tolerance_display_format") or "LIMITS")
-        personal_cases = self.store.list_personal_cases(profile_id=profile_id)
+        eff_ref_mode = str(reference_source_mode or profile.get("reference_source_mode") or "COMPANY_ONLY").strip().upper()
+        if eff_ref_mode not in ("COMPANY_ONLY", "PERSONAL_ONLY", "BOTH"):
+            eff_ref_mode = "COMPANY_ONLY"
+        use_personal = eff_ref_mode in ("PERSONAL_ONLY", "BOTH")
+        eff_include_company = bool(include_company_cases) and eff_ref_mode in ("COMPANY_ONLY", "BOTH")
+        personal_cases = self.store.list_personal_cases(profile_id=profile_id, only_active=True) if use_personal else []
         customer_names = {c["customer_id"]: c["name"] for c in self.store.list_customers(profile_id=profile_id)}
 
         # Decide historical company source: prefer isolated V3 SQLite DB unless 'legacy' requested
-        hstore = self._get_v3_hist_store() if include_company_cases else None
+        hstore = self._get_v3_hist_store() if eff_include_company else None
         hist_stats = hstore.get_stats() if hstore is not None else {"eligible_cases": 0}
         use_v3_hist = bool(
-            include_company_cases
+            eff_include_company
             and company_source in ("auto", "v3_historical")
             and hstore is not None
             and hist_stats.get("eligible_cases", 0) > 0
         )
-        company_cases = [] if (not include_company_cases or use_v3_hist) else self._get_company_cases()
+        company_cases = [] if (not eff_include_company or use_v3_hist) else self._get_company_cases()
         fit_map = fit_functions or {}
         sim_scores = dict(similar_drawing_scores or {})
 

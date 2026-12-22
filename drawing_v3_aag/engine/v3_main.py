@@ -1797,7 +1797,8 @@ class V3EngineService:
         *,
         profile_id: str,
         customer_id: str | None,
-    ) -> tuple[str, int, int, str, str, int, int]:
+        reference_source_mode: str | None = None,
+    ) -> tuple[str, int, int, str, str, str, int, int]:
         resolved_str, mtime_ns, size = _step_file_key(step_path)
         p_mtime = _sqlite_mtime_ns(getattr(self.store, "db_path", None))
         h_mtime = _sqlite_mtime_ns(self._current_hist_db_path())
@@ -1807,13 +1808,14 @@ class V3EngineService:
             size,
             str(profile_id or ""),
             str(customer_id or ""),
+            str(reference_source_mode or ""),
             p_mtime,
             h_mtime,
         )
 
     def _lookup_analysis_cache(
         self,
-        analysis_key: tuple[str, int, int, str, str, int, int],
+        analysis_key: tuple[str, int, int, str, str, str, int, int],
     ) -> dict[str, Any] | None:
         now = time.monotonic()
         with self._cache_lock:
@@ -2030,12 +2032,14 @@ class V3EngineService:
         *,
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
+        reference_source_mode: str | None = None,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
         analysis_key = self._analysis_cache_key(
             step_path,
             profile_id=profile_id,
             customer_id=customer_id,
+            reference_source_mode=reference_source_mode,
         )
         if not force_refresh:
             cached = self._lookup_analysis_cache(analysis_key)
@@ -2053,12 +2057,14 @@ class V3EngineService:
                 step_path,
                 profile_id=profile_id,
                 customer_id=customer_id,
+                reference_source_mode=reference_source_mode,
                 force_refresh=force_refresh,
             )
             final_key = self._analysis_cache_key(
                 step_path,
                 profile_id=profile_id,
                 customer_id=customer_id,
+                reference_source_mode=reference_source_mode,
             )
             self._store_analysis_cache(final_key, payload)
             return copy.deepcopy(payload)
@@ -2069,15 +2075,24 @@ class V3EngineService:
         *,
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
+        reference_source_mode: str | None = None,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
         _, _, aag, analysis = self._ensure_shape_loaded(step_path, force_refresh=force_refresh)
 
+        # Respect engineer's reference_source_mode preference (Default: COMPANY_ONLY)
+        profile = self.store.get_profile(profile_id)
+        eff_ref_mode = str(reference_source_mode or profile.get("reference_source_mode") or "COMPANY_ONLY").strip().upper()
+        if eff_ref_mode not in ("COMPANY_ONLY", "PERSONAL_ONLY", "BOTH"):
+            eff_ref_mode = "COMPANY_ONLY"
+        use_company = eff_ref_mode in ("COMPANY_ONLY", "BOTH")
+        use_personal = eff_ref_mode in ("PERSONAL_ONLY", "BOTH")
+
         # Attach personalized/customer selection habits + empirical company historical priors
         fam = str(analysis["classification"].get("part_family") or "GENERAL")
-        habits = self.store.get_habit_defaults(profile_id, fam, customer_id=customer_id)
+        habits = self.store.get_habit_defaults(profile_id, fam, customer_id=customer_id) if use_personal else {}
         hist_priors: dict[str, dict[str, Any]] = {}
-        hstore = self.tolerance._get_v3_hist_store()
+        hstore = self.tolerance._get_v3_hist_store() if use_company else None
         if hstore is not None:
             try:
                 hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
@@ -2088,8 +2103,12 @@ class V3EngineService:
                 hist_priors = {}
 
         # Transfer saved engineer/customer Learn-by-Demonstration rules via AAG face signatures
-        demo_rules = self.store.list_demonstration_rules(
-            profile_id=profile_id, customer_id=customer_id, part_family=fam
+        demo_rules = (
+            self.store.list_demonstration_rules(
+                profile_id=profile_id, customer_id=customer_id, part_family=fam
+            )
+            if use_personal
+            else []
         )
         matched_demos = match_demonstration_rules(aag, demo_rules)
         demo_intents: list[dict[str, Any]] = []
@@ -2421,13 +2440,33 @@ class V3EngineService:
                 enriched["default_side"] = h["preferred_side"]
             enriched_intents.append(enriched)
 
-        personal_similar = self.store.find_similar_drawings(
-            analysis["structural_signature"], profile_id=profile_id, min_similarity=0.72, limit=5
+        personal_similar = (
+            self.store.find_similar_drawings(
+                analysis["structural_signature"],
+                profile_id=profile_id,
+                min_similarity=0.72,
+                limit=5,
+                include_company_saved=use_company,
+                only_company_saved=(use_company and not use_personal),
+            )
+            if (use_personal or use_company)
+            else []
         )
         tagged_similar: list[dict[str, Any]] = []
         cust_sim_cnt = 0
         pers_sim_cnt = 0
+        comp_saved_cnt = 0
         for ps in personal_similar:
+            tdb = str(ps.get("target_db") or ("customer" if ps.get("customer_id") else "personal"))
+            if tdb == "company":
+                comp_saved_cnt += 1
+                tagged_similar.append({
+                    **ps,
+                    "source_type": "COMPANY_SAVED_SNAPSHOT",
+                    "source_label": "公司精選 V5 參考",
+                    "can_apply_clone": True,
+                })
+                continue
             is_cust_match = bool(customer_id and ps.get("customer_id") == customer_id)
             if is_cust_match:
                 cust_sim_cnt += 1
@@ -2435,7 +2474,7 @@ class V3EngineService:
             tagged_similar.append({
                 **ps,
                 "source_type": "CUSTOMER_SNAPSHOT" if is_cust_match else "PERSONAL_SNAPSHOT",
-                "source_label": "同客戶 V3 歸檔" if is_cust_match else "個人 V3 歸檔",
+                "source_label": "同客戶參考庫" if is_cust_match else "個人參考庫",
                 "can_apply_clone": True,
             })
 
@@ -2589,8 +2628,13 @@ class V3EngineService:
             except Exception:
                 company_similar = []
 
-        # Smart-ranked merged list: Customer V3 > Personal V3 > Company Historical Official Drawings
-        source_rank = {"CUSTOMER_SNAPSHOT": 0, "PERSONAL_SNAPSHOT": 1, "COMPANY_HISTORICAL": 2}
+        # Smart-ranked merged list: Customer > Personal > Company Saved V5 > Company Historical Official
+        source_rank = {
+            "CUSTOMER_SNAPSHOT": 0,
+            "PERSONAL_SNAPSHOT": 1,
+            "COMPANY_SAVED_SNAPSHOT": 2,
+            "COMPANY_HISTORICAL": 3,
+        }
         all_similar = sorted(
             tagged_similar + company_similar,
             key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
@@ -2621,6 +2665,7 @@ class V3EngineService:
         return {
             **analysis,
             "intents": enriched_intents,
+            "reference_source_mode": eff_ref_mode,
             "recommended_include_section": rec_include_section,
             "recommended_section_reason": rec_section_reason,
             "demonstrated_rule_matches": len(demo_intents),
@@ -2630,7 +2675,7 @@ class V3EngineService:
                 "all": len(all_similar),
                 "customer": cust_sim_cnt,
                 "personal": pers_sim_cnt,
-                "company": len(company_similar),
+                "company": len(company_similar) + comp_saved_cnt,
             },
             "material_options": MATERIAL_PROCESSES,
             "fit_options": FIT_FUNCTIONS,
@@ -2779,8 +2824,14 @@ class V3EngineService:
         include_company_cases: bool = True,
         company_source: str = "auto",
         reference_drawing_file: str | None = None,
+        reference_source_mode: str | None = None,
     ) -> dict[str, Any]:
-        analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
+        analysis = self.load_and_analyse(
+            step_path,
+            profile_id=profile_id,
+            customer_id=customer_id,
+            reference_source_mode=reference_source_mode,
+        )
         all_intents = list(analysis["intents"]) + list(extra_intents)
 
         # Feed Top-5 whole-model similar company drawings directly into tolerance scoring
@@ -2847,6 +2898,7 @@ class V3EngineService:
             similar_drawing_scores=similar_drawing_scores,
             ranked_similar_drawings=ranked_similar_drawings,
             reference_drawing_file=ref_clean or None,
+            reference_source_mode=reference_source_mode,
         )
 
     def map_company_drawing_rules(
@@ -4933,3 +4985,143 @@ class V3EngineService:
             self.invalidate_analysis_cache(profile_id=profile_id)
 
         return result
+
+    def save_drawing_to_reference_db(
+        self,
+        step_path: Path,
+        selections: Sequence[dict[str, Any]],
+        *,
+        part_name: str = "PART",
+        model_id: str = "",
+        part_id: str = "",
+        profile_id: str = "default_engineer",
+        target_db: str = "personal",
+        customer_id: str | None = None,
+        material_process: str = "UNSPECIFIED",
+        render_id: str = "",
+    ) -> dict[str, Any]:
+        """Explicit engineer save to chosen target DB with Latest-Only Upsert (never stacks duplicates)."""
+        from .personalization_store import compute_canonical_part_key
+        from .tolerance_engine import format_tolerance_value
+
+        _, _, aag, _raw = self._ensure_shape_loaded(step_path)
+        enriched_analysis = self.load_and_analyse(step_path, profile_id=profile_id, customer_id=customer_id)
+        fam = str(enriched_analysis["classification"].get("part_family") or "GENERAL")
+        intents_by_id = {i["intent_id"]: i for i in enriched_analysis["intents"]}
+        tdb = str(target_db or "personal").strip().lower()
+        if tdb not in ("personal", "customer", "company"):
+            tdb = "customer" if customer_id else "personal"
+        eff_cid = customer_id if tdb == "customer" else None
+        ckey = compute_canonical_part_key(
+            part_name,
+            fam,
+            model_id=model_id,
+            part_id=part_id,
+            structural_signature=enriched_analysis.get("structural_signature"),
+        )
+
+        # Latest-Only Upsert: deactivate previous tolerance cases for this exact part in target_db
+        superseded_cases = self.store.deactivate_cases_for_part(
+            profile_id=profile_id,
+            target_db=tdb,
+            customer_id=eff_cid,
+            canonical_part_key=ckey,
+        )
+
+        # Enrich selections with readable metadata
+        enriched_snapshot_sels: list[dict[str, Any]] = []
+        for sel in selections:
+            it_meta = intents_by_id.get(sel.get("intent_id")) or sel.get("intent") or {}
+            tcfg = sel.get("tolerance_config")
+            tstr = format_tolerance_value(tcfg) if isinstance(tcfg, dict) and tcfg.get("mode") not in (None, "NONE") else ""
+            enriched_snapshot_sels.append({
+                **sel,
+                "name": sel.get("name") or it_meta.get("name") or sel.get("intent_id"),
+                "measurement_role": sel.get("measurement_role") or it_meta.get("measurement_role") or "",
+                "nominal_value": sel.get("nominal_value") or it_meta.get("nominal_value"),
+                "tolerance_str": sel.get("tolerance_str") or tstr,
+            })
+
+        snap = self.store.save_drawing_snapshot(
+            profile_id=profile_id,
+            customer_id=eff_cid,
+            part_name=part_name,
+            part_family=fam,
+            material_process=material_process,
+            structural_signature=enriched_analysis["structural_signature"],
+            selections=enriched_snapshot_sels,
+            render_id=render_id,
+            model_id=model_id,
+            part_id=part_id,
+            target_db=tdb,
+            canonical_part_key=ckey,
+        )
+
+        # Only record personal/customer selection habits when saving to personal/customer DB
+        if tdb in ("personal", "customer"):
+            self.store.record_selection_habits(
+                profile_id=profile_id,
+                customer_id=eff_cid,
+                part_family=fam,
+                shown_intents=enriched_analysis["intents"],
+                selected_items=selections,
+            )
+
+        archived_cases = []
+        saved_demos = 0
+        for sel in selections:
+            intent = intents_by_id.get(sel.get("intent_id")) or sel.get("intent")
+            if not intent:
+                continue
+            tol_cfg = sel.get("tolerance_config")
+            if tdb in ("personal", "customer") and intent.get("source_layer") in ("USER_FACE_PICK", "DEMONSTRATED_RULE"):
+                valid_fids = [fid for fid in (intent.get("face_ids") or []) if fid in aag.faces][:2]
+                if valid_fids:
+                    face_sigs = [compute_face_signature(aag, fid) for fid in valid_fids]
+                    self.store.save_demonstration_rule(
+                        profile_id=profile_id,
+                        customer_id=eff_cid,
+                        part_family=fam,
+                        source_part_name=part_name,
+                        measurement_role=str(intent.get("measurement_role") or "GENERAL_FACE_DISTANCE"),
+                        dim_type=str(intent.get("dim_type") or "LINEAR"),
+                        face_signatures=face_sigs,
+                        preferred_view=sel.get("view") or intent.get("preferred_view"),
+                        preferred_side=sel.get("side") or intent.get("default_side"),
+                        fit_function=str(sel.get("fit_function") or "AUTO"),
+                        tolerance_config=tol_cfg if (tol_cfg and tol_cfg.get("mode") not in (None, "NONE")) else None,
+                    )
+                    saved_demos += 1
+            if not tol_cfg or tol_cfg.get("mode") in (None, "NONE"):
+                continue
+            case = self.store.archive_personal_case(
+                profile_id=profile_id,
+                customer_id=eff_cid,
+                part_name=part_name,
+                part_family=fam,
+                material_process=material_process,
+                fit_function=str(sel.get("fit_function") or "AUTO"),
+                measurement_role=str(intent.get("measurement_role") or "UNKNOWN"),
+                dim_type=str(intent.get("dim_type") or "LINEAR"),
+                nominal_value=float(intent.get("nominal_value") or 0.0),
+                tolerance_config=tol_cfg,
+                face_signature=",".join(intent.get("face_ids") or []),
+                source_drawing=part_name,
+                render_id=render_id,
+                canonical_part_key=ckey,
+                snapshot_id=snap["snapshot_id"],
+                target_db=tdb,
+            )
+            archived_cases.append(case)
+
+        self.invalidate_analysis_cache(profile_id=None if tdb == "company" else profile_id)
+        return {
+            "snapshot_id": snap["snapshot_id"],
+            "target_db": tdb,
+            "customer_id": eff_cid,
+            "canonical_part_key": ckey,
+            "superseded_snapshots": snap.get("superseded_count", 0),
+            "superseded_cases": superseded_cases,
+            "archived_case_count": len(archived_cases),
+            "saved_demonstration_rules": saved_demos,
+        }

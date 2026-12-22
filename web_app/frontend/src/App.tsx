@@ -17,8 +17,16 @@ import { readRecommendationScope, saveRecommendationScope } from './recommendati
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import SystemStatus from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
+import { ModelDiffWorkbench } from './ModelDiffWorkbench';
 import { clearV4PanelCache } from './V4NotesAndDerivedPanel';
-import { fetchV4LabInfo, type EngineId, type V4LabInfoResponse } from './v3AagApi';
+import {
+  fetchV4LabInfo,
+  getActiveV3RenderJob,
+  V3_RENDER_QUEUE_EVENT,
+  type EngineId,
+  type V3RenderJobStatus,
+  type V4LabInfoResponse,
+} from './v3AagApi';
 import { Canvas, useThree } from '@react-three/fiber';
 import { OrbitControls, Html } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -547,124 +555,6 @@ function SinglePartViewer({ stlUrl }: { stlUrl: string }) {
   );
 }
 
-// --- Diff Viewer (loads multiple STLs with specific materials) ---
-function DiffViewer({ diffUrls, visibleLayers, viewMode, wiperValue }: { diffUrls: Record<string, string>, visibleLayers: Record<string, boolean>, viewMode: 'overlay'|'wireframe'|'wiper', wiperValue: number }) {
-  const { camera } = useThree();
-  const [geometries, setGeometries] = useState<Record<string, THREE.BufferGeometry>>({});
-  const [bbox, setBbox] = useState<THREE.Box3 | null>(null);
-  
-  const planeOld = React.useMemo(() => new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0), []);
-  const planeNew = React.useMemo(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), []);
-
-  if (bbox && viewMode === 'wiper') {
-      const xRange = bbox.max.x - bbox.min.x;
-      const clipX = bbox.min.x + (xRange * wiperValue) / 100;
-      planeOld.constant = clipX;
-      planeNew.constant = -clipX;
-  }
-  
-  useEffect(() => {
-    const loader = new STLLoader();
-    const newGeoms: Record<string, THREE.BufferGeometry> = {};
-    let loadedCount = 0;
-    const totalToLoad = Object.keys(diffUrls).length;
-    
-    if (totalToLoad === 0) return;
-    
-    // Create an overall bounding box
-    const overallBox = new THREE.Box3();
-    
-    Object.entries(diffUrls).forEach(([key, url]) => {
-      loader.load(
-        url,
-        (geom: any) => {
-          geom.computeVertexNormals();
-          geom.computeBoundingBox();
-          overallBox.union(geom.boundingBox);
-          newGeoms[key] = geom;
-          loadedCount++;
-          
-          if (loadedCount === totalToLoad) {
-            // Auto-center based on overall box
-            const center = new THREE.Vector3();
-            overallBox.getCenter(center);
-            
-            Object.values(newGeoms).forEach(g => {
-              g.translate(-center.x, -center.y, -center.z);
-            });
-            
-            // Recompute overall after translate
-            overallBox.translate(center.clone().negate());
-            
-            // Fit camera
-            const sphere = new THREE.Sphere();
-            overallBox.getBoundingSphere(sphere);
-            const radius = sphere.radius;
-            const dist = radius * 3;
-            (camera as THREE.PerspectiveCamera).position.set(dist, dist, dist);
-            (camera as THREE.PerspectiveCamera).near = 0.01;
-            (camera as THREE.PerspectiveCamera).far = radius * 100;
-            (camera as THREE.PerspectiveCamera).updateProjectionMatrix();
-            
-            setGeometries(newGeoms);
-            setBbox(overallBox);
-          }
-        },
-        undefined,
-        (err) => {
-          console.error(`Failed to load STL layer ${key}:`, err);
-          loadedCount++;
-          if (loadedCount === totalToLoad && Object.keys(newGeoms).length > 0) {
-            setGeometries(newGeoms);
-            setBbox(overallBox);
-          }
-        }
-      );
-    });
-    
-    return () => {
-      Object.values(newGeoms).forEach(g => g.dispose());
-    };
-  }, [diffUrls, camera]);
-
-  return (
-    <group>
-      {geometries['unchanged'] && visibleLayers['unchanged'] && (
-        <mesh geometry={geometries['unchanged']}>
-          <meshPhongMaterial color="#888888" transparent={true} opacity={0.3} flatShading={true} side={THREE.DoubleSide} />
-        </mesh>
-      )}
-      {geometries['added'] && visibleLayers['added'] && (
-        <mesh geometry={geometries['added']}>
-          <meshPhongMaterial 
-             color="#22c55e" 
-             transparent={true} 
-             opacity={viewMode === 'wireframe' ? 0.9 : 0.7} 
-             shininess={80} 
-             flatShading={true} 
-             side={THREE.DoubleSide} 
-             clippingPlanes={viewMode === 'wiper' ? [planeNew] : []}
-          />
-        </mesh>
-      )}
-      {geometries['removed'] && visibleLayers['removed'] && (
-        <mesh geometry={geometries['removed']}>
-          <meshPhongMaterial 
-             color="#ef4444" 
-             transparent={true} 
-             opacity={viewMode === 'wireframe' ? 0.3 : 0.7} 
-             shininess={80} 
-             flatShading={true} 
-             side={THREE.DoubleSide} 
-             wireframe={viewMode === 'wireframe'}
-             clippingPlanes={viewMode === 'wiper' ? [planeOld] : []}
-          />
-        </mesh>
-      )}
-    </group>
-  );
-}
-
 // --- Tree Component ---
 function TreeNode({ node, onSelect, selectedPart, disabled = false }: any) {
   const [expanded, setExpanded] = useState(true);
@@ -782,10 +672,6 @@ function WorkspaceApp({
   onWorkspaceStatusChange?: (effectiveStatus: string) => void;
 }) {
   const [uploadMode, setUploadMode] = useState<'single' | 'diff'>('single');
-  const [visibleLayers, setVisibleLayers] = useState({ added: true, removed: true, unchanged: true });
-  const [viewMode, setViewMode] = useState<'overlay' | 'wireframe' | 'wiper'>('overlay');
-  const [activeTab, setActiveTab] = useState<'layers' | 'data' | 'tree'>('layers');
-  const [wiperValue, setWiperValue] = useState<number>(50);
   
   const [file, setFile] = useState<globalThis.File | null>(null);
   const [fileOld, setFileOld] = useState<globalThis.File | null>(null);
@@ -893,6 +779,46 @@ function WorkspaceApp({
   const [annotationJobMessage, setAnnotationJobMessage] = useState('');
   const [annotationQueuePosition, setAnnotationQueuePosition] = useState(0);
   const [annotationWorkerLimit, setAnnotationWorkerLimit] = useState(1);
+  const [v3QueueJob, setV3QueueJob] = useState<V3RenderJobStatus | null>(null);
+
+  useEffect(() => {
+    const onQueueUpdate = (evt: Event) => {
+      const detail = (evt as CustomEvent<V3RenderJobStatus | null>).detail ?? null;
+      setV3QueueJob(detail);
+    };
+    window.addEventListener(V3_RENDER_QUEUE_EVENT, onQueueUpdate);
+    // Reconnect to any active V5.5 render job if the engineer refreshed mid-queue
+    let pollTimer: number | null = null;
+    getActiveV3RenderJob()
+      .then((res) => {
+        if (res.active && res.job) {
+          setV3QueueJob(res.job);
+          const pollActive = () => {
+            getActiveV3RenderJob()
+              .then((next) => {
+                if (next.active && next.job) {
+                  setV3QueueJob(next.job);
+                  pollTimer = window.setTimeout(pollActive, 1000);
+                } else {
+                  setV3QueueJob(null);
+                }
+              })
+              .catch(() => setV3QueueJob(null));
+          };
+          pollTimer = window.setTimeout(pollActive, 1000);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      window.removeEventListener(V3_RENDER_QUEUE_EVENT, onQueueUpdate);
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, []);
+
+  const isAnyV3RenderLocked = Boolean(
+    isV3PartBusy ||
+      (v3QueueJob && ['queued', 'processing', 'finalizing'].includes(v3QueueJob.status)),
+  );
 
   useEffect(() => {
     if (user.role !== 'ADMIN' && candidateEngine !== 'v3_aag') {
@@ -1157,10 +1083,6 @@ function WorkspaceApp({
     onWorkspaceStatusChange?.(isIdleHome ? 'idle' : (status || 'busy'));
   }, [workspaceRestored, status, file, fileOld, fileNew, jobId, onWorkspaceStatusChange]);
 
-  // --- Tree Diff State ---
-  const [diffedTreeOld, setDiffedTreeOld] = useState<any>(null);
-  const [diffedTreeNew, setDiffedTreeNew] = useState<any>(null);
-
   useEffect(() => {
     axios.get(`${API_BASE}/api/annotation/templates`)
       .then(res => {
@@ -1204,41 +1126,6 @@ function WorkspaceApp({
     setExternalPredictionMeta(null);
     setRecommendSummary(null);
   }, [selectedPart]);
-
-  useEffect(() => {
-    if (results?.tree_old && results?.tree_new) {
-      const getPathCounts = (n: any, p: string, res = new Map<string, number>()) => {
-        const cp = p + "/" + n.name;
-        res.set(cp, (res.get(cp) || 0) + 1);
-        n.children?.forEach((c: any) => getPathCounts(c, cp, res));
-        return res;
-      };
-      
-      const oldCounts = getPathCounts(results.tree_old, "");
-      const newCounts = getPathCounts(results.tree_new, "");
-
-      const markNode = (n: any, p: string, otherCounts: Map<string, number>, isOld: boolean, myTracker: Map<string, number>): any => {
-        const cp = p + "/" + n.name;
-        const index = (myTracker.get(cp) || 0) + 1;
-        myTracker.set(cp, index);
-
-        const otherTotal = otherCounts.get(cp) || 0;
-        let status = 'unchanged';
-        if (index > otherTotal) {
-          status = isOld ? 'removed' : 'added';
-        }
-
-        return { 
-          ...n, 
-          diffStatus: status, 
-          children: n.children?.map((c: any) => markNode(c, cp, otherCounts, isOld, myTracker)) 
-        };
-      };
-
-      setDiffedTreeOld(markNode(results.tree_old, "", newCounts, true, new Map()));
-      setDiffedTreeNew(markNode(results.tree_new, "", oldCounts, false, new Map()));
-    }
-  }, [results]);
 
   useEffect(() => {
     let active = true;
@@ -2031,28 +1918,6 @@ function WorkspaceApp({
   const [sidebarWidth, setSidebarWidth] = useState<number>(320);
   const isResizing = useRef(false);
 
-  // --- Sync Scroll State ---
-  const treeOldRef = useRef<HTMLDivElement>(null);
-  const treeNewRef = useRef<HTMLDivElement>(null);
-  const isSyncingLeftScroll = useRef(false);
-  const isSyncingRightScroll = useRef(false);
-
-  const handleTreeOldScroll = (e: any) => {
-    if (!isSyncingLeftScroll.current && treeNewRef.current) {
-      isSyncingRightScroll.current = true;
-      treeNewRef.current.scrollTop = e.target.scrollTop;
-    }
-    isSyncingLeftScroll.current = false;
-  };
-
-  const handleTreeNewScroll = (e: any) => {
-    if (!isSyncingRightScroll.current && treeOldRef.current) {
-      isSyncingLeftScroll.current = true;
-      treeOldRef.current.scrollTop = e.target.scrollTop;
-    }
-    isSyncingRightScroll.current = false;
-  };
-
   const handleMouseMove = React.useCallback((e: MouseEvent) => {
     if (!isResizing.current) return;
     setSidebarWidth(Math.max(260, Math.min(e.clientX, window.innerWidth - 50)));
@@ -2306,7 +2171,7 @@ function WorkspaceApp({
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', margin: '16px 0 8px', padding: '10px 14px', background: '#2563eb', border: '1px solid #2563eb', borderRadius: 6, color: '#fff', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
               >
                 <Database size={17} />
-                <span>公差提取視覺稽核 V2</span>
+                <span>公差提取視覺稽核 V2 [Archive]</span>
                 <ExternalLink size={14} />
               </a>
               <a
@@ -2314,9 +2179,9 @@ function WorkspaceApp({
                 style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', margin: '0 0 20px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#dbeafe', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
               >
                 <Database size={17} />
-                <span>開啟公差案例檢視器</span>
+                <span>公差案例檢視器 [Archive]</span>
                 <span style={{ fontSize: 9, lineHeight: 1, padding: '3px 5px', borderRadius: 3, border: '1px solid #b45309', background: '#292117', color: '#fbbf24', letterSpacing: 0.6 }}>
-                  BETA
+                  ADMIN
                 </span>
                 <ExternalLink size={14} />
               </a>
@@ -2594,176 +2459,21 @@ function WorkspaceApp({
     );
   }
 
-  // --- Diff Result State ---
+  // --- Diff Result State (V2 B-Rep Face-Level + Assembly 3D Version Diff Workbench) ---
   if (results?.diff_result) {
-    const diffUrls: Record<string, string> = {};
-    for (const [k, v] of Object.entries(results.diff_result)) {
-      diffUrls[k] = `${API_BASE}${String(v)}`;
-    }
-
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#0A0A0A', color: '#fff' }}>
-        <header style={{ height: 56, borderBottom: '1px solid #262626', background: '#171717', display: 'flex', alignItems: 'center', padding: '0 16px', justifyContent: 'space-between', flexShrink: 0 }}>
-          <div 
-            onClick={resetToHome}
-            style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', opacity: 0.9, transition: 'opacity 0.2s' }}
-            onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '1'; }}
-            onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.opacity = '0.9'; }}
-          >
-            <div style={{ width: 32, height: 32, background: '#3B82F6', borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 14 }}>FC</div>
-            <span style={{ fontWeight: 600, fontSize: 18, letterSpacing: 0.5 }}>Auto 2D Drawing System</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
-            <CheckCircle size={16} color="#22c55e" />
-            <span>3D 比對完成</span>
-            <button onClick={resetToHome} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13 }}>
-              <Home size={14} /> 返回首頁
-            </button>
-          </div>
-        </header>
-
-        <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-          {/* Left Panel: Tabs & Controls */}
-          <div style={{ width: sidebarWidth, minWidth: 260, flexShrink: 0, borderRight: '1px solid #262626', background: '#111', display: 'flex', flexDirection: 'column' }}>
-            <div style={{ display: 'flex', borderBottom: '1px solid #262626', background: '#0a0a0a' }}>
-              <div onClick={() => setActiveTab('layers')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'layers' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'layers' ? '#fff' : '#666' }}>圖層與模式</div>
-              <div onClick={() => setActiveTab('data')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'data' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'data' ? '#fff' : '#666' }}>數據差異</div>
-              <div onClick={() => setActiveTab('tree')} style={{ flex: 1, padding: '12px 0', textAlign: 'center', fontSize: 13, fontWeight: 600, cursor: 'pointer', borderBottom: activeTab === 'tree' ? '2px solid #3B82F6' : '2px solid transparent', color: activeTab === 'tree' ? '#fff' : '#666' }}>模型樹</div>
-            </div>
-            
-            <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
-              {activeTab === 'layers' && (
-                <>
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>顯示模式 (View Mode)</h3>
-                  <div style={{ display: 'flex', gap: 8, marginBottom: 24 }}>
-                    <button onClick={() => setViewMode('overlay')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'overlay' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>一般疊加</button>
-                    <button onClick={() => setViewMode('wireframe')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wireframe' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>實體+線框</button>
-                    <button onClick={() => setViewMode('wiper')} style={{ flex: 1, padding: '8px 0', background: viewMode === 'wiper' ? '#3B82F6' : '#222', border: 'none', borderRadius: 6, color: '#fff', fontSize: 12, cursor: 'pointer' }}>X光滑桿</button>
-                  </div>
-
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>圖層控制 (Layers)</h3>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', cursor: 'pointer' }}>
-                    <input type="checkbox" checked={visibleLayers.added} onChange={(e) => setVisibleLayers(prev => ({ ...prev, added: e.target.checked }))} />
-                    <div style={{ width: 12, height: 12, background: '#22c55e', borderRadius: 2 }} />
-                    <span style={{ fontSize: 14 }}>新版模型 (New)</span>
-                  </label>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 0', cursor: 'pointer' }}>
-                    <input type="checkbox" checked={visibleLayers.removed} onChange={(e) => setVisibleLayers(prev => ({ ...prev, removed: e.target.checked }))} />
-                    <div style={{ width: 12, height: 12, background: '#ef4444', borderRadius: 2 }} />
-                    <span style={{ fontSize: 14 }}>舊版模型 (Old)</span>
-                  </label>
-                  
-                  <div style={{ marginTop: 24, padding: 12, background: '#1a1a1a', borderRadius: 8, fontSize: 12, color: '#888', lineHeight: 1.5 }}>
-                    <p style={{ marginBottom: 8 }}><strong>綠色</strong>代表新版模型。</p>
-                    <p style={{ marginBottom: 8 }}><strong>紅色</strong>代表舊版模型。</p>
-                    <p style={{ margin: 0 }}>目前為快速視覺疊圖，實際新增或移除區域需由工程師判讀。</p>
-                  </div>
-                </>
-              )}
-
-              {activeTab === 'data' && results?.stats && (
-                <>
-                  <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 16 }}>幾何數據差異報表</h3>
-                  <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>總體積變化 (Volume)</div>
-                    <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {results.stats.diff.volume > 0 ? <span style={{ color: '#22c55e' }}>+{results.stats.diff.volume.toFixed(2)} mm³</span> : <span style={{ color: '#ef4444' }}>{results.stats.diff.volume.toFixed(2)} mm³</span>}
-                    </div>
-                  </div>
-                  <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12, marginBottom: 16 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 4 }}>總表面積變化 (Area)</div>
-                    <div style={{ fontSize: 16, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {results.stats.diff.area > 0 ? <span style={{ color: '#22c55e' }}>+{results.stats.diff.area.toFixed(2)} mm²</span> : <span style={{ color: '#ef4444' }}>{results.stats.diff.area.toFixed(2)} mm²</span>}
-                    </div>
-                  </div>
-                  <div style={{ background: '#1a1a1a', borderRadius: 8, padding: 12 }}>
-                    <div style={{ fontSize: 12, color: '#888', marginBottom: 8 }}>外觀長寬高 (Bounding Box)</div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: 8, fontSize: 13 }}>
-                      <span style={{ color: '#aaa' }}>X:</span>
-                      <span>{results.stats.new.bbox[0].toFixed(2)} ({results.stats.diff.bbox[0] > 0 ? '+' : ''}{results.stats.diff.bbox[0].toFixed(2)})</span>
-                      <span style={{ color: '#aaa' }}>Y:</span>
-                      <span>{results.stats.new.bbox[1].toFixed(2)} ({results.stats.diff.bbox[1] > 0 ? '+' : ''}{results.stats.diff.bbox[1].toFixed(2)})</span>
-                      <span style={{ color: '#aaa' }}>Z:</span>
-                      <span>{results.stats.new.bbox[2].toFixed(2)} ({results.stats.diff.bbox[2] > 0 ? '+' : ''}{results.stats.diff.bbox[2].toFixed(2)})</span>
-                    </div>
-                  </div>
-                </>
-              )}
-
-              {activeTab === 'tree' && (
-                <div style={{ display: 'flex', gap: 16, height: '100%', overflow: 'hidden' }}>
-                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>舊版模型樹</h3>
-                    <div 
-                      ref={treeOldRef} 
-                      onScroll={handleTreeOldScroll}
-                      style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8, background: '#1a1a1a', borderRadius: 8, scrollBehavior: 'auto' }}
-                    >
-                      {diffedTreeOld ? <TreeNode node={diffedTreeOld} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>無資料</div>}
-                    </div>
-                  </div>
-                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                    <h3 style={{ fontSize: 13, fontWeight: 600, color: '#aaa', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 8, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>新版模型樹</h3>
-                    <div 
-                      ref={treeNewRef} 
-                      onScroll={handleTreeNewScroll}
-                      style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8, background: '#1a1a1a', borderRadius: 8, scrollBehavior: 'auto' }}
-                    >
-                      {diffedTreeNew ? <TreeNode node={diffedTreeNew} onSelect={()=>{}} selectedPart={null} /> : <div style={{ fontSize: 12, color: '#888' }}>無資料</div>}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Resizer Handle */}
-          <div 
-            onMouseDown={startResizing}
-            style={{ width: 4, cursor: 'col-resize', background: '#262626', zIndex: 10, transition: 'background 0.2s' }}
-            onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.background = '#3B82F6'; }}
-            onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.background = '#262626'; }}
-          />
-
-          {/* Right Panel: 3D Canvas */}
-          <div style={{ flex: 1, position: 'relative', background: '#0a0a0a' }}>
-            <Canvas
-              camera={{ position: [50, 50, 50], fov: 50, near: 0.01, far: 100000 }}
-              gl={{ antialias: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false, localClippingEnabled: true }}
-              onCreated={({ gl }) => {
-                gl.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-              }}
-            >
-              <color attach="background" args={["#111111"]} />
-              <ambientLight intensity={0.8} />
-              <directionalLight position={[100, 100, 100]} intensity={1.5} />
-              <directionalLight position={[-100, -50, -100]} intensity={0.5} />
-              <pointLight position={[0, 100, 0]} intensity={0.5} />
-              
-              <DiffViewer diffUrls={diffUrls} visibleLayers={visibleLayers} viewMode={viewMode} wiperValue={wiperValue} />
-              
-              <OrbitControls makeDefault enableDamping dampingFactor={0.1} />
-              <gridHelper args={[200, 20, '#333333', '#222222']} />
-            </Canvas>
-            
-            {viewMode === 'wiper' && (
-              <div style={{ position: 'absolute', bottom: 32, left: '50%', transform: 'translateX(-50%)', width: '60%', maxWidth: 400, background: 'rgba(0,0,0,0.7)', padding: '16px 24px', borderRadius: 12, backdropFilter: 'blur(10px)', border: '1px solid #333' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#aaa', marginBottom: 8, fontWeight: 600 }}>
-                  <span style={{ color: '#ef4444' }}>舊版 (Old)</span>
-                  <span style={{ color: '#22c55e' }}>新版 (New)</span>
-                </div>
-                <input 
-                  type="range" 
-                  min="0" max="100" 
-                  value={wiperValue} 
-                  onChange={e => setWiperValue(Number(e.target.value))} 
-                  style={{ width: '100%', cursor: 'pointer' }} 
-                />
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      <ModelDiffWorkbench
+        apiBase={API_BASE}
+        filename={results.filename || `${fileOld?.name || '舊版'} vs ${fileNew?.name || '新版'}`}
+        diffUrls={results.diff_result}
+        stats={results.stats || null}
+        partsDiff={results.parts_diff || []}
+        diffRegions={results.diff_regions || []}
+        reports={results.reports || null}
+        treeOld={results.tree_old}
+        treeNew={results.tree_new}
+        onBackHome={resetToHome}
+      />
     );
   }
 
@@ -2774,7 +2484,7 @@ function WorkspaceApp({
   const isFullAssemblySelected = isFullAssemblyPartId(selectedPart);
   const fullAssemblyDisplayName = results?.tree?.name || results?.model_id || 'Assembly';
   const handleSelectFullAssembly = (options?: { force?: boolean }) => {
-    if (isV3PartBusy && !options?.force) return;
+    if (isAnyV3RenderLocked && !options?.force) return;
     setSelectedPart(FULL_ASSEMBLY_PART_ID);
     setCandidateEngine('v3_aag');
     setViewTab('smart_annotation');
@@ -2782,7 +2492,7 @@ function WorkspaceApp({
     setCustomDrawingResult(null);
   };
   const handleSelectTreePart = (partPrefix: string) => {
-    if (isV3PartBusy || !partPrefix) return;
+    if (isAnyV3RenderLocked || !partPrefix) return;
     if (isFullAssemblyPartId(partPrefix)) {
       handleSelectFullAssembly();
       return;
@@ -2849,10 +2559,10 @@ function WorkspaceApp({
             模型目錄
           </div>
           <div style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', padding: 8 }}>
-            {isV3PartBusy && (
+            {isAnyV3RenderLocked && (
               <div
                 role="status"
-                title={v3BusyLabel || '解析與繪圖中，暫時鎖定切換...'}
+                title={v3BusyLabel || v3QueueJob?.message || '解析與繪圖中，暫時鎖定切換...'}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -2870,15 +2580,15 @@ function WorkspaceApp({
               >
                 <Loader2 size={13} color="#60a5fa" className="animate-spin" style={{ flexShrink: 0 }} />
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {v3BusyLabel || '解析與繪圖中，暫時鎖定切換...'}
+                  {v3BusyLabel || v3QueueJob?.message || '排隊／繪圖中，暫時鎖定切換...'}
                 </span>
               </div>
             )}
-            <div style={{ cursor: isV3PartBusy ? 'not-allowed' : 'default' }}>
+            <div style={{ cursor: isAnyV3RenderLocked ? 'not-allowed' : 'default' }}>
               {isMultiPartAssembly && (
                 <button
                   type="button"
-                  disabled={isV3PartBusy}
+                  disabled={isAnyV3RenderLocked}
                   onClick={() => handleSelectFullAssembly()}
                   title={`[完整組合件] ${fullAssemblyDisplayName}`}
                   style={{
@@ -2892,9 +2602,9 @@ function WorkspaceApp({
                     fontSize: 13,
                     fontWeight: 600,
                     textAlign: 'left',
-                    cursor: isV3PartBusy ? 'not-allowed' : 'pointer',
-                    opacity: isV3PartBusy ? 0.65 : 1,
-                    pointerEvents: isV3PartBusy ? 'none' : 'auto',
+                    cursor: isAnyV3RenderLocked ? 'not-allowed' : 'pointer',
+                    opacity: isAnyV3RenderLocked ? 0.65 : 1,
+                    pointerEvents: isAnyV3RenderLocked ? 'none' : 'auto',
                     background: isFullAssemblySelected ? '#2563eb' : '#171717',
                     color: isFullAssemblySelected ? '#ffffff' : '#e5e5e5',
                     border: `1px solid ${isFullAssemblySelected ? '#2563eb' : '#262626'}`,
@@ -2913,15 +2623,15 @@ function WorkspaceApp({
               {results?.tree && (
                 <div
                   style={{
-                    opacity: isV3PartBusy ? 0.65 : 1,
-                    pointerEvents: isV3PartBusy ? 'none' : 'auto',
+                    opacity: isAnyV3RenderLocked ? 0.65 : 1,
+                    pointerEvents: isAnyV3RenderLocked ? 'none' : 'auto',
                   }}
                 >
                   <TreeNode
                     node={results.tree}
                     onSelect={handleSelectTreePart}
                     selectedPart={selectedPart}
-                    disabled={isV3PartBusy}
+                    disabled={isAnyV3RenderLocked}
                   />
                 </div>
               )}
@@ -4988,8 +4698,56 @@ function WorkspaceApp({
 
   return <>
     {renderWorkspace()}
-    <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />我的推薦案例庫</button>
-    {caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin={user.role === 'ADMIN'} onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
+    {user.role === 'ADMIN' && (
+      <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />舊版推薦案例庫 [Archive]</button>
+    )}
+    {user.role === 'ADMIN' && caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
+    {v3QueueJob && !(annotationJobId || annotationTask) && (() => {
+      const isTerm = v3QueueJob.status === 'completed' || v3QueueJob.status === 'error';
+      const isQueued = v3QueueJob.status === 'queued' && (v3QueueJob.queue_position || 0) > 0;
+      const pct = Math.max(8, Math.min(100, Math.round((v3QueueJob.progress || (isQueued ? 0.1 : 0.5)) * 100)));
+      return (
+        <div role="status" className="annotation-task">
+          <div className="annotation-task-heading">
+            {v3QueueJob.status === 'error' ? <AlertTriangle size={17} color="#f87171" /> : v3QueueJob.status === 'completed' ? <CheckCircle size={17} color="#22c55e" /> : <Loader2 size={17} className="animate-spin" color="#60a5fa" />}
+            <strong style={{ fontSize: 13 }}>V5.5 智慧出圖佇列</strong>
+            <span className="annotation-task-badge">
+              {v3QueueJob.status === 'completed' ? (v3QueueJob.cache_hit ? '快取秒載' : '已完成') : v3QueueJob.status === 'error' ? '失敗' : isQueued ? '排隊中' : '執行中'}
+            </span>
+            {isTerm && (
+              <button type="button" aria-label="關閉出圖通知" onClick={() => setV3QueueJob(null)} className="annotation-task-close">
+                <X size={15} />
+              </button>
+            )}
+          </div>
+          <div className="annotation-task-message">
+            {v3QueueJob.status === 'error' ? (v3QueueJob.error || v3QueueJob.message) : (v3QueueJob.message || '正在處理工程圖')}
+          </div>
+          {v3QueueJob.status !== 'error' && (
+            <>
+              <div className="annotation-task-meta">
+                <span>
+                  {isQueued
+                    ? `等待順位：第 ${v3QueueJob.queue_position} 位（佇列共 ${v3QueueJob.queue_length} 筆）`
+                    : v3QueueJob.status === 'completed'
+                      ? (v3QueueJob.cache_hit ? '已載入伺服器快取' : '已自動保存至歷史出圖')
+                      : `Worker 上限 ${v3QueueJob.worker_limit || 1}`}
+                </span>
+                <span>{isQueued ? '等待算力' : `${pct}%`}</span>
+              </div>
+              <div className="annotation-task-track" role="progressbar" aria-label="V5.5 出圖進度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={isQueued ? undefined : pct}>
+                <div className={`annotation-task-fill${isQueued ? ' is-waiting' : ''}`} style={isQueued ? undefined : { width: `${pct}%` }} />
+              </div>
+              <div className="annotation-task-steps">
+                <span className={!isQueued ? 'is-done' : ''}>等待資源</span>
+                <span className={v3QueueJob.status === 'processing' || v3QueueJob.status === 'completed' ? 'is-done' : ''}>繪製標註</span>
+                <span className={v3QueueJob.status === 'completed' ? 'is-done' : ''}>保存歷史</span>
+              </div>
+            </>
+          )}
+        </div>
+      );
+    })()}
     {(annotationJobId || annotationTask) && (
       <div role="status" className="annotation-task">
         <div className="annotation-task-heading">

@@ -13,10 +13,13 @@ Key production invariants:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
+import shutil
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -66,6 +69,10 @@ _v3_service: Optional[V3EngineService] = None
 
 _v3_jobs_lock = threading.RLock()
 _v3_active_jobs: Dict[str, Dict[str, Any]] = {}
+_v3_render_jobs: Dict[str, Dict[str, Any]] = {}
+_v3_render_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="v3-render")
+_V3_ACTIVE_RENDER_STATUSES = ("queued", "processing", "finalizing")
+_V3_RENDER_JOB_RETENTION = 300
 
 FULL_ASSEMBLY_PART_IDS = ("_full_assembly", "__full_assembly__")
 
@@ -315,9 +322,133 @@ def update_engineer_profile(
         tolerance_display_format=body.get("tolerance_display_format"),
         default_material_process=body.get("default_material_process"),
         default_customer_id=body.get("default_customer_id"),
+        reference_source_mode=body.get("reference_source_mode"),
+        default_render_theme=body.get("default_render_theme"),
+        auto_load_render_history=body.get("auto_load_render_history"),
     )
     svc.invalidate_analysis_cache(profile_id=current_user.id)
     return res
+
+
+@router.get("/reference/snapshots")
+def list_reference_snapshots(
+    target_db: Optional[str] = Query(None),
+    customer_id: Optional[str] = Query(None),
+    include_company: bool = Query(False),
+    current_user: CurrentUser = Depends(require_user),
+):
+    svc = get_v3_service()
+    tdb = str(target_db or "").strip().lower() or None
+    if tdb == "company" and not getattr(current_user, "is_admin", False):
+        # Engineers can view active company-promoted snapshots read-only, or filter their own
+        pass
+    snaps = svc.store.list_active_snapshots(
+        profile_id=current_user.id,
+        target_db=tdb,
+        customer_id=customer_id,
+        include_company=bool(include_company),
+    )
+    return {"snapshots": snaps, "count": len(snaps)}
+
+
+@router.post("/reference/save")
+def save_to_reference_db(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    model_id = str(body.get("model_id") or "")
+    part_id = str(body.get("part_id") or "")
+    target_db = str(body.get("target_db") or "personal").strip().lower()
+    if target_db not in ("personal", "customer", "company"):
+        raise HTTPException(status_code=400, detail="target_db must be personal, customer, or company")
+    if target_db == "company" and not getattr(current_user, "is_admin", False):
+        raise HTTPException(status_code=403, detail="僅系統管理員可直接儲存納入全公司參考資料庫")
+
+    customer_id = str(body.get("customer_id") or "").strip() or None
+    if target_db == "customer" and not customer_id:
+        customer_name = str(body.get("customer_name") or "").strip()
+        if customer_name:
+            created = get_v3_service().store.create_customer(name=customer_name, profile_id=current_user.id)
+            customer_id = created["customer_id"]
+        else:
+            raise HTTPException(status_code=400, detail="選擇客戶專屬資料庫時，請指定或建立客戶名稱")
+
+    svc = get_v3_service()
+    history_id = str(body.get("history_id") or "").strip()
+    selections = list(body.get("selections") or [])
+    part_name = str(body.get("part_name") or part_id)
+    material_process = str(body.get("material_process") or "UNSPECIFIED")
+    render_id = str(body.get("render_id") or "")
+
+    # Allow promoting directly from an existing render history entry!
+    if history_id and (not selections or not model_id or not part_id):
+        h_item = svc.store.get_render_history_item(history_id, current_user.id)
+        if not h_item:
+            raise HTTPException(status_code=404, detail="找不到指定的歷史出圖紀錄")
+        model_id = model_id or str(h_item.get("model_id") or "")
+        part_id = part_id or str(h_item.get("part_id") or "")
+        part_name = str(body.get("part_name") or h_item.get("part_name") or part_id)
+        render_id = render_id or str(h_item.get("render_id") or "")
+        req_p = h_item.get("request_payload") or {}
+        if not selections:
+            selections = list(req_p.get("selections") or [])
+        if material_process == "UNSPECIFIED" and req_p.get("material_process"):
+            material_process = str(req_p.get("material_process"))
+
+    if not selections:
+        raise HTTPException(status_code=400, detail="selections 不可為空，請先選擇標註特徵或指定歷史出圖")
+
+    stp_path = _resolve_model_step(current_user, model_id, part_id)
+    saved = svc.save_drawing_to_reference_db(
+        stp_path,
+        selections,
+        part_name=part_name,
+        model_id=model_id,
+        part_id=part_id,
+        profile_id=current_user.id,
+        target_db=target_db,
+        customer_id=customer_id,
+        material_process=material_process,
+        render_id=render_id,
+    )
+    if history_id:
+        svc.store.mark_render_history_saved(
+            history_id,
+            current_user.id,
+            target_db=target_db,
+            snapshot_id=saved["snapshot_id"],
+        )
+    profile = svc.store.get_profile(current_user.id)
+    return {
+        "status": "saved",
+        **saved,
+        "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
+    }
+
+
+@router.delete("/reference/snapshots/{snapshot_id}")
+def delete_reference_snapshot(
+    snapshot_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    svc = get_v3_service()
+    ok = svc.store.delete_snapshot(
+        snapshot_id,
+        current_user.id,
+        is_admin=bool(getattr(current_user, "is_admin", False)),
+    )
+    if not ok:
+        raise HTTPException(status_code=404, detail="找不到參考快照或權限不足")
+    svc.invalidate_analysis_cache(profile_id=None if getattr(current_user, "is_admin", False) else current_user.id)
+    return {"status": "deleted", "snapshot_id": snapshot_id}
+
+
+@router.post("/reference/reset-habits")
+def reset_personal_habits_endpoint(current_user: CurrentUser = Depends(require_user)):
+    svc = get_v3_service()
+    svc.store.reset_personal_habits(current_user.id)
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
+    return {"status": "reset"}
 
 
 @router.get("/customers")
@@ -565,6 +696,7 @@ def analyse_part_v3(
     model_id = str(body.get("model_id") or "")
     part_id = str(body.get("part_id") or "")
     customer_id = body.get("customer_id") or None
+    ref_source_mode = str(body.get("reference_source_mode") or "").strip().upper() or None
     force_refresh = bool(body.get("force_refresh", False))
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
@@ -574,6 +706,7 @@ def analyse_part_v3(
             stp_path,
             profile_id=current_user.id,
             customer_id=customer_id,
+            reference_source_mode=ref_source_mode,
             force_refresh=force_refresh,
         )
 
@@ -592,11 +725,17 @@ def analyse_part_v3(
         fn=_work,
     )
     assembly_hint = _compute_assembly_hint(result, part_id, svc)
+    profile = svc.store.get_profile(current_user.id)
     return {
         "engine_id": ENGINE_ID,
         "model_id": model_id,
         "part_id": part_id,
         **result,
+        "profile_preferences": {
+            "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
+            "default_render_theme": profile.get("default_render_theme", "dark"),
+            "auto_load_render_history": bool(profile.get("auto_load_render_history", True)),
+        },
         "assembly_hint": assembly_hint,
     }
 
@@ -647,6 +786,7 @@ def recommend_tolerances_v3(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
     ref_dwg = body.get("reference_drawing_file")
+    ref_source_mode = str(body.get("reference_source_mode") or "").strip().upper() or None
 
     def _work():
         return svc.recommend_tolerances(
@@ -659,6 +799,7 @@ def recommend_tolerances_v3(
             include_company_cases=bool(body.get("include_company_cases", True)),
             company_source=str(body.get("company_source") or "auto"),
             reference_drawing_file=str(ref_dwg).strip() if ref_dwg else None,
+            reference_source_mode=ref_source_mode,
         )
 
     return _run_with_capacity_slot(
@@ -706,12 +847,10 @@ def apply_company_drawing_v3(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/render")
-def render_drawing_v3(
-    body: Dict[str, Any] = Body(...),
-    current_user: CurrentUser = Depends(require_user),
-):
-    bridge = _require_bridge()
+def _normalize_render_request(
+    body: Dict[str, Any],
+    current_user: CurrentUser,
+) -> Dict[str, Any]:
     model_id = str(body.get("model_id") or "")
     part_id = str(body.get("part_id") or "")
     raw_selections = list(body.get("selections") or [])
@@ -736,16 +875,14 @@ def render_drawing_v3(
     if not selections:
         raise HTTPException(status_code=400, detail="selections must not be empty")
     stp_path = _resolve_model_step(current_user, model_id, part_id)
-    svc = get_v3_service()
-
-    render_id = f"{part_id}_{uuid.uuid4().hex[:8]}"
-    out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     render_theme_raw = str(body.get("render_theme") or "dark").strip().lower()
     render_theme = "light" if render_theme_raw == "light" else "dark"
     enabled_views_raw = body.get("enabled_views")
-    enabled_views = list(enabled_views_raw) if isinstance(enabled_views_raw, (list, tuple)) and len(enabled_views_raw) > 0 else None
+    enabled_views = (
+        list(enabled_views_raw)
+        if isinstance(enabled_views_raw, (list, tuple)) and len(enabled_views_raw) > 0
+        else None
+    )
     ref_dwg_file = str(body.get("reference_drawing_file") or "").strip() or None
     gen_tol_raw = body.get("general_tolerance_table")
     gen_tol_table = list(gen_tol_raw) if isinstance(gen_tol_raw, list) and len(gen_tol_raw) > 0 else None
@@ -753,35 +890,141 @@ def render_drawing_v3(
     approved_callouts = list(callouts_raw) if isinstance(callouts_raw, list) and len(callouts_raw) > 0 else None
     align_plan_raw = body.get("view_alignment_plan")
     view_alignment_plan = dict(align_plan_raw) if isinstance(align_plan_raw, dict) and len(align_plan_raw) > 0 else None
+    return {
+        "model_id": model_id,
+        "part_id": part_id,
+        "part_name": str(body.get("part_name") or part_id),
+        "stp_path": stp_path,
+        "selections": selections,
+        "customer_id": body.get("customer_id") or None,
+        "material_process": str(body.get("material_process") or "UNSPECIFIED"),
+        "drawing_notes": list(body.get("drawing_notes") or ()),
+        "include_section": bool(body.get("include_section", False)),
+        "simplified_views": bool(body.get("simplified_views", False)),
+        "archive_to_personal": bool(body.get("archive_to_personal", False)),
+        "enabled_views": enabled_views,
+        "render_theme": render_theme,
+        "reference_drawing_file": ref_dwg_file,
+        "general_tolerance_table": gen_tol_table,
+        "approved_process_callouts": approved_callouts,
+        "view_alignment_plan": view_alignment_plan,
+        "force_rerender": bool(body.get("force_rerender", False)),
+    }
 
-    def _work():
-        return svc.render_and_optionally_archive(
-            stp_path,
-            selections,
-            out_dir,
-            part_name=str(body.get("part_name") or part_id),
-            profile_id=current_user.id,
-            customer_id=body.get("customer_id") or None,
-            material_process=str(body.get("material_process") or "UNSPECIFIED"),
-            drawing_notes=tuple(body.get("drawing_notes") or ()),
-            include_section=bool(body.get("include_section", False)),
-            simplified_views=bool(body.get("simplified_views", False)),
-            archive_to_personal=bool(body.get("archive_to_personal", False)),
-            enabled_views=enabled_views,
-            render_theme=render_theme,
-            reference_drawing_file=ref_dwg_file,
-            general_tolerance_table=gen_tol_table,
-            approved_process_callouts=approved_callouts,
-            view_alignment_plan=view_alignment_plan,
-        )
 
-    res = _run_with_capacity_slot(
-        kind="annotation",
-        current_user=current_user,
-        model_id=model_id,
-        part_id=part_id,
-        operation="v3_render",
-        fn=_work,
+def _compute_render_cache_key(params: Dict[str, Any]) -> str:
+    stp: Path = params["stp_path"]
+    try:
+        st = stp.stat()
+        stp_sig = f"{stp.name}:{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        stp_sig = str(stp)
+    canonical = {
+        "engine_version": ENGINE_VERSION,
+        "stp": stp_sig,
+        "part_name": params["part_name"],
+        "material_process": params["material_process"],
+        "drawing_notes": params["drawing_notes"],
+        "include_section": params["include_section"],
+        "simplified_views": params["simplified_views"],
+        "enabled_views": params["enabled_views"],
+        "render_theme": params["render_theme"],
+        "reference_drawing_file": params["reference_drawing_file"],
+        "general_tolerance_table": params["general_tolerance_table"],
+        "approved_process_callouts": params["approved_process_callouts"],
+        "view_alignment_plan": params["view_alignment_plan"],
+        "selections": params["selections"],
+    }
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:32]
+
+
+def _render_files_still_exist(bridge: V3RuntimeBridge, output_dir_rel: str) -> bool:
+    if not output_dir_rel:
+        return False
+    target = (bridge.output_root / output_dir_rel).resolve()
+    try:
+        target.relative_to(bridge.output_root.resolve())
+    except ValueError:
+        return False
+    return (target / "v3_multiview.dxf").is_file() and (
+        (target / "v3_multiview.svg").is_file()
+        or (target / "v3_multiview_dark.svg").is_file()
+        or (target / "v3_multiview.png").is_file()
+    )
+
+
+def _safe_remove_render_dir(bridge: V3RuntimeBridge, output_dir_rel: str) -> None:
+    if not output_dir_rel or "_v3_renders" not in output_dir_rel:
+        return
+    try:
+        root = bridge.output_root.resolve()
+        target = (root / output_dir_rel).resolve()
+        target.relative_to(root)
+        if target.is_dir() and target != root:
+            shutil.rmtree(target, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _lookup_valid_cached_render(
+    bridge: V3RuntimeBridge,
+    svc: V3EngineService,
+    profile_id: str,
+    params: Dict[str, Any],
+    cache_key: str,
+) -> Optional[Dict[str, Any]]:
+    if params.get("force_rerender") or params.get("archive_to_personal"):
+        return None
+    cached = svc.store.find_cached_render(
+        profile_id=profile_id,
+        model_id=params["model_id"],
+        part_id=params["part_id"],
+        render_cache_key=cache_key,
+    )
+    if not cached:
+        return None
+    if not _render_files_still_exist(bridge, str(cached.get("output_dir_rel") or "")):
+        return None
+    res_payload = dict(cached.get("result") or {})
+    res_payload["history_id"] = cached["history_id"]
+    res_payload["cache_hit"] = True
+    res_payload["saved_to_ref_db"] = cached.get("saved_to_ref_db") or ""
+    res_payload["saved_snapshot_id"] = cached.get("saved_snapshot_id") or ""
+    return res_payload
+
+
+def _execute_v3_render_payload(
+    bridge: V3RuntimeBridge,
+    svc: V3EngineService,
+    current_user: CurrentUser,
+    params: Dict[str, Any],
+    cache_key: str,
+) -> Dict[str, Any]:
+    model_id = params["model_id"]
+    part_id = params["part_id"]
+    render_id = f"{part_id}_{uuid.uuid4().hex[:8]}"
+    out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    res = svc.render_and_optionally_archive(
+        params["stp_path"],
+        params["selections"],
+        out_dir,
+        part_name=params["part_name"],
+        profile_id=current_user.id,
+        customer_id=params["customer_id"],
+        material_process=params["material_process"],
+        drawing_notes=tuple(params["drawing_notes"]),
+        include_section=params["include_section"],
+        simplified_views=params["simplified_views"],
+        archive_to_personal=params["archive_to_personal"],
+        enabled_views=params["enabled_views"],
+        render_theme=params["render_theme"],
+        reference_drawing_file=params["reference_drawing_file"],
+        general_tolerance_table=params["general_tolerance_table"],
+        approved_process_callouts=params["approved_process_callouts"],
+        view_alignment_plan=params["view_alignment_plan"],
     )
 
     files_urls: Dict[str, str] = {}
@@ -799,7 +1042,7 @@ def render_drawing_v3(
         if fp.is_file():
             files_urls[key] = _file_url_from_output(bridge, fp)
 
-    eff_theme = str(res.get("render_theme") or render_theme)
+    eff_theme = str(res.get("render_theme") or params["render_theme"])
     rendered_views = list(res.get("rendered_views") or res.get("views") or [])
     svg_dark_url = files_urls.get("svg_dark") or files_urls.get("svg") or ""
     svg_light_url = files_urls.get("svg_light") or files_urls.get("svg") or ""
@@ -808,13 +1051,14 @@ def render_drawing_v3(
     png_light_url = files_urls.get("png_light") or files_urls.get("png") or ""
     png_url = files_urls.get("png") or (png_dark_url if eff_theme == "dark" else png_light_url)
 
-    return {
+    payload: Dict[str, Any] = {
         "success": bool(res.get("success", True)),
         "engine_id": ENGINE_ID,
+        "engine_version": ENGINE_VERSION,
         "render_id": render_id,
         "model_id": model_id,
         "part_id": part_id,
-        "part_name": str(body.get("part_name") or part_id),
+        "part_name": params["part_name"],
         "files": files_urls,
         "svg_url": svg_url,
         "svg_dark_url": svg_dark_url,
@@ -832,7 +1076,402 @@ def render_drawing_v3(
         "audit": res.get("audit"),
         "archived": res.get("archived"),
         "archived_snapshot_id": (res.get("archived") or {}).get("snapshot_id"),
+        "cache_hit": False,
     }
+
+    # Auto-save into non-recommending render history (never enters recommendation DB automatically!)
+    if payload["success"]:
+        aud = res.get("audit") or {}
+        rel_dir = out_dir.resolve().relative_to(bridge.output_root.resolve()).as_posix()
+        req_snapshot = {k: v for k, v in params.items() if k != "stp_path"}
+        hist_item, pruned_dirs = svc.store.save_render_history(
+            profile_id=current_user.id,
+            model_id=model_id,
+            part_id=part_id,
+            part_name=params["part_name"],
+            render_id=render_id,
+            render_cache_key=cache_key,
+            engine_version=ENGINE_VERSION,
+            render_theme=eff_theme,
+            paper_scale_label=str(res.get("paper_scale_label") or ""),
+            dimension_count=int(aud.get("dimension_count") or len(params["selections"])),
+            gates_passed_count=int(aud.get("gates_passed_count") or 0),
+            gates_total=int(aud.get("gates_total") or 14),
+            material_process=params["material_process"],
+            reference_drawing_file=str(params["reference_drawing_file"] or ""),
+            output_dir_rel=rel_dir,
+            result_payload=payload,
+            request_payload=req_snapshot,
+            max_unpinned_per_part=10,
+        )
+        payload["history_id"] = hist_item["history_id"]
+        payload["saved_to_ref_db"] = ""
+        payload["saved_snapshot_id"] = ""
+        for pdir in pruned_dirs:
+            _safe_remove_render_dir(bridge, pdir)
+    return payload
+
+
+def _v3_render_queue_position(job_id: str) -> tuple[int, int]:
+    with _v3_jobs_lock:
+        queued = sorted(
+            [
+                (jid, item)
+                for jid, item in _v3_render_jobs.items()
+                if item.get("status") == "queued"
+            ],
+            key=lambda kv: (kv[1].get("created_at") or "", kv[0]),
+        )
+        pos = next((idx for idx, (jid, _) in enumerate(queued, start=1) if jid == job_id), 0)
+        return pos, len(queued)
+
+
+def _v3_render_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
+    pos, qlen = _v3_render_queue_position(job_id)
+    cap = int(_bridge.annotation_capacity_fn()) if _bridge is not None else 1
+    out = {
+        "job_id": job_id,
+        "status": job.get("status"),
+        "stage": job.get("stage") or job.get("status"),
+        "progress": float(job.get("progress") or 0.0),
+        "message": job.get("message") or "",
+        "error": job.get("error"),
+        "model_id": job.get("model_id"),
+        "part_id": job.get("part_id"),
+        "part_name": job.get("part_name"),
+        "engine": ENGINE_ID,
+        "queue_position": pos,
+        "queue_length": qlen,
+        "worker_limit": cap,
+        "cache_hit": bool(job.get("cache_hit", False)),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "completed_at": job.get("completed_at"),
+    }
+    if job.get("status") == "completed" and job.get("result") is not None:
+        out["result"] = job["result"]
+    return out
+
+
+def _active_v3_render_job_for_user(user_id: str) -> Optional[tuple[str, Dict[str, Any]]]:
+    with _v3_jobs_lock:
+        for jid, item in _v3_render_jobs.items():
+            if item.get("owner_user_id") == user_id and item.get("status") in _V3_ACTIVE_RENDER_STATUSES:
+                return jid, item
+    return None
+
+
+def _prune_terminal_v3_render_jobs() -> None:
+    with _v3_jobs_lock:
+        if len(_v3_render_jobs) <= _V3_RENDER_JOB_RETENTION:
+            return
+        terminals = sorted(
+            [
+                (jid, item.get("completed_at") or item.get("created_at") or "")
+                for jid, item in _v3_render_jobs.items()
+                if item.get("status") not in _V3_ACTIVE_RENDER_STATUSES
+            ],
+            key=lambda kv: kv[1],
+        )
+        drop = len(_v3_render_jobs) - _V3_RENDER_JOB_RETENTION
+        for jid, _ in terminals[:max(0, drop)]:
+            _v3_render_jobs.pop(jid, None)
+
+
+def _run_async_v3_render_job(
+    job_id: str,
+    bridge: V3RuntimeBridge,
+    svc: V3EngineService,
+    current_user: CurrentUser,
+    params: Dict[str, Any],
+    cache_key: str,
+) -> None:
+    acquired = False
+    try:
+        bridge.annotation_slots.acquire(bridge.annotation_capacity_fn, blocking=True)
+        acquired = True
+        now = _utc_iso()
+        with _v3_jobs_lock:
+            if job_id in _v3_render_jobs:
+                _v3_render_jobs[job_id].update(
+                    status="processing",
+                    stage="rendering",
+                    progress=0.35,
+                    message="已取得伺服器算力，V5.5 正在計算多視圖投影與尺寸排版...",
+                    started_at=now,
+                )
+            if job_id in _v3_active_jobs:
+                _v3_active_jobs[job_id].update(status="processing", started_at=now)
+
+        payload = _execute_v3_render_payload(bridge, svc, current_user, params, cache_key)
+        done_at = _utc_iso()
+        with _v3_jobs_lock:
+            if job_id in _v3_render_jobs:
+                _v3_render_jobs[job_id].update(
+                    status="completed",
+                    stage="completed",
+                    progress=1.0,
+                    message="V5.5 工程圖已完成並自動保存至歷史紀錄",
+                    result=payload,
+                    completed_at=done_at,
+                )
+    except Exception as exc:
+        done_at = _utc_iso()
+        with _v3_jobs_lock:
+            if job_id in _v3_render_jobs:
+                _v3_render_jobs[job_id].update(
+                    status="error",
+                    stage="error",
+                    progress=1.0,
+                    error=str(exc),
+                    message=f"工程圖生成失敗：{exc}",
+                    completed_at=done_at,
+                )
+    finally:
+        if acquired:
+            bridge.annotation_slots.release()
+        with _v3_jobs_lock:
+            _v3_active_jobs.pop(job_id, None)
+        _prune_terminal_v3_render_jobs()
+
+
+@router.post("/render/jobs")
+def submit_v3_render_job(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """80+ user queued V5.5 render with instant cache hit & atomic per-account 1-job concurrency lock."""
+    bridge = _require_bridge()
+    bridge.reject_heavy_fn()
+    params = _normalize_render_request(body, current_user)
+    svc = get_v3_service()
+    cache_key = _compute_render_cache_key(params)
+
+    # 1. Instant Cache Hit: zero queue wait, zero OCC recompute, zero slot consumed!
+    cached_payload = _lookup_valid_cached_render(bridge, svc, current_user.id, params, cache_key)
+    if cached_payload is not None:
+        return {
+            "job_id": f"cache-{uuid.uuid4().hex[:8]}",
+            "status": "completed",
+            "stage": "completed",
+            "progress": 1.0,
+            "message": "命中歷史出圖快取（未消耗伺服器運算資源）",
+            "queue_position": 0,
+            "queue_length": 0,
+            "worker_limit": int(bridge.annotation_capacity_fn()),
+            "cache_hit": True,
+            "result": cached_payload,
+        }
+
+    # 2. Atomic Per-Account Single-Generation Lock (1 active render per user at a time!)
+    job_id = f"v3r-{uuid.uuid4().hex[:10]}"
+    now = _utc_iso()
+    owner_id = str(current_user.id)
+    owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    with _v3_jobs_lock:
+        existing = _active_v3_render_job_for_user(owner_id)
+        if existing is not None:
+            ex_id, ex_job = existing
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "ACTIVE_RENDER_EXISTS",
+                    "message": "此帳號目前已有 1 筆工程圖任務排隊或生成中，請等待完成後再操作",
+                    "job": _v3_render_job_payload(ex_id, ex_job),
+                },
+            )
+        job_rec: Dict[str, Any] = {
+            "job_id": job_id,
+            "status": "queued",
+            "stage": "queued",
+            "progress": 0.08,
+            "message": "已加入 V5.5 繪圖排隊佇列，等待伺服器算力...",
+            "error": None,
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": params["model_id"],
+            "part_id": params["part_id"],
+            "part_name": params["part_name"],
+            "cache_hit": False,
+            "result": None,
+            "created_at": now,
+            "started_at": None,
+            "completed_at": None,
+        }
+        _v3_render_jobs[job_id] = job_rec
+        _v3_active_jobs[job_id] = {
+            "job_id": job_id,
+            "kind": "annotation",
+            "engine": ENGINE_ID,
+            "operation": "v3_render",
+            "message": _OPERATION_LABELS.get("v3_render", "v3_render"),
+            "status": "queued",
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": params["model_id"],
+            "part_id": params["part_id"],
+            "created_at": now,
+        }
+        snap_payload = _v3_render_job_payload(job_id, job_rec)
+
+    _v3_render_executor.submit(_run_async_v3_render_job, job_id, bridge, svc, current_user, params, cache_key)
+    return snap_payload
+
+
+@router.get("/render/jobs/active")
+def get_active_v3_render_job(current_user: CurrentUser = Depends(require_user)):
+    existing = _active_v3_render_job_for_user(str(current_user.id))
+    if existing is None:
+        return {"active": False, "job": None}
+    ex_id, ex_job = existing
+    return {"active": True, "job": _v3_render_job_payload(ex_id, ex_job)}
+
+
+@router.get("/render/jobs/{job_id}")
+def get_v3_render_job_status(
+    job_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    with _v3_jobs_lock:
+        job = _v3_render_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="找不到此繪圖任務")
+        if job.get("owner_user_id") != str(current_user.id) and not getattr(current_user, "is_admin", False):
+            raise HTTPException(status_code=404, detail="找不到此繪圖任務")
+        return _v3_render_job_payload(job_id, job)
+
+
+@router.post("/render")
+def render_drawing_v3(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Backwards-compatible synchronous V5.5 render (with instant cache hit + per-account lock + auto history)."""
+    bridge = _require_bridge()
+    params = _normalize_render_request(body, current_user)
+    svc = get_v3_service()
+    cache_key = _compute_render_cache_key(params)
+
+    cached_payload = _lookup_valid_cached_render(bridge, svc, current_user.id, params, cache_key)
+    if cached_payload is not None:
+        return cached_payload
+
+    existing = _active_v3_render_job_for_user(str(current_user.id))
+    if existing is not None:
+        ex_id, ex_job = existing
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "ACTIVE_RENDER_EXISTS",
+                "message": "此帳號目前已有 1 筆工程圖任務排隊或生成中，請等待完成後再操作",
+                "job": _v3_render_job_payload(ex_id, ex_job),
+            },
+        )
+
+    return _run_with_capacity_slot(
+        kind="annotation",
+        current_user=current_user,
+        model_id=params["model_id"],
+        part_id=params["part_id"],
+        operation="v3_render",
+        fn=lambda: _execute_v3_render_payload(bridge, svc, current_user, params, cache_key),
+    )
+
+
+@router.get("/render-history")
+def list_v3_render_history(
+    model_id: Optional[str] = Query(None),
+    part_id: Optional[str] = Query(None),
+    limit: int = Query(80, ge=1, le=200),
+    current_user: CurrentUser = Depends(require_user),
+):
+    svc = get_v3_service()
+    items = svc.store.list_render_history(
+        profile_id=current_user.id,
+        model_id=model_id,
+        part_id=part_id,
+        limit=limit,
+        include_payloads=False,
+    )
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/render-history/latest/{model_id}/{part_id}")
+def get_latest_v3_render_for_part(
+    model_id: str,
+    part_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    bridge = _require_bridge()
+    _safe_segment(model_id, "model_id")
+    _safe_segment(part_id, "part_id")
+    bridge.assert_model_access_fn(current_user, model_id)
+    svc = get_v3_service()
+    item = svc.store.get_latest_render_history(
+        profile_id=current_user.id,
+        model_id=model_id,
+        part_id=part_id,
+    )
+    if not item or not _render_files_still_exist(bridge, str(item.get("output_dir_rel") or "")):
+        return {"found": False, "item": None}
+    res_payload = dict(item.get("result") or {})
+    res_payload["history_id"] = item["history_id"]
+    res_payload["cache_hit"] = True
+    res_payload["saved_to_ref_db"] = item.get("saved_to_ref_db") or ""
+    res_payload["saved_snapshot_id"] = item.get("saved_snapshot_id") or ""
+    return {
+        "found": True,
+        "item": {
+            "history_id": item["history_id"],
+            "created_at": item["created_at"],
+            "paper_scale_label": item["paper_scale_label"],
+            "dimension_count": item["dimension_count"],
+            "saved_to_ref_db": item.get("saved_to_ref_db") or "",
+            "saved_snapshot_id": item.get("saved_snapshot_id") or "",
+            "result": res_payload,
+            "request_payload": item.get("request_payload") or {},
+        },
+    }
+
+
+@router.get("/render-history/{history_id}")
+def get_v3_render_history_detail(
+    history_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    svc = get_v3_service()
+    item = svc.store.get_render_history_item(history_id, current_user.id)
+    if not item:
+        raise HTTPException(status_code=404, detail="找不到此歷史出圖紀錄")
+    return item
+
+
+@router.delete("/render-history/{history_id}")
+def delete_v3_render_history_item(
+    history_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    bridge = _require_bridge()
+    svc = get_v3_service()
+    rel = svc.store.delete_render_history(history_id, current_user.id)
+    if rel is None:
+        raise HTTPException(status_code=404, detail="找不到此歷史出圖紀錄")
+    _safe_remove_render_dir(bridge, rel)
+    return {"status": "deleted", "history_id": history_id}
+
+
+@router.post("/render-history/batch-delete")
+def batch_delete_v3_render_history(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    bridge = _require_bridge()
+    svc = get_v3_service()
+    ids = list(body.get("history_ids") or [])
+    deleted_cnt, dirs = svc.store.batch_delete_render_history(ids, current_user.id)
+    for d in dirs:
+        _safe_remove_render_dir(bridge, d)
+    return {"status": "deleted", "deleted_count": deleted_cnt}
 
 
 _ref_dxf_index_lock = threading.RLock()

@@ -43,12 +43,16 @@ ADMIN_ONLY_EXACT_PATHS = {
     "/api/tolerance/open-local",
     "/tolerance-inspector.html",
     "/tolerance-audit-v2.html",
+    "/convergence",
+    "/convergence/",
+    "/v5-convergence-monitor.html",
 }
 ADMIN_ONLY_PREFIXES = (
     "/api/examples/",
     "/api/tolerance/debug/",
     "/api/tolerance/audit/",
     "/api/tolerance/download/",
+    "/api/v4/convergence/",
 )
 
 

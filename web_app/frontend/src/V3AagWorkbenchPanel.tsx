@@ -3,6 +3,8 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  BookmarkCheck,
+  BookmarkPlus,
   BookOpen,
   Box,
   CheckCircle2,
@@ -17,6 +19,7 @@ import {
   ExternalLink,
   FileOutput,
   FileText,
+  History,
   Info,
   Layers,
   Loader2,
@@ -43,19 +46,24 @@ import {
   applyV3CompanyDrawing,
   createV3Customer,
   deleteV3PersonalCase,
+  deleteV3RenderHistory,
   formatCadTokens,
   formatV3Tolerance,
   normalizeV3ToleranceMode,
+  getLatestV3RenderHistory,
   getV3Customers,
   getV3FaceMesh,
   getV3ReferenceDrawingUrl,
+  getV3RenderHistoryDetail,
   getV3Stats,
   isRequestAborted,
   listV3PersonalCases,
+  listV3RenderHistory,
   measureV3Faces,
   recommendV3Tolerances,
-  renderV3Drawing,
+  renderV3DrawingQueued,
   saveV3DemonstrationRule,
+  saveV3ToReferenceDb,
   type EngineId,
   type V3AnalysisResponse,
   type V3ApplyCompanyDrawingResponse,
@@ -67,9 +75,13 @@ import {
   type V3GeneralToleranceRow,
   type V3PersonalCaseItem,
   type V3ProcessCalloutItem,
+  type V3ReferenceSourceMode,
+  type V3RenderHistoryItem,
+  type V3RenderJobStatus,
   type V3RenderResult,
   type V3SimilarDrawing,
   type V3StatsResponse,
+  type V3TargetDb,
   type V3ToleranceConfig,
   type V3ToleranceRecommendation,
 } from './v3AagApi';
@@ -927,6 +939,10 @@ function V4DrawingViewport2D({
   compareOptions = [],
   renderTheme,
   isRendering = false,
+  historyItems = [],
+  onSelectHistoryItem,
+  onDeleteHistoryItem,
+  onOpenSaveRefModal,
   onChangeRenderTheme,
   onBackTo3D,
 }: {
@@ -934,12 +950,17 @@ function V4DrawingViewport2D({
   compareOptions?: V3CompareReferenceOption[];
   renderTheme: 'dark' | 'light';
   isRendering?: boolean;
+  historyItems?: V3RenderHistoryItem[];
+  onSelectHistoryItem?: (historyId: string) => void;
+  onDeleteHistoryItem?: (historyId: string) => void;
+  onOpenSaveRefModal?: () => void;
   onChangeRenderTheme: (theme: 'dark' | 'light') => void;
   onBackTo3D: () => void;
 }) {
   const hasCompare = compareOptions.length > 0;
   const [compareMode, setCompareMode] = useState<boolean>(false);
   const [activeRefId, setActiveRefId] = useState<string>(compareOptions[0]?.id || '');
+  const [historyMenuOpen, setHistoryMenuOpen] = useState<boolean>(false);
 
   useEffect(() => {
     if (compareOptions.length > 0 && !compareOptions.some((o) => o.id === activeRefId)) {
@@ -1159,6 +1180,137 @@ function V4DrawingViewport2D({
             </div>
           )}
 
+          {onOpenSaveRefModal && (
+            <button
+              type="button"
+              onClick={onOpenSaveRefModal}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '5px 10px',
+                background: result.saved_snapshot_id ? '#14532d' : '#1e3a8a',
+                border: result.saved_snapshot_id ? '1px solid #16a34a' : '1px solid #2563eb',
+                borderRadius: 4,
+                color: '#ffffff',
+                cursor: 'pointer',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            >
+              {result.saved_snapshot_id ? <BookmarkCheck size={13} /> : <BookmarkPlus size={13} />}
+              <span>{result.saved_snapshot_id ? '已納入參考庫（更新）' : '儲存納入參考庫'}</span>
+            </button>
+          )}
+          {historyItems.length > 0 && onSelectHistoryItem && (
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setHistoryMenuOpen((prev) => !prev)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 9px',
+                  background: historyMenuOpen ? '#2563eb' : '#262626',
+                  border: '1px solid #404040',
+                  borderRadius: 4,
+                  color: '#e5e5e5',
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                <History size={13} />
+                <span>歷史出圖 ({historyItems.length})</span>
+              </button>
+              {historyMenuOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    right: 0,
+                    width: 310,
+                    maxHeight: 320,
+                    overflowY: 'auto',
+                    background: '#171717',
+                    border: '1px solid #404040',
+                    borderRadius: 6,
+                    padding: 6,
+                    zIndex: 80,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div style={{ fontSize: 10, color: '#a3a3a3', padding: '2px 6px 4px', borderBottom: '1px solid #262626' }}>
+                    本零件自動保存紀錄（不參與推薦 · 點擊可切換預覽）
+                  </div>
+                  {historyItems.map((h) => {
+                    const isCur = Boolean(result.history_id && h.history_id === result.history_id) || h.render_id === result.render_id;
+                    return (
+                      <div
+                        key={h.history_id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          padding: '6px 8px',
+                          borderRadius: 4,
+                          background: isCur ? '#172554' : '#202020',
+                          border: isCur ? '1px solid #2563eb' : '1px solid #2e2e2e',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHistoryMenuOpen(false);
+                            onSelectHistoryItem(h.history_id);
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            textAlign: 'left',
+                            background: 'transparent',
+                            border: 'none',
+                            color: '#f5f5f5',
+                            cursor: 'pointer',
+                            padding: 0,
+                          }}
+                        >
+                          <div style={{ fontSize: 11, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span>比例 {h.paper_scale_label || '-'} · {h.dimension_count} 標註</span>
+                            {h.saved_to_ref_db && (
+                              <span style={{ fontSize: 9, padding: '1px 4px', borderRadius: 3, background: '#14532d', color: '#86efac' }}>
+                                已入庫
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2 }}>
+                            {new Date(h.created_at).toLocaleString()}
+                          </div>
+                        </button>
+                        {onDeleteHistoryItem && (
+                          <button
+                            type="button"
+                            title="刪除此歷史紀錄"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteHistoryItem(h.history_id);
+                            }}
+                            style={{ background: '#3f1d1d', border: '1px solid #7f1d1d', color: '#fca5a5', borderRadius: 3, padding: '4px 5px', cursor: 'pointer' }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
           {result.files.dxf && (
             <a
               href={result.files.dxf}
@@ -1335,9 +1487,12 @@ function V4DrawingViewport2D({
           <span>中心線: {audit.centerline_count}</span>
           <span>真實圓弧: {audit.circle_arc_entity_count}</span>
           <span>DXF Error/Fix: {audit.audit_error_count}/{audit.audit_fix_count}</span>
-          {result.archived && (
-            <span style={{ color: '#60a5fa' }}>
-              已自動歸檔 {result.archived.archived_case_count} 筆個人公差案例
+          {result.cache_hit && (
+            <span style={{ color: '#38bdf8', fontWeight: 600 }}>歷史快取秒載（未消耗算力）</span>
+          )}
+          {result.saved_snapshot_id && (
+            <span style={{ color: '#86efac', fontWeight: 600 }}>
+              已儲存納入{result.saved_to_ref_db === 'company' ? '公司' : result.saved_to_ref_db === 'customer' ? '客戶' : '個人'}參考庫
             </span>
           )}
         </div>
@@ -1458,7 +1613,15 @@ export function V3AagWorkbenchPanel({
     derivedCount: number;
   }>({ includedNotes: 0, pendingNotes: 0, derivedCount: 0 });
   const [simplifiedViews, setSimplifiedViews] = useState<boolean>(false);
-  const [archiveToPersonal, setArchiveToPersonal] = useState<boolean>(true);
+  const [forceRerender, setForceRerender] = useState<boolean>(false);
+  const [referenceSourceMode, setReferenceSourceMode] = useState<V3ReferenceSourceMode>('COMPANY_ONLY');
+  const [partRenderHistory, setPartRenderHistory] = useState<V3RenderHistoryItem[]>([]);
+  const [activeQueueJob, setActiveQueueJob] = useState<V3RenderJobStatus | null>(null);
+  const [saveRefModalOpen, setSaveRefModalOpen] = useState<boolean>(false);
+  const [saveRefTargetDb, setSaveRefTargetDb] = useState<V3TargetDb>('personal');
+  const [saveRefCustomerId, setSaveRefCustomerId] = useState<string>('');
+  const [saveRefNewCustomer, setSaveRefNewCustomer] = useState<string>('');
+  const [isSavingRef, setIsSavingRef] = useState<boolean>(false);
 
   const [recommendations, setRecommendations] = useState<Record<string, V3ToleranceRecommendation>>({});
   const [isRecommending, setIsRecommending] = useState(false);
@@ -2019,14 +2182,43 @@ export function V3AagWorkbenchPanel({
       setAppliedViewAlignmentPlan(finalViewAlignmentPlan);
       setAppliedUnmatchedCases(finalUnmatchedCases);
       setMaterialProcess(finalMaterialProcess);
+      if (res.reference_source_mode) {
+        setReferenceSourceMode(res.reference_source_mode);
+      }
+      if (res.profile_preferences?.default_render_theme) {
+        setRenderTheme(res.profile_preferences.default_render_theme);
+      }
       setIsLoadingAnalysis(false);
       activeCacheKeyRef.current = cacheKey;
 
-      // Step 3: Automatically render V4 2D drawing immediately (archive_to_personal: false)
+      // Refresh per-part auto-saved render history list (non-recommending)
+      listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
+        .then((hRes) => {
+          if (!isStale()) setPartRenderHistory(hRes.items || []);
+        })
+        .catch(() => {});
+
+      // Step 3: Check auto-saved render history first (instant load, zero queue slot!).
+      // Only queue a fresh V5.5 render if no prior completed render exists (or user disabled auto-load).
       let autoRenderRes: V3RenderResult | null = null;
       let autoToastMsg: string | null = null;
+      const allowAutoHistory = res.profile_preferences?.auto_load_render_history !== false;
+      if (allowAutoHistory) {
+        try {
+          const latestHist = await getLatestV3RenderHistory(modelId, partId, controller.signal);
+          if (!isStale() && latestHist.found && latestHist.item?.result) {
+            autoRenderRes = latestHist.item.result;
+            setRenderResult(autoRenderRes);
+            autoToastMsg = `已秒載本零件上次已完成之歷史出圖（比例 ${autoRenderRes.paper_scale_label || '-'} · 未消耗伺服器算力）。`;
+            showToast(autoToastMsg);
+          }
+        } catch {
+          // Ignore and proceed to queued render
+        }
+      }
+
       const selectedIntentsList = intents.filter((i) => finalSelectedIds.has(i.intent_id));
-      if (selectedIntentsList.length > 0) {
+      if (!autoRenderRes && selectedIntentsList.length > 0) {
         setAutoGenStep(3);
         setLoadStageLabel(AUTO_GEN_STEPS[2].label);
         try {
@@ -2042,7 +2234,7 @@ export function V3AagWorkbenchPanel({
             finalAppliedRef?.drawing_file ||
             (res.similar_drawings || []).find((sd) => Boolean(sd.drawing_file))?.drawing_file ||
             null;
-          const rendered = await renderV3Drawing(
+          const rendered = await renderV3DrawingQueued(
             {
               model_id: modelId,
               part_id: partId,
@@ -2054,7 +2246,7 @@ export function V3AagWorkbenchPanel({
               include_section: effectiveViews.includes('section'),
               enabled_views: effectiveViews,
               view_alignment_plan: finalViewAlignmentPlan,
-              render_theme: renderThemeRef.current,
+              render_theme: res.profile_preferences?.default_render_theme || renderThemeRef.current,
               reference_drawing_file: refDrawingFile,
               general_tolerance_table:
                 finalGeneralTolTable && finalGeneralTolTable.length > 0 ? finalGeneralTolTable : null,
@@ -2063,30 +2255,44 @@ export function V3AagWorkbenchPanel({
               simplified_views: simplifiedViewsRef.current,
               archive_to_personal: false,
             },
-            controller.signal,
+            {
+              signal: controller.signal,
+              onJobUpdate: (job) => {
+                if (!isStale()) setActiveQueueJob(job);
+              },
+            },
           );
           if (isStale()) return;
+          setActiveQueueJob(null);
           autoRenderRes = rendered;
           setRenderResult(rendered);
+          listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
+            .then((hRes) => {
+              if (!isStale()) setPartRenderHistory(hRes.items || []);
+            })
+            .catch(() => {});
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
-          if (autoApplyTier === 'full' && finalAppliedRef) {
+          if (rendered.cache_hit) {
+            autoToastMsg = `命中伺服器歷史出圖快取（${qaLabel} · 未消耗算力）。`;
+          } else if (autoApplyTier === 'full' && finalAppliedRef) {
             const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
             const calloutNote =
               finalApprovedCalloutKeys.size > 0
                 ? `（已自動核准 ${finalApprovedCalloutKeys.size} 條製程標註）`
                 : '';
-            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V4 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V5.5 工程圖（${qaLabel}）。`;
           } else if (autoApplyTier === 'layout' && finalAppliedRef) {
             const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
-            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V4 工程圖（${qaLabel}）。`;
+            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V5.5 工程圖（${qaLabel}）。`;
           } else {
-            autoToastMsg = `已完成 3D 幾何解析並自動生成 V4 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已完成 3D 幾何解析並生成 V5.5 工程圖（${qaLabel}）。`;
           }
           showToast(autoToastMsg);
         } catch (err: any) {
+          setActiveQueueJob(null);
           if (isStale() || isRequestAborted(err)) return;
           setErrorMsg(
-            extractApiError(err, '自動生成 V4 工程圖失敗，請點選下方「生成工程圖」重試。'),
+            extractApiError(err, '自動生成 V5.5 工程圖失敗，請點選下方「生成工程圖」重試。'),
           );
         }
       }
@@ -2522,30 +2728,40 @@ export function V3AagWorkbenchPanel({
       const effectiveViews = sortCanonicalViews(
         enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top'],
       );
-      const res = await renderV3Drawing({
-        model_id: modelId,
-        part_id: partId,
-        part_name: partName || partId,
-        selections,
-        customer_id: selectedCustomerId || null,
-        material_process: materialProcess,
-        drawing_notes: appliedDrawingNotes,
-        include_section: effectiveViews.includes('section'),
-        enabled_views: effectiveViews,
-        view_alignment_plan: appliedViewAlignmentPlan,
-        render_theme: renderTheme,
-        reference_drawing_file: activeReferenceDrawingFile || null,
-        general_tolerance_table:
-          appliedGeneralTolTable && appliedGeneralTolTable.length > 0 ? appliedGeneralTolTable : null,
-        approved_process_callouts:
-          approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
-        simplified_views: simplifiedViews,
-        archive_to_personal: archiveToPersonal,
-      });
+      const res = await renderV3DrawingQueued(
+        {
+          model_id: modelId,
+          part_id: partId,
+          part_name: partName || partId,
+          selections,
+          customer_id: selectedCustomerId || null,
+          material_process: materialProcess,
+          drawing_notes: appliedDrawingNotes,
+          include_section: effectiveViews.includes('section'),
+          enabled_views: effectiveViews,
+          view_alignment_plan: appliedViewAlignmentPlan,
+          render_theme: renderTheme,
+          reference_drawing_file: activeReferenceDrawingFile || null,
+          general_tolerance_table:
+            appliedGeneralTolTable && appliedGeneralTolTable.length > 0 ? appliedGeneralTolTable : null,
+          approved_process_callouts:
+            approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
+          simplified_views: simplifiedViews,
+          archive_to_personal: false,
+          force_rerender: forceRerender,
+        },
+        {
+          onJobUpdate: (job) => setActiveQueueJob(job),
+        },
+      );
+      setActiveQueueJob(null);
       setRenderResult(res);
-      const renderToastMsg = archiveToPersonal
-        ? `出圖完成（${res.audit?.passed ? 'QA 通過' : 'QA 警示'}），已自動歸檔至個人學習記憶庫。`
-        : `出圖完成（${res.audit?.passed ? 'QA 通過' : 'QA 警示'}）。`;
+      listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
+        .then((hRes) => setPartRenderHistory(hRes.items || []))
+        .catch(() => {});
+      const renderToastMsg = res.cache_hit
+        ? `命中歷史出圖快取（${res.audit?.passed ? 'QA 通過' : 'QA 警示'} · 未消耗伺服器算力）。`
+        : `出圖完成（${res.audit?.passed ? 'QA 通過' : 'QA 警示'}），已自動保存至歷史紀錄；滿意後可點右上角「儲存納入參考庫」。`;
       const curKey = activeCacheKeyRef.current;
       if (curKey) {
         partCacheRef.current.set(
@@ -2553,13 +2769,11 @@ export function V3AagWorkbenchPanel({
           clonePartCacheSnapshot({ ...latestStateRef.current, renderResult: res, statusToast: renderToastMsg }),
         );
       }
-      if (archiveToPersonal) {
-        refreshStatsAndCustomers();
-      }
       showToast(renderToastMsg);
     } catch (err: any) {
+      setActiveQueueJob(null);
       if (isRequestAborted(err)) return;
-      setErrorMsg(extractApiError(err, 'V3 出圖失敗（可能系統忙碌或維護中，請稍後重試）'));
+      setErrorMsg(extractApiError(err, 'V5.5 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
     } finally {
       setIsRendering(false);
       setAutoGenStep(0);
@@ -2582,10 +2796,126 @@ export function V3AagWorkbenchPanel({
     appliedProcessCallouts,
     approvedProcessCalloutKeys,
     simplifiedViews,
-    archiveToPersonal,
+    forceRerender,
+    showToast,
+  ]);
+
+  const handleOpenSaveRefModal = useCallback(() => {
+    setSaveRefTargetDb(selectedCustomerId ? 'customer' : 'personal');
+    setSaveRefCustomerId(selectedCustomerId || '');
+    setSaveRefNewCustomer('');
+    setSaveRefModalOpen(true);
+  }, [selectedCustomerId]);
+
+  const handleConfirmSaveRef = useCallback(async () => {
+    const activeRes = latestStateRef.current.renderResult;
+    const selectedList = allIntents.filter((i) => selectedIntentIds.has(i.intent_id));
+    const selections = buildRenderSelections(selectedList, overrides);
+    setIsSavingRef(true);
+    try {
+      const saved = await saveV3ToReferenceDb({
+        model_id: modelId,
+        part_id: partId,
+        part_name: partName || partId,
+        selections: selections.length > 0 ? selections : undefined,
+        target_db: saveRefTargetDb,
+        customer_id: saveRefTargetDb === 'customer' ? (saveRefCustomerId || null) : null,
+        customer_name: saveRefTargetDb === 'customer' && !saveRefCustomerId ? saveRefNewCustomer.trim() : undefined,
+        material_process: materialProcess,
+        render_id: activeRes?.render_id || '',
+        history_id: activeRes?.history_id || undefined,
+      });
+      setSaveRefModalOpen(false);
+      if (activeRes) {
+        const updatedRes: V3RenderResult = {
+          ...activeRes,
+          saved_to_ref_db: saved.target_db,
+          saved_snapshot_id: saved.snapshot_id,
+        };
+        setRenderResult(updatedRes);
+      }
+      refreshStatsAndCustomers();
+      listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
+        .then((hRes) => setPartRenderHistory(hRes.items || []))
+        .catch(() => {});
+      const dbName =
+        saved.target_db === 'company' ? '公司參考資料庫' : saved.target_db === 'customer' ? '客戶專屬資料庫' : '個人參考資料庫';
+      const replaceNote = saved.superseded_snapshots > 0 ? `（已取代舊版 ${saved.superseded_snapshots} 筆，僅留最新）` : '';
+      const modeHint =
+        saved.target_db !== 'company' && saved.reference_source_mode === 'COMPANY_ONLY'
+          ? '。目前預設為「僅參考公司圖庫」，如需自動套用個人案例可至帳號設定切換。'
+          : '。';
+      showToast(`已儲存納入${dbName}${replaceNote}${modeHint}`);
+    } catch (err: any) {
+      setErrorMsg(extractApiError(err, '儲存納入參考資料庫失敗'));
+    } finally {
+      setIsSavingRef(false);
+    }
+  }, [
+    allIntents,
+    selectedIntentIds,
+    overrides,
+    modelId,
+    partId,
+    partName,
+    saveRefTargetDb,
+    saveRefCustomerId,
+    saveRefNewCustomer,
+    materialProcess,
     refreshStatsAndCustomers,
     showToast,
   ]);
+
+  const handleSelectHistoryItem = useCallback(
+    async (historyId: string) => {
+      try {
+        const detail = await getV3RenderHistoryDetail(historyId);
+        if (detail?.result) {
+          const restored: V3RenderResult = {
+            ...detail.result,
+            history_id: detail.history_id,
+            cache_hit: true,
+            saved_to_ref_db: detail.saved_to_ref_db || '',
+            saved_snapshot_id: detail.saved_snapshot_id || '',
+          };
+          setRenderResult(restored);
+          setDisplaySurface('2d');
+          showToast(`已切換預覽歷史出圖（${new Date(detail.created_at).toLocaleString()}）。`);
+        }
+      } catch (err: any) {
+        setErrorMsg(extractApiError(err, '載入歷史出圖失敗'));
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteHistoryItem = useCallback(
+    async (historyId: string) => {
+      if (!window.confirm('確定刪除此筆歷史出圖？')) return;
+      try {
+        await deleteV3RenderHistory(historyId);
+        setPartRenderHistory((prev) => prev.filter((item) => item.history_id !== historyId));
+        showToast('已刪除歷史出圖紀錄。');
+      } catch (err: any) {
+        setErrorMsg(extractApiError(err, '刪除歷史出圖失敗'));
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    const onProfileChanged = (evt: Event) => {
+      const detail = (evt as CustomEvent).detail;
+      if (detail?.reference_source_mode) {
+        setReferenceSourceMode(detail.reference_source_mode);
+      }
+      if (detail?.default_render_theme) {
+        setRenderTheme(detail.default_render_theme);
+      }
+    };
+    window.addEventListener('v3-profile-updated', onProfileChanged);
+    return () => window.removeEventListener('v3-profile-updated', onProfileChanged);
+  }, []);
 
   const handleCreateCustomer = async () => {
     const name = newCustomerName.trim();
@@ -2816,6 +3146,10 @@ export function V3AagWorkbenchPanel({
             compareOptions={compareOptions}
             renderTheme={renderTheme}
             isRendering={isRendering}
+            historyItems={partRenderHistory}
+            onSelectHistoryItem={handleSelectHistoryItem}
+            onDeleteHistoryItem={handleDeleteHistoryItem}
+            onOpenSaveRefModal={handleOpenSaveRefModal}
             onChangeRenderTheme={setRenderTheme}
             onBackTo3D={() => setDisplaySurface('3d')}
           />
@@ -3288,7 +3622,7 @@ export function V3AagWorkbenchPanel({
               >
                 <UserCheck size={12} />
                 <span>
-                  我的學習：{stats?.personal_learning?.personal_cases_count ?? 0} 案例 · {stats?.personal_learning?.demonstration_rules_count ?? 0} 示範
+                  參考：{referenceSourceMode === 'COMPANY_ONLY' ? '僅公司庫' : referenceSourceMode === 'PERSONAL_ONLY' ? '僅個人庫' : '公司+個人'} · {stats?.personal_learning?.personal_cases_count ?? 0} 個人案例
                 </span>
               </button>
             </div>
@@ -4444,9 +4778,9 @@ export function V3AagWorkbenchPanel({
               <input type="checkbox" checked={simplifiedViews} onChange={(e) => setSimplifiedViews(e.target.checked)} style={{ accentColor: '#2563eb' }} />
               <span>精簡視圖</span>
             </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#93c5fd' }}>
-              <input type="checkbox" checked={archiveToPersonal} onChange={(e) => setArchiveToPersonal(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>出圖並歸檔學習（記住我的選取與公差）</span>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#a3a3a3' }}>
+              <input type="checkbox" checked={forceRerender} onChange={(e) => setForceRerender(e.target.checked)} style={{ accentColor: '#2563eb' }} />
+              <span>強制重算（略過歷史快取）</span>
             </label>
           </div>
           {analysis?.recommended_section_reason && (
@@ -4478,12 +4812,131 @@ export function V3AagWorkbenchPanel({
             {isRendering ? <Loader2 size={15} className="animate-spin" /> : <FileOutput size={15} />}
             <span>
               {isRendering
-                ? 'V5.5 AAG 正在生成 1:1 工程圖並執行 14-Gate 碰撞稽核...'
+                ? (activeQueueJob && activeQueueJob.queue_position > 0
+                    ? `排隊等待算力中（第 ${activeQueueJob.queue_position} 位 / 共 ${activeQueueJob.queue_length} 筆）...`
+                    : 'V5.5 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
                 : `生成 V5.5 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
             </span>
           </button>
         </div>
       </div>
+
+      {/* Explicit Save-to-Reference-DB Modal (Latest-Only Upsert) */}
+      {saveRefModalOpen && (
+        <div
+          onClick={() => setSaveRefModalOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            background: 'rgba(0,0,0,0.72)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 460,
+              maxWidth: '100%',
+              background: '#171717',
+              border: '1px solid #404040',
+              borderRadius: 6,
+              padding: 20,
+              color: '#f5f5f5',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 15, fontWeight: 700 }}>
+                <BookmarkPlus size={17} color="#60a5fa" />
+                <span>儲存此圖面納入參考資料庫</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveRefModalOpen(false)}
+                style={{ background: '#262626', border: '1px solid #404040', color: '#d4d4d4', borderRadius: 4, width: 28, height: 28, cursor: 'pointer', display: 'grid', placeItems: 'center' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: '#a3a3a3', lineHeight: 1.5 }}>
+              零件：<strong>{partName || partId}</strong>（目前選取 {selectedIntentIds.size} 項特徵）。
+              為避免資料庫無限疊加，同零件在目標資料庫中<strong>只會保留最新儲存的一版</strong>參與推薦檢索。
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: 12, color: '#d4d4d4', marginBottom: 6 }}>選擇目標資料庫</label>
+              <select
+                value={saveRefTargetDb}
+                onChange={(e) => setSaveRefTargetDb(e.target.value as V3TargetDb)}
+                style={{ width: '100%', padding: '8px 10px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', fontSize: 13 }}
+              >
+                <option value="personal">個人參考資料庫（僅自己帳號參考）</option>
+                <option value="customer">客戶專屬資料庫（按客戶專案分類）</option>
+                {isAdmin && <option value="company">公司參考資料庫（管理員專用 · 全公司共享）</option>}
+              </select>
+            </div>
+            {saveRefTargetDb === 'customer' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ fontSize: 12, color: '#d4d4d4' }}>選擇既有客戶或輸入新客戶名稱</label>
+                <select
+                  value={saveRefCustomerId}
+                  onChange={(e) => setSaveRefCustomerId(e.target.value)}
+                  style={{ width: '100%', padding: '8px 10px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', fontSize: 13 }}
+                >
+                  <option value="">-- 建立新客戶 --</option>
+                  {customers.map((c) => (
+                    <option key={c.customer_id} value={c.customer_id}>{c.name}</option>
+                  ))}
+                </select>
+                {!saveRefCustomerId && (
+                  <input
+                    type="text"
+                    placeholder="輸入新客戶名稱（例如 HP / DELL / ASUS）"
+                    value={saveRefNewCustomer}
+                    onChange={(e) => setSaveRefNewCustomer(e.target.value)}
+                    style={{ width: '100%', boxSizing: 'border-box', padding: '8px 10px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#f5f5f5', fontSize: 13 }}
+                  />
+                )}
+              </div>
+            )}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+              <button
+                type="button"
+                onClick={() => setSaveRefModalOpen(false)}
+                style={{ padding: '8px 14px', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#d4d4d4', fontSize: 12, cursor: 'pointer' }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={isSavingRef || (saveRefTargetDb === 'customer' && !saveRefCustomerId && !saveRefNewCustomer.trim())}
+                onClick={handleConfirmSaveRef}
+                style={{
+                  padding: '8px 16px',
+                  background: '#2563eb',
+                  border: '1px solid #2563eb',
+                  borderRadius: 4,
+                  color: '#ffffff',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <Save size={14} />
+                <span>{isSavingRef ? '儲存中...' : '確認納入參考庫'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Traceable Reference Original Drawing Modal (Full-Size Vector Pan & Zoom) */}
       {previewRefModal && (

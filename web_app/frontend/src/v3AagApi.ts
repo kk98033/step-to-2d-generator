@@ -1,6 +1,91 @@
 import axios from 'axios';
 
 export type EngineId = 'v3_aag' | 'experimental_v026' | 'legacy_smart';
+export type V3ReferenceSourceMode = 'COMPANY_ONLY' | 'PERSONAL_ONLY' | 'BOTH';
+export type V3TargetDb = 'personal' | 'customer' | 'company';
+
+export interface V3EngineerProfile {
+  profile_id: string;
+  display_name: string;
+  tolerance_display_format: 'LIMITS' | 'ISO_CLASS';
+  default_material_process: string;
+  default_customer_id: string | null;
+  reference_source_mode: V3ReferenceSourceMode;
+  default_render_theme: 'dark' | 'light';
+  auto_load_render_history: boolean;
+  updated_at?: string;
+}
+
+export interface V3ReferenceSnapshot {
+  snapshot_id: string;
+  profile_id: string;
+  target_db: V3TargetDb;
+  customer_id: string | null;
+  customer_name: string;
+  part_name: string;
+  part_family: string;
+  material_process: string;
+  render_id: string;
+  model_id: string;
+  part_id: string;
+  canonical_part_key: string;
+  dimension_count: number;
+  created_at: string;
+}
+
+export interface V3RenderHistoryItem {
+  history_id: string;
+  profile_id: string;
+  model_id: string;
+  part_id: string;
+  part_name: string;
+  render_id: string;
+  engine_version: string;
+  render_theme: 'dark' | 'light';
+  paper_scale_label: string;
+  dimension_count: number;
+  gates_passed_count: number;
+  gates_total: number;
+  material_process: string;
+  reference_drawing_file: string;
+  saved_to_ref_db: string;
+  saved_snapshot_id: string;
+  created_at: string;
+  files?: Record<string, string>;
+  png_url?: string;
+  svg_url?: string;
+  result?: V3RenderResult;
+  request_payload?: Record<string, any>;
+}
+
+export interface V3RenderJobStatus {
+  job_id: string;
+  status: 'queued' | 'processing' | 'finalizing' | 'completed' | 'error';
+  stage?: string;
+  progress: number;
+  message: string;
+  error?: string | null;
+  model_id?: string;
+  part_id?: string;
+  part_name?: string;
+  engine?: string;
+  queue_position: number;
+  queue_length: number;
+  worker_limit: number;
+  cache_hit?: boolean;
+  created_at?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  result?: V3RenderResult;
+}
+
+export const V3_RENDER_QUEUE_EVENT = 'v3-render-queue-update';
+
+export function emitV3RenderQueueStatus(job: V3RenderJobStatus | null): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(V3_RENDER_QUEUE_EVENT, { detail: job }));
+  }
+}
 
 export interface V3EngineInfo {
   id: EngineId;
@@ -122,7 +207,7 @@ export interface V3DimensionIntent {
 
 export interface V3SimilarDrawing {
   snapshot_id: string;
-  source_type?: 'CUSTOMER_SNAPSHOT' | 'PERSONAL_SNAPSHOT' | 'COMPANY_HISTORICAL';
+  source_type?: 'CUSTOMER_SNAPSHOT' | 'PERSONAL_SNAPSHOT' | 'COMPANY_SAVED_SNAPSHOT' | 'COMPANY_HISTORICAL';
   source_label?: string;
   can_apply_clone?: boolean;
   part_name: string;
@@ -188,6 +273,12 @@ export interface V3AnalysisResponse {
     reason: string;
   };
   intents: V3DimensionIntent[];
+  reference_source_mode?: V3ReferenceSourceMode;
+  profile_preferences?: {
+    reference_source_mode: V3ReferenceSourceMode;
+    default_render_theme: 'dark' | 'light';
+    auto_load_render_history: boolean;
+  };
   recommended_include_section?: boolean;
   recommended_section_reason?: string;
   assembly_hint?: V3AssemblyHint;
@@ -384,6 +475,10 @@ export interface V3RenderResult {
     saved_demonstration_rules?: number;
   } | null;
   archived_snapshot_id?: string | null;
+  history_id?: string | null;
+  cache_hit?: boolean;
+  saved_to_ref_db?: string;
+  saved_snapshot_id?: string;
   audit: {
     passed: boolean;
     units_mm: boolean;
@@ -696,6 +791,7 @@ export async function renderV3Drawing(
     }> | null;
     simplified_views?: boolean;
     archive_to_personal?: boolean;
+    force_rerender?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<V3RenderResult> {
@@ -703,6 +799,193 @@ export async function renderV3Drawing(
     const res = await axios.post<V3RenderResult>('/api/v3/render', payload, { signal });
     return res.data;
   });
+}
+
+export async function renderV3DrawingQueued(
+  payload: Parameters<typeof renderV3Drawing>[0],
+  options?: {
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+  },
+): Promise<V3RenderResult> {
+  const signal = options?.signal;
+  const notify = (job: V3RenderJobStatus | null) => {
+    if (job) options?.onJobUpdate?.(job);
+    emitV3RenderQueueStatus(job);
+  };
+
+  return withV3JobActivity(async () => {
+    let job: V3RenderJobStatus;
+    try {
+      const res = await axios.post<V3RenderJobStatus>('/api/v3/render/jobs', payload, { signal });
+      job = res.data;
+    } catch (err: any) {
+      if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
+        job = err.response.data.detail.job as V3RenderJobStatus;
+        notify(job);
+        throw err;
+      }
+      throw err;
+    }
+
+    notify(job);
+    if (job.status === 'completed' && job.result) {
+      setTimeout(() => emitV3RenderQueueStatus(null), 2600);
+      return job.result;
+    }
+    if (job.status === 'error') {
+      setTimeout(() => emitV3RenderQueueStatus(null), 4000);
+      throw new Error(job.error || job.message || 'V5.5 出圖失敗');
+    }
+
+    // Poll until completed or error
+    while (true) {
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+      const poll = await axios.get<V3RenderJobStatus>(`/api/v3/render/jobs/${encodeURIComponent(job.job_id)}`, {
+        signal,
+      });
+      job = poll.data;
+      notify(job);
+      if (job.status === 'completed' && job.result) {
+        setTimeout(() => emitV3RenderQueueStatus(null), 3200);
+        return job.result;
+      }
+      if (job.status === 'error') {
+        setTimeout(() => emitV3RenderQueueStatus(null), 5000);
+        throw new Error(job.error || job.message || 'V5.5 出圖失敗');
+      }
+    }
+  });
+}
+
+export async function getActiveV3RenderJob(): Promise<{ active: boolean; job: V3RenderJobStatus | null }> {
+  const res = await axios.get<{ active: boolean; job: V3RenderJobStatus | null }>('/api/v3/render/jobs/active');
+  return res.data;
+}
+
+export async function getV3EngineerProfile(): Promise<V3EngineerProfile> {
+  const res = await axios.get<V3EngineerProfile>('/api/v3/profile');
+  return res.data;
+}
+
+export async function updateV3EngineerProfile(
+  payload: Partial<
+    Pick<
+      V3EngineerProfile,
+      | 'display_name'
+      | 'tolerance_display_format'
+      | 'default_material_process'
+      | 'default_customer_id'
+      | 'reference_source_mode'
+      | 'default_render_theme'
+      | 'auto_load_render_history'
+    >
+  >,
+): Promise<V3EngineerProfile> {
+  const res = await axios.put<V3EngineerProfile>('/api/v3/profile', payload);
+  return res.data;
+}
+
+export async function saveV3ToReferenceDb(payload: {
+  model_id: string;
+  part_id: string;
+  part_name?: string;
+  selections?: Array<Record<string, any>>;
+  target_db: V3TargetDb;
+  customer_id?: string | null;
+  customer_name?: string;
+  material_process?: string;
+  render_id?: string;
+  history_id?: string;
+}): Promise<{
+  status: string;
+  snapshot_id: string;
+  target_db: V3TargetDb;
+  customer_id: string | null;
+  canonical_part_key: string;
+  superseded_snapshots: number;
+  superseded_cases: number;
+  archived_case_count: number;
+  saved_demonstration_rules: number;
+  reference_source_mode: V3ReferenceSourceMode;
+}> {
+  const res = await axios.post('/api/v3/reference/save', payload);
+  return res.data;
+}
+
+export async function listV3ReferenceSnapshots(params?: {
+  target_db?: V3TargetDb;
+  customer_id?: string;
+  include_company?: boolean;
+}): Promise<{ snapshots: V3ReferenceSnapshot[]; count: number }> {
+  const res = await axios.get('/api/v3/reference/snapshots', { params });
+  return res.data;
+}
+
+export async function deleteV3ReferenceSnapshot(snapshotId: string): Promise<{ status: string }> {
+  const res = await axios.delete(`/api/v3/reference/snapshots/${encodeURIComponent(snapshotId)}`);
+  return res.data;
+}
+
+export async function resetV3PersonalHabits(): Promise<{ status: string }> {
+  const res = await axios.post('/api/v3/reference/reset-habits');
+  return res.data;
+}
+
+export async function listV3RenderHistory(params?: {
+  model_id?: string;
+  part_id?: string;
+  limit?: number;
+}): Promise<{ items: V3RenderHistoryItem[]; count: number }> {
+  const res = await axios.get('/api/v3/render-history', { params });
+  return res.data;
+}
+
+export async function getLatestV3RenderHistory(
+  modelId: string,
+  partId: string,
+  signal?: AbortSignal,
+): Promise<{
+  found: boolean;
+  item: {
+    history_id: string;
+    created_at: string;
+    paper_scale_label: string;
+    dimension_count: number;
+    saved_to_ref_db: string;
+    saved_snapshot_id: string;
+    result: V3RenderResult;
+    request_payload: Record<string, any>;
+  } | null;
+}> {
+  const res = await axios.get(
+    `/api/v3/render-history/latest/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}`,
+    { signal },
+  );
+  return res.data;
+}
+
+export async function getV3RenderHistoryDetail(historyId: string): Promise<V3RenderHistoryItem> {
+  const res = await axios.get(`/api/v3/render-history/${encodeURIComponent(historyId)}`);
+  return res.data;
+}
+
+export async function deleteV3RenderHistory(historyId: string): Promise<{ status: string }> {
+  const res = await axios.delete(`/api/v3/render-history/${encodeURIComponent(historyId)}`);
+  return res.data;
+}
+
+export async function batchDeleteV3RenderHistory(
+  historyIds: string[],
+): Promise<{ status: string; deleted_count: number }> {
+  const res = await axios.post('/api/v3/render-history/batch-delete', { history_ids: historyIds });
+  return res.data;
 }
 
 // ---------------------------------------------------------------------------

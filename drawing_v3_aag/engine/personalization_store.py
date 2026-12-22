@@ -10,13 +10,45 @@ Stores:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
+
+
+VALID_REFERENCE_SOURCE_MODES = ("COMPANY_ONLY", "PERSONAL_ONLY", "BOTH")
+VALID_TARGET_DBS = ("personal", "customer", "company")
+
+
+def compute_canonical_part_key(
+    part_name: str,
+    part_family: str,
+    *,
+    model_id: str = "",
+    part_id: str = "",
+    structural_signature: dict[str, Any] | None = None,
+) -> str:
+    """Stable canonical key for Latest-Only Upsert (prevents infinite duplicate stacking per part)."""
+    raw_name = str(part_id or part_name or "").strip()
+    if raw_name in ("_full_assembly", "__full_assembly__") and model_id:
+        raw_name = re.sub(r"_[0-9a-f]{8}_batch$", "", str(model_id), flags=re.IGNORECASE)
+        raw_name = re.sub(r"_batch$", "", raw_name, flags=re.IGNORECASE)
+    # Strip trailing instance suffixes (_1, _1_1) and revision suffixes (-R00, -A01)
+    norm = re.sub(r"(_\d+)+$", "", raw_name.upper())
+    norm = re.sub(r"[-_][RA]\d{2}$", "", norm)
+    norm = re.sub(r"[^A-Z0-9]+", "_", norm).strip("_")
+    fam = str(part_family or "GENERAL").strip().upper()
+    if norm:
+        return f"{fam}::{norm}"
+    sig = structural_signature or {}
+    bbox = sig.get("sorted_bbox_mm") or []
+    bbox_tag = "_".join(str(int(round(float(v)))) for v in bbox[:3]) if len(bbox) == 3 else "NOBBOX"
+    return f"{fam}::GEOM_{bbox_tag}"
 
 
 def _utc_now() -> str:
@@ -85,6 +117,9 @@ class V3PersonalizationStore:
                     tolerance_display_format TEXT NOT NULL DEFAULT 'LIMITS',
                     default_material_process TEXT NOT NULL DEFAULT 'UNSPECIFIED',
                     default_customer_id TEXT,
+                    reference_source_mode TEXT NOT NULL DEFAULT 'COMPANY_ONLY',
+                    default_render_theme TEXT NOT NULL DEFAULT 'dark',
+                    auto_load_render_history INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS v3_customers (
@@ -110,6 +145,10 @@ class V3PersonalizationStore:
                     tolerance_config_json TEXT NOT NULL,
                     source_drawing TEXT NOT NULL DEFAULT '',
                     render_id TEXT NOT NULL DEFAULT '',
+                    canonical_part_key TEXT NOT NULL DEFAULT '',
+                    snapshot_id TEXT NOT NULL DEFAULT '',
+                    target_db TEXT NOT NULL DEFAULT 'personal',
+                    is_active INTEGER NOT NULL DEFAULT 1,
                     adopted_count INTEGER NOT NULL DEFAULT 1,
                     last_used_at TEXT NOT NULL,
                     created_at TEXT NOT NULL
@@ -147,10 +186,42 @@ class V3PersonalizationStore:
                     part_family TEXT NOT NULL,
                     material_process TEXT NOT NULL,
                     render_id TEXT NOT NULL DEFAULT '',
+                    model_id TEXT NOT NULL DEFAULT '',
+                    part_id TEXT NOT NULL DEFAULT '',
+                    canonical_part_key TEXT NOT NULL DEFAULT '',
+                    target_db TEXT NOT NULL DEFAULT 'personal',
+                    is_active INTEGER NOT NULL DEFAULT 1,
                     structural_signature_json TEXT NOT NULL,
                     selections_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS v3_render_history (
+                    history_id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    part_id TEXT NOT NULL,
+                    part_name TEXT NOT NULL,
+                    render_id TEXT NOT NULL,
+                    render_cache_key TEXT NOT NULL DEFAULT '',
+                    engine_version TEXT NOT NULL DEFAULT '5.5.0',
+                    render_theme TEXT NOT NULL DEFAULT 'dark',
+                    paper_scale_label TEXT NOT NULL DEFAULT '',
+                    dimension_count INTEGER NOT NULL DEFAULT 0,
+                    gates_passed_count INTEGER NOT NULL DEFAULT 0,
+                    gates_total INTEGER NOT NULL DEFAULT 14,
+                    material_process TEXT NOT NULL DEFAULT 'UNSPECIFIED',
+                    reference_drawing_file TEXT NOT NULL DEFAULT '',
+                    output_dir_rel TEXT NOT NULL DEFAULT '',
+                    result_json TEXT NOT NULL,
+                    request_payload_json TEXT NOT NULL,
+                    saved_to_ref_db TEXT NOT NULL DEFAULT '',
+                    saved_snapshot_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_v3_rh_lookup
+                    ON v3_render_history (profile_id, model_id, part_id, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_v3_rh_cache
+                    ON v3_render_history (profile_id, model_id, part_id, render_cache_key);
                 CREATE TABLE IF NOT EXISTS v3_demonstration_rules (
                     rule_id TEXT PRIMARY KEY,
                     profile_id TEXT NOT NULL,
@@ -171,9 +242,24 @@ class V3PersonalizationStore:
                 """
             )
             # Safe migrations for existing v3_personal.db
+            p_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_profiles)").fetchall()}
+            if "reference_source_mode" not in p_cols:
+                conn.execute("ALTER TABLE v3_profiles ADD COLUMN reference_source_mode TEXT NOT NULL DEFAULT 'COMPANY_ONLY'")
+            if "default_render_theme" not in p_cols:
+                conn.execute("ALTER TABLE v3_profiles ADD COLUMN default_render_theme TEXT NOT NULL DEFAULT 'dark'")
+            if "auto_load_render_history" not in p_cols:
+                conn.execute("ALTER TABLE v3_profiles ADD COLUMN auto_load_render_history INTEGER NOT NULL DEFAULT 1")
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_personal_cases)").fetchall()}
             if "render_id" not in cols:
                 conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN render_id TEXT NOT NULL DEFAULT ''")
+            if "canonical_part_key" not in cols:
+                conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN canonical_part_key TEXT NOT NULL DEFAULT ''")
+            if "snapshot_id" not in cols:
+                conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN snapshot_id TEXT NOT NULL DEFAULT ''")
+            if "target_db" not in cols:
+                conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN target_db TEXT NOT NULL DEFAULT 'personal'")
+            if "is_active" not in cols:
+                conn.execute("ALTER TABLE v3_personal_cases ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
             h_cols = {row["name"] for row in conn.execute("PRAGMA table_info(v3_selection_habits)").fetchall()}
             if "total_instances_selected" not in h_cols:
                 conn.execute(
@@ -184,6 +270,16 @@ class V3PersonalizationStore:
                 conn.execute(
                     "ALTER TABLE v3_drawing_snapshots ADD COLUMN render_id TEXT NOT NULL DEFAULT ''"
                 )
+            if "model_id" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN model_id TEXT NOT NULL DEFAULT ''")
+            if "part_id" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN part_id TEXT NOT NULL DEFAULT ''")
+            if "canonical_part_key" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN canonical_part_key TEXT NOT NULL DEFAULT ''")
+            if "target_db" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN target_db TEXT NOT NULL DEFAULT 'personal'")
+            if "is_active" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
             # Ensure default engineer profile exists
             conn.execute(
                 """
@@ -200,11 +296,24 @@ class V3PersonalizationStore:
             if not row:
                 now = _utc_now()
                 conn.execute(
-                    "INSERT INTO v3_profiles (profile_id, display_name, tolerance_display_format, default_material_process, updated_at) VALUES (?, ?, 'LIMITS', 'UNSPECIFIED', ?)",
+                    """
+                    INSERT INTO v3_profiles (
+                        profile_id, display_name, tolerance_display_format, default_material_process,
+                        reference_source_mode, default_render_theme, auto_load_render_history, updated_at
+                    ) VALUES (?, ?, 'LIMITS', 'UNSPECIFIED', 'COMPANY_ONLY', 'dark', 1, ?)
+                    """,
                     (profile_id, profile_id, now),
                 )
                 row = conn.execute("SELECT * FROM v3_profiles WHERE profile_id = ?", (profile_id,)).fetchone()
-            return dict(row)
+            out = dict(row)
+            out["reference_source_mode"] = (
+                out.get("reference_source_mode")
+                if out.get("reference_source_mode") in VALID_REFERENCE_SOURCE_MODES
+                else "COMPANY_ONLY"
+            )
+            out["default_render_theme"] = "light" if out.get("default_render_theme") == "light" else "dark"
+            out["auto_load_render_history"] = bool(out.get("auto_load_render_history", 1))
+            return out
 
     def update_profile(
         self,
@@ -214,20 +323,30 @@ class V3PersonalizationStore:
         tolerance_display_format: str | None = None,
         default_material_process: str | None = None,
         default_customer_id: str | None = None,
+        reference_source_mode: str | None = None,
+        default_render_theme: str | None = None,
+        auto_load_render_history: bool | None = None,
     ) -> dict[str, Any]:
         cur = self.get_profile(profile_id)
         fmt = tolerance_display_format if tolerance_display_format in ("LIMITS", "ISO_CLASS") else cur["tolerance_display_format"]
         mat = default_material_process or cur["default_material_process"]
         dname = display_name or cur["display_name"]
         cid = default_customer_id if default_customer_id is not None else cur["default_customer_id"]
+        rmode_raw = str(reference_source_mode or "").strip().upper()
+        rmode = rmode_raw if rmode_raw in VALID_REFERENCE_SOURCE_MODES else cur["reference_source_mode"]
+        rtheme_raw = str(default_render_theme or "").strip().lower()
+        rtheme = rtheme_raw if rtheme_raw in ("dark", "light") else cur["default_render_theme"]
+        aload = int(bool(auto_load_render_history)) if auto_load_render_history is not None else int(bool(cur["auto_load_render_history"]))
         with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE v3_profiles
-                SET display_name = ?, tolerance_display_format = ?, default_material_process = ?, default_customer_id = ?, updated_at = ?
+                SET display_name = ?, tolerance_display_format = ?, default_material_process = ?,
+                    default_customer_id = ?, reference_source_mode = ?, default_render_theme = ?,
+                    auto_load_render_history = ?, updated_at = ?
                 WHERE profile_id = ?
                 """,
-                (dname, fmt, mat, cid, _utc_now(), profile_id),
+                (dname, fmt, mat, cid, rmode, rtheme, aload, _utc_now(), profile_id),
             )
         return self.get_profile(profile_id)
 
@@ -277,27 +396,33 @@ class V3PersonalizationStore:
         face_signature: str = "",
         source_drawing: str = "",
         render_id: str = "",
+        canonical_part_key: str = "",
+        snapshot_id: str = "",
+        target_db: str = "personal",
     ) -> dict[str, Any]:
-        """Archive or reinforce a personal GOLD tolerance case (bumps adopted_count if identical)."""
+        """Archive or reinforce a personal GOLD tolerance case (scoped to active latest snapshot)."""
         tol_json = json.dumps(tolerance_config, sort_keys=True, ensure_ascii=False)
         now = _utc_now()
+        tdb = target_db if target_db in VALID_TARGET_DBS else ("customer" if customer_id else "personal")
+        ckey = canonical_part_key or compute_canonical_part_key(part_name, part_family)
         with self._connect() as conn:
-            # Check if an identical case exists for this profile+customer+role+nominal+tol
             rows = conn.execute(
                 """
                 SELECT * FROM v3_personal_cases
                 WHERE profile_id = ? AND IFNULL(customer_id, '') = IFNULL(?, '')
+                  AND target_db = ? AND is_active = 1
                   AND part_family = ? AND material_process = ? AND measurement_role = ?
                   AND dim_type = ? AND ABS(nominal_value - ?) < 0.02
                   AND tolerance_config_json = ?
+                  AND IFNULL(canonical_part_key, '') = ?
                 """,
-                (profile_id, customer_id, part_family, material_process, measurement_role, dim_type, float(nominal_value), tol_json),
+                (profile_id, customer_id, tdb, part_family, material_process, measurement_role, dim_type, float(nominal_value), tol_json, ckey),
             ).fetchall()
             if rows:
                 cid = rows[0]["case_id"]
                 conn.execute(
-                    "UPDATE v3_personal_cases SET adopted_count = adopted_count + 1, last_used_at = ?, part_name = ?, render_id = CASE WHEN ? != '' THEN ? ELSE render_id END WHERE case_id = ?",
-                    (now, part_name, render_id, render_id, cid),
+                    "UPDATE v3_personal_cases SET adopted_count = adopted_count + 1, last_used_at = ?, part_name = ?, render_id = CASE WHEN ? != '' THEN ? ELSE render_id END, snapshot_id = CASE WHEN ? != '' THEN ? ELSE snapshot_id END WHERE case_id = ?",
+                    (now, part_name, render_id, render_id, snapshot_id, snapshot_id, cid),
                 )
                 row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
                 return self._hydrate_case(dict(row))
@@ -308,13 +433,14 @@ class V3PersonalizationStore:
                 INSERT INTO v3_personal_cases (
                     case_id, profile_id, customer_id, part_name, part_family, material_process,
                     fit_function, measurement_role, dim_type, nominal_value, face_signature,
-                    tolerance_config_json, source_drawing, render_id, adopted_count, last_used_at, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    tolerance_config_json, source_drawing, render_id, canonical_part_key,
+                    snapshot_id, target_db, is_active, adopted_count, last_used_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)
                 """,
                 (
                     cid, profile_id, customer_id, part_name, part_family, material_process,
                     fit_function, measurement_role, dim_type, float(nominal_value), face_signature,
-                    tol_json, source_drawing or part_name, render_id, now, now,
+                    tol_json, source_drawing or part_name, render_id, ckey, snapshot_id, tdb, now, now,
                 ),
             )
             row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
@@ -325,19 +451,52 @@ class V3PersonalizationStore:
         row["tolerance_config"] = json.loads(row.pop("tolerance_config_json"))
         return row
 
-    def list_personal_cases(self, profile_id: str = "default_engineer", customer_id: str | None = None) -> list[dict[str, Any]]:
+    def list_personal_cases(
+        self,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        *,
+        only_active: bool = True,
+    ) -> list[dict[str, Any]]:
+        active_sql = " AND is_active = 1" if only_active else ""
         with self._connect() as conn:
             if customer_id:
                 rows = conn.execute(
-                    "SELECT * FROM v3_personal_cases WHERE profile_id = ? AND customer_id = ? ORDER BY last_used_at DESC",
+                    f"SELECT * FROM v3_personal_cases WHERE profile_id = ? AND customer_id = ?{active_sql} ORDER BY last_used_at DESC",
                     (profile_id, customer_id),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM v3_personal_cases WHERE profile_id = ? ORDER BY last_used_at DESC",
+                    f"SELECT * FROM v3_personal_cases WHERE profile_id = ?{active_sql} ORDER BY last_used_at DESC",
                     (profile_id,),
                 ).fetchall()
             return [self._hydrate_case(dict(r)) for r in rows]
+
+    def deactivate_cases_for_part(
+        self,
+        *,
+        profile_id: str,
+        target_db: str,
+        customer_id: str | None,
+        canonical_part_key: str,
+    ) -> int:
+        """Latest-Only Upsert helper: deactivate old tolerance cases of the same part in target_db."""
+        with self._connect() as conn:
+            if target_db == "company":
+                cur = conn.execute(
+                    "UPDATE v3_personal_cases SET is_active = 0 WHERE target_db = 'company' AND canonical_part_key = ? AND is_active = 1",
+                    (canonical_part_key,),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE v3_personal_cases SET is_active = 0
+                    WHERE profile_id = ? AND target_db = ? AND IFNULL(customer_id, '') = IFNULL(?, '')
+                      AND canonical_part_key = ? AND is_active = 1
+                    """,
+                    (profile_id, target_db, customer_id, canonical_part_key),
+                )
+            return int(cur.rowcount)
 
     def delete_personal_case(self, case_id: str, profile_id: str = "default_engineer") -> bool:
         with self._connect() as conn:
@@ -498,7 +657,7 @@ class V3PersonalizationStore:
                 }
             return out
 
-    # --- Drawing Snapshots (Clone from Similar Drawing) ---
+    # --- Drawing Snapshots (Latest-Only Upsert per canonical_part_key in target_db!) ---
     def save_drawing_snapshot(
         self,
         *,
@@ -510,25 +669,144 @@ class V3PersonalizationStore:
         structural_signature: dict[str, Any],
         selections: Sequence[dict[str, Any]],
         render_id: str = "",
+        model_id: str = "",
+        part_id: str = "",
+        target_db: str = "personal",
+        canonical_part_key: str = "",
     ) -> dict[str, Any]:
         sid = f"snap_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
+        tdb = target_db if target_db in VALID_TARGET_DBS else ("customer" if customer_id else "personal")
+        eff_cid = customer_id if tdb == "customer" else None
+        ckey = canonical_part_key or compute_canonical_part_key(
+            part_name, part_family, model_id=model_id, part_id=part_id, structural_signature=structural_signature
+        )
+        superseded_count = 0
         with self._connect() as conn:
+            # Latest-Only Upsert: supersede previous snapshots of this part in the same target_db
+            if tdb == "company":
+                cur = conn.execute(
+                    "UPDATE v3_drawing_snapshots SET is_active = 0 WHERE target_db = 'company' AND canonical_part_key = ? AND is_active = 1",
+                    (ckey,),
+                )
+            else:
+                cur = conn.execute(
+                    """
+                    UPDATE v3_drawing_snapshots SET is_active = 0
+                    WHERE profile_id = ? AND target_db = ? AND IFNULL(customer_id, '') = IFNULL(?, '')
+                      AND canonical_part_key = ? AND is_active = 1
+                    """,
+                    (profile_id, tdb, eff_cid, ckey),
+                )
+            superseded_count = int(cur.rowcount)
             conn.execute(
                 """
                 INSERT INTO v3_drawing_snapshots (
                     snapshot_id, profile_id, customer_id, part_name, part_family,
-                    material_process, render_id, structural_signature_json, selections_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    material_process, render_id, model_id, part_id, canonical_part_key,
+                    target_db, is_active, structural_signature_json, selections_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                 """,
                 (
-                    sid, profile_id, customer_id, part_name, part_family, material_process, render_id,
+                    sid, profile_id, eff_cid, part_name, part_family, material_process, render_id,
+                    model_id, part_id, ckey, tdb,
                     json.dumps(structural_signature, ensure_ascii=False),
                     json.dumps(list(selections), ensure_ascii=False),
                     now,
                 ),
             )
-            return {"snapshot_id": sid, "part_name": part_name, "render_id": render_id, "created_at": now}
+            return {
+                "snapshot_id": sid,
+                "part_name": part_name,
+                "render_id": render_id,
+                "target_db": tdb,
+                "customer_id": eff_cid,
+                "canonical_part_key": ckey,
+                "superseded_count": superseded_count,
+                "created_at": now,
+            }
+
+    def list_active_snapshots(
+        self,
+        *,
+        profile_id: str = "default_engineer",
+        target_db: str | None = None,
+        customer_id: str | None = None,
+        include_company: bool = False,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            cust_map = {
+                str(c["customer_id"]): str(c["name"])
+                for c in conn.execute("SELECT customer_id, name FROM v3_customers WHERE profile_id = ?", (profile_id,)).fetchall()
+            }
+            if target_db == "company":
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE target_db = 'company' AND is_active = 1 ORDER BY created_at DESC"
+                ).fetchall()
+            elif include_company:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE (profile_id = ? OR target_db = 'company') AND is_active = 1 ORDER BY created_at DESC",
+                    (profile_id,),
+                ).fetchall()
+            elif customer_id:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? AND customer_id = ? AND is_active = 1 ORDER BY created_at DESC",
+                    (profile_id, customer_id),
+                ).fetchall()
+            elif target_db in ("personal", "customer"):
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? AND target_db = ? AND is_active = 1 ORDER BY created_at DESC",
+                    (profile_id, target_db),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? AND target_db != 'company' AND is_active = 1 ORDER BY created_at DESC",
+                    (profile_id,),
+                ).fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            sels = json.loads(r["selections_json"])
+            cid = r["customer_id"]
+            tdb = str(r["target_db"] or ("customer" if cid else "personal"))
+            out.append({
+                "snapshot_id": r["snapshot_id"],
+                "profile_id": r["profile_id"],
+                "target_db": tdb,
+                "customer_id": cid,
+                "customer_name": cust_map.get(str(cid), "客戶庫") if cid else ("公司參考庫" if tdb == "company" else "個人參考庫"),
+                "part_name": r["part_name"],
+                "part_family": r["part_family"],
+                "material_process": r["material_process"],
+                "render_id": r["render_id"],
+                "model_id": r["model_id"],
+                "part_id": r["part_id"],
+                "canonical_part_key": r["canonical_part_key"],
+                "dimension_count": len(sels),
+                "created_at": r["created_at"],
+            })
+        return out
+
+    def delete_snapshot(self, snapshot_id: str, profile_id: str, *, is_admin: bool = False) -> bool:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM v3_drawing_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+            if not row:
+                return False
+            if row["target_db"] == "company" and not is_admin:
+                return False
+            if row["target_db"] != "company" and row["profile_id"] != profile_id and not is_admin:
+                return False
+            conn.execute("UPDATE v3_drawing_snapshots SET is_active = 0 WHERE snapshot_id = ?", (snapshot_id,))
+            conn.execute("UPDATE v3_personal_cases SET is_active = 0 WHERE snapshot_id = ?", (snapshot_id,))
+            conn.execute(
+                "UPDATE v3_render_history SET saved_to_ref_db = '', saved_snapshot_id = '' WHERE saved_snapshot_id = ?",
+                (snapshot_id,),
+            )
+            return True
+
+    def reset_personal_habits(self, profile_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM v3_selection_habits WHERE profile_id = ?", (profile_id,))
+            conn.execute("DELETE FROM v3_customer_selection_habits WHERE profile_id = ?", (profile_id,))
 
     def find_similar_drawings(
         self,
@@ -537,18 +815,37 @@ class V3PersonalizationStore:
         profile_id: str = "default_engineer",
         min_similarity: float = 0.72,
         limit: int = 3,
+        include_company_saved: bool = False,
+        only_company_saved: bool = False,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? ORDER BY created_at DESC LIMIT 60",
-                (profile_id,),
-            ).fetchall()
+            if only_company_saved:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE target_db = 'company' AND is_active = 1 ORDER BY created_at DESC LIMIT 80"
+                ).fetchall()
+            elif include_company_saved:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE (profile_id = ? OR target_db = 'company') AND is_active = 1 ORDER BY created_at DESC LIMIT 80",
+                    (profile_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM v3_drawing_snapshots WHERE profile_id = ? AND target_db != 'company' AND is_active = 1 ORDER BY created_at DESC LIMIT 60",
+                    (profile_id,),
+                ).fetchall()
             cust_map = {
                 str(c["customer_id"]): str(c["name"])
                 for c in conn.execute("SELECT customer_id, name FROM v3_customers WHERE profile_id = ?", (profile_id,)).fetchall()
             }
         matches: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, str]] = set()
         for r in rows:
+            tdb = str(r["target_db"] or ("customer" if r["customer_id"] else "personal"))
+            ckey = str(r["canonical_part_key"] or r["part_name"] or r["snapshot_id"])
+            dedup_k = (tdb, str(r["customer_id"] or ""), ckey)
+            if dedup_k in seen_keys:
+                continue
+            seen_keys.add(dedup_k)
             sig = json.loads(r["structural_signature_json"])
             sim = _signature_similarity(structural_signature, sig)
             if sim >= min_similarity:
@@ -558,8 +855,9 @@ class V3PersonalizationStore:
                     "snapshot_id": r["snapshot_id"],
                     "part_name": r["part_name"],
                     "part_family": r["part_family"],
+                    "target_db": tdb,
                     "customer_id": cid,
-                    "customer_name": cust_map.get(str(cid), "個人通用") if cid else "個人通用",
+                    "customer_name": cust_map.get(str(cid), "個人通用") if cid else ("公司精選參考庫" if tdb == "company" else "個人通用"),
                     "material_process": r["material_process"],
                     "render_id": rid,
                     "structural_signature": sig,
@@ -567,9 +865,203 @@ class V3PersonalizationStore:
                     "selections": json.loads(r["selections_json"]),
                     "created_at": r["created_at"],
                 })
-        # Prefer highest similarity, and newest snapshot first on ties!
         matches.sort(key=lambda m: (m["similarity"], m["created_at"]), reverse=True)
         return matches[:limit]
+
+    # --- Auto-Saved Non-Recommending Render History & Instant Cache ---
+    def save_render_history(
+        self,
+        *,
+        profile_id: str,
+        model_id: str,
+        part_id: str,
+        part_name: str,
+        render_id: str,
+        render_cache_key: str,
+        engine_version: str,
+        render_theme: str,
+        paper_scale_label: str,
+        dimension_count: int,
+        gates_passed_count: int,
+        gates_total: int,
+        material_process: str,
+        reference_drawing_file: str,
+        output_dir_rel: str,
+        result_payload: dict[str, Any],
+        request_payload: dict[str, Any],
+        max_unpinned_per_part: int = 10,
+    ) -> tuple[dict[str, Any], list[str]]:
+        """Persist a rendered drawing into non-recommending history; auto-prune oldest unpinned drafts."""
+        hid = f"rh_{uuid.uuid4().hex[:10]}"
+        now = _utc_now()
+        pruned_dirs: list[str] = []
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO v3_render_history (
+                    history_id, profile_id, model_id, part_id, part_name, render_id,
+                    render_cache_key, engine_version, render_theme, paper_scale_label,
+                    dimension_count, gates_passed_count, gates_total, material_process,
+                    reference_drawing_file, output_dir_rel, result_json, request_payload_json,
+                    saved_to_ref_db, saved_snapshot_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
+                """,
+                (
+                    hid, profile_id, model_id, part_id, part_name, render_id,
+                    render_cache_key, engine_version, render_theme, paper_scale_label,
+                    int(dimension_count), int(gates_passed_count), int(gates_total),
+                    material_process, reference_drawing_file, output_dir_rel,
+                    json.dumps(result_payload, ensure_ascii=False),
+                    json.dumps(request_payload, ensure_ascii=False),
+                    now,
+                ),
+            )
+            if max_unpinned_per_part > 0:
+                old_rows = conn.execute(
+                    """
+                    SELECT history_id, output_dir_rel FROM v3_render_history
+                    WHERE profile_id = ? AND model_id = ? AND part_id = ?
+                      AND saved_snapshot_id = ''
+                    ORDER BY created_at DESC
+                    LIMIT -1 OFFSET ?
+                    """,
+                    (profile_id, model_id, part_id, int(max_unpinned_per_part)),
+                ).fetchall()
+                for orow in old_rows:
+                    conn.execute("DELETE FROM v3_render_history WHERE history_id = ?", (orow["history_id"],))
+                    if orow["output_dir_rel"]:
+                        pruned_dirs.append(str(orow["output_dir_rel"]))
+            row = conn.execute("SELECT * FROM v3_render_history WHERE history_id = ?", (hid,)).fetchone()
+        return self._hydrate_history_row(dict(row)), pruned_dirs
+
+    @staticmethod
+    def _hydrate_history_row(row: dict[str, Any], *, include_payloads: bool = True) -> dict[str, Any]:
+        rj = row.pop("result_json", "{}")
+        rq = row.pop("request_payload_json", "{}")
+        if include_payloads:
+            row["result"] = json.loads(rj) if rj else {}
+            row["request_payload"] = json.loads(rq) if rq else {}
+        else:
+            res_obj = json.loads(rj) if rj else {}
+            row["files"] = res_obj.get("files") or {}
+            row["png_url"] = res_obj.get("png_url") or ""
+            row["svg_url"] = res_obj.get("svg_url") or ""
+        return row
+
+    def find_cached_render(
+        self,
+        *,
+        profile_id: str,
+        model_id: str,
+        part_id: str,
+        render_cache_key: str,
+    ) -> dict[str, Any] | None:
+        if not render_cache_key:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM v3_render_history
+                WHERE profile_id = ? AND model_id = ? AND part_id = ? AND render_cache_key = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (profile_id, model_id, part_id, render_cache_key),
+            ).fetchone()
+        return self._hydrate_history_row(dict(row)) if row else None
+
+    def get_latest_render_history(
+        self,
+        *,
+        profile_id: str,
+        model_id: str,
+        part_id: str,
+    ) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM v3_render_history
+                WHERE profile_id = ? AND model_id = ? AND part_id = ?
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (profile_id, model_id, part_id),
+            ).fetchone()
+        return self._hydrate_history_row(dict(row)) if row else None
+
+    def list_render_history(
+        self,
+        *,
+        profile_id: str,
+        model_id: str | None = None,
+        part_id: str | None = None,
+        limit: int = 80,
+        include_payloads: bool = False,
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM v3_render_history WHERE profile_id = ?"
+        params: list[Any] = [profile_id]
+        if model_id:
+            sql += " AND model_id = ?"
+            params.append(model_id)
+        if part_id:
+            sql += " AND part_id = ?"
+            params.append(part_id)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._hydrate_history_row(dict(r), include_payloads=include_payloads) for r in rows]
+
+    def get_render_history_item(self, history_id: str, profile_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM v3_render_history WHERE history_id = ? AND profile_id = ?",
+                (history_id, profile_id),
+            ).fetchone()
+        return self._hydrate_history_row(dict(row), include_payloads=True) if row else None
+
+    def mark_render_history_saved(
+        self,
+        history_id: str,
+        profile_id: str,
+        *,
+        target_db: str,
+        snapshot_id: str,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE v3_render_history SET saved_to_ref_db = ?, saved_snapshot_id = ? WHERE history_id = ? AND profile_id = ?",
+                (target_db, snapshot_id, history_id, profile_id),
+            )
+
+    def delete_render_history(self, history_id: str, profile_id: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT output_dir_rel FROM v3_render_history WHERE history_id = ? AND profile_id = ?",
+                (history_id, profile_id),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "DELETE FROM v3_render_history WHERE history_id = ? AND profile_id = ?",
+                (history_id, profile_id),
+            )
+            return str(row["output_dir_rel"] or "")
+
+    def batch_delete_render_history(self, history_ids: Sequence[str], profile_id: str) -> tuple[int, list[str]]:
+        clean_ids = [str(h).strip() for h in history_ids if str(h).strip()]
+        if not clean_ids:
+            return 0, []
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT history_id, output_dir_rel FROM v3_render_history WHERE profile_id = ? AND history_id IN ({placeholders})",
+                [profile_id, *clean_ids],
+            ).fetchall()
+            deleted_dirs = [str(r["output_dir_rel"]) for r in rows if r["output_dir_rel"]]
+            cur = conn.execute(
+                f"DELETE FROM v3_render_history WHERE profile_id = ? AND history_id IN ({placeholders})",
+                [profile_id, *clean_ids],
+            )
+            return int(cur.rowcount), deleted_dirs
 
     # --- Learn-by-Demonstration Rules (Engineer × Customer AAG Topology Rules) ---
     def save_demonstration_rule(
