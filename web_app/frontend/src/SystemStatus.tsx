@@ -50,6 +50,7 @@ export default function SystemStatus({
     let disposed = false;
     let pending = false;
     let queuedRefresh = false;
+    let consecutiveFailures = 0;
     let activityTimer: number | null = null;
     const controller = new AbortController();
     const load = async () => {
@@ -60,8 +61,9 @@ export default function SystemStatus({
       }
       pending = true;
       try {
-        const { data } = await axios.get(`${API_BASE}/api/system/status`, { timeout: 5000, signal: controller.signal });
+        const { data } = await axios.get(`${API_BASE}/api/system/status`, { timeout: 15000, signal: controller.signal });
         if (!disposed) {
+          consecutiveFailures = 0;
           const buildId =
             typeof data.frontend_build_id === 'string' && data.frontend_build_id.trim()
               ? data.frontend_build_id.trim()
@@ -88,7 +90,12 @@ export default function SystemStatus({
           });
         }
       } catch (err) {
-        if (!disposed && !axios.isCancel(err)) setCurrent(value => ({ ...value, connected: false }));
+        if (!disposed && !axios.isCancel(err)) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 2) {
+            setCurrent(value => ({ ...value, connected: false }));
+          }
+        }
       } finally {
         pending = false;
         if (queuedRefresh && !disposed) {

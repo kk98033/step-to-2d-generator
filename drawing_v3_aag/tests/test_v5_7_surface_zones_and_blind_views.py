@@ -196,3 +196,55 @@ def test_cross_platform_ref_dxf_resolver_handles_windows_paths_via_env_dirs(tmp_
     assert resolved_by_ref is not None
     assert resolved_by_ref.resolve() == target.resolve()
 
+
+def test_hollow_rim_and_low_similarity_never_paint_empty_air(tmp_path):
+    """V5.7.2: A hollow U-shaped rim without a flat sheet face must NEVER fall through to
+    painting an outer_rect over empty air, and low-similarity (< 0.55) references must never
+    inject reference paint hatches."""
+    from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCC.Core.gp import gp_Pnt
+
+    # Build a thin hollow rectangular rim (100x80x8mm with 94x74mm open center -> planar face < 14% of footprint)
+    outer = BRepPrimAPI_MakeBox(gp_Pnt(-50.0, -40.0, 0.0), 100.0, 80.0, 8.0).Shape()
+    cavity = BRepPrimAPI_MakeBox(gp_Pnt(-47.0, -37.0, -1.0), 94.0, 74.0, 10.0).Shape()
+    hollow_rim = BRepAlgoAPI_Cut(outer, cavity).Shape()
+    rim_aag = BRepAAG(hollow_rim)
+
+    # Synthetic reference DXF containing a broad front ANSI31 paint hatch + callout
+    ref_dxf = tmp_path / "ref_paint_housing.dxf"
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    hatch = msp.add_hatch(dxfattribs={"layer": "HATCH"})
+    hatch.set_pattern_fill("ANSI31", scale=1.0)
+    hatch.paths.add_polyline_path([(0, 0), (100, 0), (100, 80), (0, 80)], is_closed=True)
+    msp.add_text("單面黑色烤漆(無鹵)", dxfattribs={"height": 3.0}).set_placement((50, 90))
+    doc.saveas(str(ref_dxf))
+    ref_meta = {"view_topology": {"views": [{"view_type": "front", "bbox": [0.0, 0.0, 100.0, 80.0]}]}}
+
+    # 1. Hollow rim with high similarity must NOT paint empty air
+    zones_rim = extract_surface_zones(
+        rim_aag,
+        DEFAULT_CANONICAL_FRAME,
+        part_family="PLATE_HOUSING_BRACKET",
+        reference_drawing=ref_meta,
+        ref_dxf_path=ref_dxf,
+        is_blind=False,
+        ref_similarity=0.75,
+    )
+    assert [z for z in zones_rim if z["zone_type"] == "PAINT_COATING"] == []
+
+    # 2. Solid flat plate with low similarity (0.30 < 0.55) must NOT inherit reference paint
+    plate_aag = BRepAAG(_make_flat_plate_shape())
+    zones_low_sim = extract_surface_zones(
+        plate_aag,
+        DEFAULT_CANONICAL_FRAME,
+        part_family="PLATE_HOUSING_BRACKET",
+        reference_drawing=ref_meta,
+        ref_dxf_path=ref_dxf,
+        is_blind=False,
+        ref_similarity=0.30,
+    )
+    assert [z for z in zones_low_sim if z["zone_type"] == "PAINT_COATING"] == []
+
+

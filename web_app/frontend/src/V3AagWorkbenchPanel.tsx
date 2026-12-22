@@ -238,7 +238,7 @@ function getMatchedItemsFromPreview(preview: V3ApplyCompanyDrawingResponse): V3C
 const AUTO_APPLY_COMPANY_MIN_SIMILARITY = 0.7;
 const AUTO_APPLY_LAYOUT_MIN_SIMILARITY = 0.5;
 const AUTO_APPROVE_CALLOUTS_MIN_SIMILARITY = 0.8;
-const SMART_ASSEMBLY_AUTOROUTE_MIN_SIMILARITY = 0.8;
+const SMART_ASSEMBLY_AUTOROUTE_MIN_SIMILARITY = 0.7;
 
 const AUTO_GEN_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string }> = [
   { step: 1, label: '幾何特徵與 3D 分析中...' },
@@ -2522,7 +2522,9 @@ export function V3AagWorkbenchPanel({
           );
           const refDrawingFile =
             finalAppliedRef?.drawing_file ||
-            (res.similar_drawings || []).find((sd) => Boolean(sd.drawing_file))?.drawing_file ||
+            (res.similar_drawings || []).find(
+              (sd) => Boolean(sd.drawing_file) && Number(sd.similarity ?? 0) >= AUTO_APPLY_LAYOUT_MIN_SIMILARITY,
+            )?.drawing_file ||
             null;
           const rendered = await renderV3DrawingQueued(
             {
@@ -2702,8 +2704,10 @@ export function V3AagWorkbenchPanel({
   const activeReferenceDrawingFile = useMemo(() => {
     if (appliedRefDrawing?.drawing_file) return appliedRefDrawing.drawing_file;
     const sims = analysis?.similar_drawings || [];
-    if (sims[0]?.drawing_file) return sims[0].drawing_file;
-    return sims.find((sd) => Boolean(sd.drawing_file))?.drawing_file;
+    const qualified = sims.find(
+      (sd) => Boolean(sd.drawing_file) && Number(sd.similarity ?? 0) >= AUTO_APPLY_LAYOUT_MIN_SIMILARITY,
+    );
+    return qualified?.drawing_file;
   }, [appliedRefDrawing, analysis]);
 
   const handleRecommendTolerances = useCallback(async () => {

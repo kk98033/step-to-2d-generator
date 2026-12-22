@@ -3709,6 +3709,45 @@ class V3EngineService:
             except Exception:
                 company_similar = []
 
+        # Universal high-confidence twin tie-breaker (ZERO hardcoded part codes):
+        # When >=2 company drawings are virtually identical in 3D geometry (both >= 0.65 and within 0.08 of Top-1),
+        # prefer the exact geometric twin whose canonical base code matches the uploaded STEP filename/parent folder
+        # or STEP PRODUCT header. Never promotes low-similarity (< 0.65) or geometrically mismatched candidates!
+        if len(company_similar) >= 2:
+            try:
+                top1_sim = float(company_similar[0].get("similarity") or 0.0)
+                if top1_sim >= 0.65:
+                    sp_p = Path(step_path)
+                    # Build context string from filename + parent batch dir (if _full_assembly)
+                    ctx_parts = [sp_p.stem.upper()]
+                    if sp_p.stem.lower() in ("_full_assembly", "__full_assembly__") and sp_p.parent.parent:
+                        ctx_parts.append(sp_p.parent.parent.name.upper())
+                    try:
+                        from .surface_zones_v5 import parse_step_product_and_color_summary
+                        pmeta = parse_step_product_and_color_summary(sp_p)
+                        ctx_parts.extend(str(pn).upper() for pn in (pmeta.get("product_names") or [])[:12])
+                    except Exception:
+                        pass
+                    ctx_blob = " ".join(ctx_parts)
+
+                    def _base_code_hit(item: Mapping[str, Any]) -> bool:
+                        pn = str(item.get("part_name") or "").upper()
+                        base = re.sub(r"(?:[-_]S\d+)+$", "", pn)
+                        base = re.sub(r"[-_][RA]\d{1,3}$", "", base)
+                        return len(base) >= 7 and base in ctx_blob
+
+                    if not _base_code_hit(company_similar[0]):
+                        for idx_t in range(1, len(company_similar)):
+                            cand = company_similar[idx_t]
+                            csim = float(cand.get("similarity") or 0.0)
+                            if csim >= 0.65 and (top1_sim - csim) <= 0.08 and _base_code_hit(cand):
+                                promoted = dict(cand)
+                                promoted["similarity"] = round(min(0.999, max(csim, top1_sim)), 4)
+                                company_similar = [promoted] + company_similar[:idx_t] + company_similar[idx_t + 1 :]
+                                break
+            except Exception:
+                pass
+
         # Smart-ranked merged list: Customer > Personal > Company Saved V5 > Company Historical Official
         source_rank = {
             "CUSTOMER_SNAPSHOT": 0,
@@ -6189,6 +6228,7 @@ class V3EngineService:
                 reference_drawing=ref_payload_sz,
                 ref_dxf_path=_ref_dxf_path,
                 is_blind=False,
+                ref_similarity=float(drawing_sim),
             )
         except Exception:
             sz_matched = []
@@ -6421,6 +6461,12 @@ class V3EngineService:
 
                             _ref_payload_sz_r = dict(ref_meta) if isinstance(ref_meta, dict) else {}
                             _ref_payload_sz_r["view_topology"] = ref_vt_d
+                            _ref_sim_r: float | None = None
+                            _rf_target = str(ref_meta.get("drawing_file") or reference_drawing_file or "").strip().lower()
+                            for _sd_r in (enriched_analysis.get("similar_drawings") or []):
+                                if str(_sd_r.get("drawing_file") or "").strip().lower() == _rf_target:
+                                    _ref_sim_r = float(_sd_r.get("similarity") or 0.0)
+                                    break
                             _sz_ren = extract_surface_zones(
                                 aag,
                                 (eff_alignment_plan or {}).get("canonical_axes"),
@@ -6430,6 +6476,7 @@ class V3EngineService:
                                 ref_dxf_path=ref_meta.get("dxf_path"),
                                 user_overrides=surface_zone_overrides,
                                 is_blind=False,
+                                ref_similarity=_ref_sim_r,
                             )
                             if _sz_ren:
                                 eff_ref_v5_meta["surface_zones"] = _sz_ren

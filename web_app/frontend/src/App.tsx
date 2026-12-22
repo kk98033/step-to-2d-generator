@@ -75,6 +75,19 @@ const findFirstLeafPartId = (
   const anyKey = Object.keys(partsMap || {})[0];
   return anyKey || null;
 };
+
+const pickInitialPartId = (
+  tree: any,
+  partsMap?: Record<string, any> | null,
+): string | null => {
+  const distinctPartKeys = Object.keys(partsMap || {}).filter(
+    (k) => Boolean(k) && !isFullAssemblyPartId(k),
+  );
+  if (distinctPartKeys.length > 1) {
+    return FULL_ASSEMBLY_PART_ID;
+  }
+  return findFirstLeafPartId(tree, partsMap);
+};
 axios.defaults.withCredentials = true;
 
 const formatHistoricalTolerance = (config: Record<string, any> = {}) => {
@@ -791,37 +804,78 @@ function WorkspaceApp({
       setV3QueueJob(detail);
     };
     window.addEventListener(V3_RENDER_QUEUE_EVENT, onQueueUpdate);
-    // Reconnect to any active V5.5 render OR analysis job if the engineer refreshed mid-queue
-    let pollTimer: number | null = null;
-    Promise.all([getActiveV3RenderJob().catch(() => ({ active: false, job: null })), getActiveV3AnalysisJob().catch(() => ({ active: false, job: null }))])
+    // Initial check on mount (F5 refresh mid-queue recovery)
+    Promise.all([
+      getActiveV3RenderJob().catch(() => ({ active: false, job: null })),
+      getActiveV3AnalysisJob().catch(() => ({ active: false, job: null })),
+    ])
       .then(([rRes, aRes]) => {
         const activeJob = (rRes.active && rRes.job) ? rRes.job : ((aRes.active && aRes.job) ? aRes.job : null);
         if (activeJob) {
           setV3QueueJob(activeJob);
-          const pollActive = () => {
-            Promise.all([getActiveV3RenderJob().catch(() => ({ active: false, job: null })), getActiveV3AnalysisJob().catch(() => ({ active: false, job: null }))])
-              .then(([nr, na]) => {
-                const nextJob = (nr.active && nr.job) ? nr.job : ((na.active && na.job) ? na.job : null);
-                if (nextJob) {
-                  setV3QueueJob(nextJob);
-                  pollTimer = window.setTimeout(pollActive, 900);
-                } else {
-                  setV3QueueJob((prev) =>
-                    prev && (prev.status === 'completed' || prev.status === 'error') ? prev : null,
-                  );
-                }
-              })
-              .catch(() => setV3QueueJob(null));
-          };
-          pollTimer = window.setTimeout(pollActive, 900);
         }
       })
       .catch(() => {});
     return () => {
       window.removeEventListener(V3_RENDER_QUEUE_EVENT, onQueueUpdate);
-      if (pollTimer !== null) window.clearTimeout(pollTimer);
     };
   }, []);
+
+  // Keep polling server-side active V3 jobs whenever v3QueueJob is in an active state
+  // (critical when the engineer clicks "返回首頁" mid-analysis: V3AagWorkbenchPanel unmounts
+  // and stops its own poller, so App.tsx tracks completion & clears the bottom-right widget cleanly!)
+  const isV3QueueJobInFlight = Boolean(
+    v3QueueJob && ['queued', 'processing', 'finalizing'].includes(v3QueueJob.status),
+  );
+  useEffect(() => {
+    if (!isV3QueueJobInFlight) return;
+    let cancelled = false;
+    let pollTimer: number | null = null;
+    const pollActive = () => {
+      Promise.all([
+        getActiveV3RenderJob().catch(() => ({ active: false, job: null })),
+        getActiveV3AnalysisJob().catch(() => ({ active: false, job: null })),
+      ])
+        .then(([nr, na]) => {
+          if (cancelled) return;
+          const nextJob = (nr.active && nr.job) ? nr.job : ((na.active && na.job) ? na.job : null);
+          if (nextJob) {
+            setV3QueueJob(nextJob);
+            pollTimer = window.setTimeout(pollActive, 1100);
+          } else {
+            // Backend job finished (or was cancelled) — release lock & clear stuck widget cleanly
+            setV3QueueJob((prev) =>
+              prev && ['queued', 'processing', 'finalizing'].includes(prev.status)
+                ? { ...prev, status: 'completed', progress: 1, message: '背景階段已完成' }
+                : null,
+            );
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setV3QueueJob(null);
+        });
+    };
+    pollTimer = window.setTimeout(pollActive, 1200);
+    return () => {
+      cancelled = true;
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
+    };
+  }, [isV3QueueJobInFlight]);
+
+  // Auto-dismiss terminal ("completed" / "error") bottom-right queue badge after 3.5s
+  const v3QueueTerminalStatus =
+    v3QueueJob && (v3QueueJob.status === 'completed' || v3QueueJob.status === 'error')
+      ? `${v3QueueJob.job_id}:${v3QueueJob.status}`
+      : null;
+  useEffect(() => {
+    if (!v3QueueTerminalStatus) return;
+    const t = window.setTimeout(() => {
+      setV3QueueJob((prev) =>
+        prev && `${prev.job_id}:${prev.status}` === v3QueueTerminalStatus ? null : prev,
+      );
+    }, 3500);
+    return () => window.clearTimeout(t);
+  }, [v3QueueTerminalStatus]);
 
   const isAnyV3RenderLocked = Boolean(
     isV3PartBusy ||
@@ -2019,9 +2073,9 @@ function WorkspaceApp({
     try {
       const res = await axios.get(`${API_BASE}/api/results/${id}`);
       setResults(res.data);
-      const firstLeafPart = findFirstLeafPartId(res.data.tree, res.data.parts_map);
-      if (firstLeafPart) {
-        setSelectedPart(firstLeafPart);
+      const initialPart = pickInitialPartId(res.data.tree, res.data.parts_map);
+      if (initialPart) {
+        setSelectedPart(initialPart);
       }
       setViewTab('smart_annotation');
       setCandidateEngine('v3_aag');
@@ -2037,7 +2091,7 @@ function WorkspaceApp({
 
   const applyModelLocation = (data: any, location?: WorkspaceLocation) => {
     setResults(data);
-    const defaultPart = findFirstLeafPartId(data.tree, data.parts_map);
+    const defaultPart = pickInitialPartId(data.tree, data.parts_map);
     const partId =
       location?.partId && (isFullAssemblyPartId(location.partId) || data.parts_map?.[location.partId])
         ? location.partId
@@ -2671,7 +2725,7 @@ function WorkspaceApp({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Layers size={15} color="#2563eb" />
                 <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                  智慧特徵標註 · V5.5 AAG 引擎（最新版）
+                  智慧特徵標註 · V5.7 AAG 引擎（最新版）
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -4727,10 +4781,10 @@ function WorkspaceApp({
       const op = v3QueueJob.operation || 'v3_render';
       const cardTitle =
         op === 'v3_analyse'
-          ? 'V5.5 3D 幾何分析佇列'
+          ? 'V5.7 3D 幾何分析佇列'
           : op === 'v3_apply_company_drawing'
-            ? 'V5.5 歷史圖庫比對佇列'
-            : 'V5.5 智慧出圖佇列';
+            ? 'V5.7 歷史圖庫比對佇列'
+            : 'V5.7 智慧出圖佇列';
       const stepLabels =
         op === 'v3_analyse'
           ? ['等待資源', '3D 幾何分析', '分析完成']

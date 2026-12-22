@@ -669,7 +669,7 @@ def _compute_assembly_hint(
         }
 
     if is_assembly_label and part_height_mm > 0.0 and (
-        (ref_height_mm > 1.05 * part_height_mm) or diam_matches
+        (ref_height_mm > 1.05 * part_height_mm) or diam_matches or top_sim >= 0.65
     ):
         return {
             "recommended": True,
@@ -1490,8 +1490,10 @@ def _execute_v3_render_payload(
         "cache_hit": False,
     }
 
-    # Auto-save into non-recommending render history (never enters recommendation DB automatically!)
-    if payload["success"]:
+    # Auto-save into non-recommending render history whenever valid DXF+SVG outputs exist
+    # (even when advisory QA gates are 13/14 so complex assemblies still get instant cache reuse!)
+    has_valid_output = bool(files_urls.get("dxf")) and bool(svg_url or svg_dark_url)
+    if payload["success"] or has_valid_output:
         aud = res.get("audit") or {}
         rel_dir = out_dir.resolve().relative_to(bridge.output_root.resolve()).as_posix()
         req_snapshot = {k: v for k, v in params.items() if k != "stp_path"}
@@ -1610,7 +1612,7 @@ def _run_async_v3_render_job(
                     status="processing",
                     stage="rendering",
                     progress=0.35,
-                    message="已取得伺服器算力，V5.5 正在計算多視圖投影與尺寸排版...",
+                    message="已取得伺服器算力，V5.7 正在計算多視圖投影與尺寸排版（複雜組件請稍候）...",
                     started_at=now,
                 )
             if job_id in _v3_active_jobs:
@@ -1624,7 +1626,7 @@ def _run_async_v3_render_job(
                     status="completed",
                     stage="completed",
                     progress=1.0,
-                    message="V5.5 工程圖已完成並自動保存至歷史紀錄",
+                    message="V5.7 工程圖已完成並自動保存至歷史紀錄",
                     result=payload,
                     completed_at=done_at,
                 )

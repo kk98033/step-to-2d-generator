@@ -930,6 +930,7 @@ def extract_surface_zones(
     ref_dxf_path: str | Path | None = None,
     user_overrides: Sequence[Mapping[str, Any]] | None = None,
     is_blind: bool = False,
+    ref_similarity: float | None = None,
 ) -> list[dict[str, Any]]:
     """Produce unified, JSON-serializable, 3D-grounded surface zones across all 4 layers."""
     zones: list[dict[str, Any]] = []
@@ -938,19 +939,22 @@ def extract_surface_zones(
     n_solids = len({int(f.solid_index) for f in aag.faces.values()})
     is_multi_solid = n_solids >= 2 or pf_u == "ASSEMBLY"
 
+    # Low-similarity references (< 0.55) MUST NOT inject arbitrary cosmetic zones from an unrelated part!
+    eff_is_blind = bool(is_blind) or (ref_similarity is not None and float(ref_similarity) < 0.55)
+
     # Layer 1: STEP Assembly Thin-Attachment Solids (e.g. Barcode label, Grease)
     step_zones = detect_step_attachment_zones(
-        aag, cf, step_path=step_path, reference_drawing=reference_drawing
+        aag, cf, step_path=step_path, reference_drawing=(None if eff_is_blind else reference_drawing)
     )
     zones.extend(step_zones)
     covered_types_by_view: set[tuple[str, str]] = {
         (str(z["view_type"]), str(z["zone_type"])) for z in zones
     }
 
-    # Layer 3: Matched Reference DXF Semantic Surface Zones (skipped on blind holdouts!)
+    # Layer 3: Matched Reference DXF Semantic Surface Zones (skipped on blind/low-similarity holdouts!)
     ref_vt = reference_drawing.get("view_topology") if isinstance(reference_drawing, Mapping) else None
     ref_zones: list[dict[str, Any]] = []
-    if (not is_blind) and ref_dxf_path:
+    if (not eff_is_blind) and ref_dxf_path:
         ref_zones = extract_reference_dxf_surface_zones(ref_dxf_path, view_topology=ref_vt)
 
     # Dedup / ground each reference zone onto target 3D geometry!
@@ -988,9 +992,14 @@ def extract_surface_zones(
                 zones.append(z3d)
                 seen_stamped_paint_views.add(vtype)
                 covered_types_by_view.add((vtype, ztype))
-                continue
+            # NEVER fall through to painting a generic UV rectangle across empty air when the target
+            # 3D part has no qualifying stamped planar face (e.g., hollow plastic sidewall rim)!
+            continue
 
         # Multi-solid assembly (e.g. 20_C5_MODULE 烤漆區域 / FIN烤漆區域 / 遮噴區域) or partial ref hatch:
+        # Require high reference similarity (>= 0.62) before projecting a UV-relative reference rectangle!
+        if ref_similarity is not None and float(ref_similarity) < 0.62:
+            continue
         # Ground normalized rel_bbox + keepouts to target 3D view frame AND collect target face_ids inside region!
         preset = ZONE_STYLE_PRESETS.get(ztype, ZONE_STYLE_PRESETS["PAINT_ASM_ZONE"])
         _, ur, vu = canonical_view_basis(cf, vtype)
@@ -1007,15 +1016,21 @@ def extract_surface_zones(
         if (zu1 - zu0) < 4.0 or (zv1 - zv0) < 4.0:
             continue
 
-        # Collect target 3D face_ids overlapping this region for 3D Feature Selector highlighting!
+        # Collect target 3D face_ids overlapping this region AND verify solid occupancy (reject empty-air boxes!)
         hit_fids: list[str] = []
+        occ_area_sum = 0.0
+        box_area = max((zu1 - zu0) * (zv1 - zv0), 1.0)
         for f in aag.faces.values():
             fu0, fv0, fu1, fv1 = _face_uv_bbox(f, orig, ur, vu)
-            fcx, fcy = 0.5 * (fu0 + fu1), 0.5 * (fv0 + fv1)
-            if zu0 <= fcx <= zu1 and zv0 <= fcy <= zv1:
-                hit_fids.append(f.face_id)
-                if len(hit_fids) >= 80:
-                    break
+            ou = max(0.0, min(zu1, fu1) - max(zu0, fu0))
+            ov = max(0.0, min(zv1, fv1) - max(zv0, fv0))
+            if ou > 0.0 and ov > 0.0:
+                occ_area_sum += ou * ov
+                fcx, fcy = 0.5 * (fu0 + fu1), 0.5 * (fv0 + fv1)
+                if zu0 <= fcx <= zu1 and zv0 <= fcy <= zv1 and len(hit_fids) < 80:
+                    hit_fids.append(f.face_id)
+        if not hit_fids or (occ_area_sum / box_area) < 0.14:
+            continue
 
         outer_rect = [
             [round(zu0, 3), round(zv0, 3)],
@@ -1058,9 +1073,9 @@ def extract_surface_zones(
 
     # Layer 2: Pure 3D Contact Pedestal Island (ONLY on blind / unreferenced Vapor Chambers & Coldplates —
     # never fabricate an unreferenced contact pad when a matched company drawing exists without one!)
-    if is_blind and not any(z["zone_type"] == "HEAT_SOURCE_CONTACT" for z in zones):
+    if eff_is_blind and not any(z["zone_type"] == "HEAT_SOURCE_CONTACT" for z in zones):
         contact_zones = detect_3d_contact_pedestal_zone(
-            aag, cf, part_family=pf_u, is_blind=is_blind
+            aag, cf, part_family=pf_u, is_blind=eff_is_blind
         )
         zones.extend(contact_zones)
 

@@ -3960,9 +3960,12 @@ def extract_reference_dxf_alignment_hints(
     for vt, bb in view_bboxes.items():
         view_centers[vt] = (0.5 * (bb[0] + bb[2]), 0.5 * (bb[1] + bb[3]))
 
-    # 2. Front circle visibility (visible vs hidden) & center pitch circles per view
+    # 2. Front & Back circle visibility (visible vs hidden), inner-core density & center pitch circles per view
     front_vis_r: list[float] = []
     front_hid_r: list[float] = []
+    back_vis_r: list[float] = []
+    back_hid_r: list[float] = []
+    inner_core_vis_counts: dict[str, int] = {"front": 0, "back": 0}
     center_circles_by_view: dict[str, list[float]] = {}
     centerline_counts_by_view: dict[str, int] = {vt: 0 for vt in view_bboxes}
     polar_raw: dict[str, list[float]] = {}
@@ -4022,13 +4025,20 @@ def extract_reference_dxf_alignment_hints(
                     cc_list = center_circles_by_view.setdefault(vt, [])
                     if not any(abs(r_e - prev_r) <= 0.15 for prev_r in cc_list):
                         cc_list.append(round(r_e, 3))
-                elif vt == "front" and not is_cen and sw_e >= 120.0:
-                    if is_hid:
-                        if not any(abs(r_e - prev_r) <= 0.15 for prev_r in front_hid_r):
-                            front_hid_r.append(round(r_e, 3))
-                    else:
-                        if not any(abs(r_e - prev_r) <= 0.15 for prev_r in front_vis_r):
-                            front_vis_r.append(round(r_e, 3))
+                elif not is_cen:
+                    vcx_i, vcy_i = view_centers[vt]
+                    r_out_i = 0.5 * max(bb[2] - bb[0], bb[3] - bb[1], 1e-6)
+                    if not is_hid and math.hypot(cx_e - vcx_i, cy_e - vcy_i) + r_e <= 0.62 * r_out_i:
+                        inner_core_vis_counts[vt] = inner_core_vis_counts.get(vt, 0) + 1
+                    if sw_e >= 120.0:
+                        target_hid = front_hid_r if vt == "front" else back_hid_r
+                        target_vis = front_vis_r if vt == "front" else back_vis_r
+                        if is_hid:
+                            if not any(abs(r_e - prev_r) <= 0.15 for prev_r in target_hid):
+                                target_hid.append(round(r_e, 3))
+                        else:
+                            if not any(abs(r_e - prev_r) <= 0.15 for prev_r in target_vis):
+                                target_vis.append(round(r_e, 3))
             if t == "ARC" and not is_cen and sw_e <= 350.0:
                 for vt in ("front", "back"):
                     bb = view_bboxes.get(vt)
@@ -4074,6 +4084,8 @@ def extract_reference_dxf_alignment_hints(
                 if seg_l < 1e-4:
                     continue
                 rm = math.hypot(mx - vcx, my - vcy)
+                if not is_hid and rm <= 0.58 * r_out:
+                    inner_core_vis_counts[vt] = inner_core_vis_counts.get(vt, 0) + 1
                 rad_align = abs((dx * (mx - vcx) + dy * (my - vcy)) / max(seg_l * rm, 1e-9)) if rm > 1e-4 else 0.0
                 w = 2.0 if rad_align >= 0.85 else 1.0
                 for px, py in ((float(p1.x), float(p1.y)), (mx, my), (float(p2.x), float(p2.y))):
@@ -4242,6 +4254,13 @@ def extract_reference_dxf_alignment_hints(
             "visible_radii": sorted(front_vis_r),
             "hidden_radii": sorted(front_hid_r),
         }
+    if back_vis_r or back_hid_r:
+        hints["back_circle_visibility"] = {
+            "visible_radii": sorted(back_vis_r),
+            "hidden_radii": sorted(back_hid_r),
+        }
+    if inner_core_vis_counts.get("front", 0) > 0 or inner_core_vis_counts.get("back", 0) > 0:
+        hints["inner_core_visible_counts"] = dict(inner_core_vis_counts)
     if section_hatch_yc is not None:
         hints["section_hatch_yc"] = section_hatch_yc
     if polar_histograms:
@@ -4302,19 +4321,27 @@ def refine_view_alignment_plan(
                 if vt in CANONICAL_VIEWS and vt not in ref_by_type:
                     ref_by_type[vt] = entry
 
-    # --- Disambiguator 1: +Z / -Z Interior Visibility Polarity ---
+    # --- Disambiguator 1: +Z / -Z Dual-Side Interior Visibility & Core Density Polarity ---
     front_cvis = (
         dxf_hints.get("front_circle_visibility")
         or (ref_view_topology.get("front_circle_visibility") if isinstance(ref_view_topology, Mapping) else None)
         or {}
     )
+    back_cvis = (
+        dxf_hints.get("back_circle_visibility")
+        or (ref_view_topology.get("back_circle_visibility") if isinstance(ref_view_topology, Mapping) else None)
+        or {}
+    )
     gt_vis_r = [float(r) for r in (front_cvis.get("visible_radii") or [])]
     gt_hid_r = [float(r) for r in (front_cvis.get("hidden_radii") or [])]
+    gt_b_vis_r = [float(r) for r in (back_cvis.get("visible_radii") or [])]
+    gt_b_hid_r = [float(r) for r in (back_cvis.get("hidden_radii") or [])]
+    gt_core_counts = dxf_hints.get("inner_core_visible_counts") or {}
     score_margin_base = float(evidence.get("score_margin") or 0.0)
     has_strong_2view_asymmetry = bool("back" in ref_by_type and score_margin_base >= 2.8)
     has_so3_cube_lock = bool(plan.get("cube_so3_solved") and score_margin_base >= 1.5)
 
-    if (gt_hid_r or gt_vis_r) and not has_strong_2view_asymmetry and not has_so3_cube_lock and orient_kind != "ROTATIONAL_SHAFT":
+    if (gt_hid_r or gt_vis_r or gt_b_vis_r) and not has_strong_2view_asymmetry and not has_so3_cube_lock and orient_kind != "ROTATIONAL_SHAFT":
         try:
             vp_pol = V3ViewProjector(canonical_frame=active_frame)
             fb_views = vp_pol.project_all_views(shape, ["front", "back"])
@@ -4325,15 +4352,20 @@ def refine_view_alignment_plan(
                 fb_views["back"]["visible"], fb_views["back"]["hidden"]
             )
 
-            def _score_cvis(v_r: list[float], h_only_r: list[float]) -> float:
+            def _score_cvis_side(
+                v_r: list[float],
+                h_only_r: list[float],
+                ref_v: list[float],
+                ref_h: list[float],
+            ) -> float:
                 sc = 0.0
-                for rh in gt_hid_r:
+                for rh in ref_h:
                     tol_r = max(0.28, 0.025 * rh)
                     if any(abs(rh - r) <= tol_r for r in h_only_r):
                         sc += 2.5
                     elif any(abs(rh - r) <= tol_r for r in v_r):
                         sc -= 2.5
-                for rv in gt_vis_r:
+                for rv in ref_v:
                     tol_r = max(0.28, 0.025 * rv)
                     if any(abs(rv - r) <= tol_r for r in v_r):
                         sc += 1.0
@@ -4341,20 +4373,66 @@ def refine_view_alignment_plan(
                         sc -= 1.0
                 return sc
 
-            sc_cur = _score_cvis(f_vis_r, f_hid_only_r)
-            sc_flip = _score_cvis(b_vis_r, b_hid_only_r)
+            sc_cur = _score_cvis_side(f_vis_r, f_hid_only_r, gt_vis_r, gt_hid_r)
+            sc_flip = _score_cvis_side(b_vis_r, b_hid_only_r, gt_vis_r, gt_hid_r)
+            if "back" in ref_by_type and (gt_b_vis_r or gt_b_hid_r):
+                sc_cur += _score_cvis_side(b_vis_r, b_hid_only_r, gt_b_vis_r, gt_b_hid_r)
+                sc_flip += _score_cvis_side(f_vis_r, f_hid_only_r, gt_b_vis_r, gt_b_hid_r)
+
+            # Universal rotational cup/impeller open-cavity vs closed-cap polarity signal:
+            # compare inner-core visible entity density (closed cap is sparse; open ribbed hub cavity is dense)
+            # AND visible concentric ring counts across FRONT vs BACK symmetrically!
+            core_bonus = 0.0
+            if is_rot_disk and "back" in ref_by_type:
+                gt_f_core = int(gt_core_counts.get("front") or 0)
+                gt_b_core = int(gt_core_counts.get("back") or 0)
+                sil_f = evidence.get("base_front_sil") or {}
+                sil_b = evidence.get("base_back_sil") or {}
+                d3_f = float(sil_f.get("inner_core_density_ratio") or 0.0)
+                d3_b = float(sil_b.get("inner_core_density_ratio") or 0.0)
+                if bool(plan.get("flip_front_back")):
+                    d3_f, d3_b = d3_b, d3_f
+                # Count visible interior circles on 3D front vs back
+                vis_diff_3d = len(b_vis_r) - len(f_vis_r)  # >0 => back is open cavity
+                gt_back_denser = (
+                    (gt_b_core >= max(gt_f_core + 8, int(gt_f_core * 1.25)))
+                    or (len(gt_b_vis_r) >= len(gt_vis_r) + 2 and gt_b_core >= gt_f_core)
+                )
+                gt_front_denser = (
+                    (gt_f_core >= max(gt_b_core + 8, int(gt_b_core * 1.25)))
+                    or (len(gt_vis_r) >= len(gt_b_vis_r) + 2 and gt_f_core >= gt_b_core)
+                )
+                d3_back_denser = (d3_b >= d3_f + 0.08) or (vis_diff_3d >= 3 and d3_b >= d3_f - 0.02)
+                d3_front_denser = (d3_f >= d3_b + 0.08) or (vis_diff_3d <= -3 and d3_f >= d3_b - 0.02)
+                if (gt_back_denser and d3_back_denser) or (gt_front_denser and d3_front_denser):
+                    core_bonus = 5.0
+                    sc_cur += core_bonus
+                elif (gt_back_denser and d3_front_denser) or (gt_front_denser and d3_back_denser):
+                    core_bonus = -5.0
+                    sc_flip += 5.0
+
+            sec_ev = evidence.get("section") if isinstance(evidence.get("section"), Mapping) else {}
+            sec_norm = float(sec_ev.get("section_score_normal") or 0.0)
+            sec_flip_s = float(sec_ev.get("section_score_flipped") or 0.0)
+            flip_margin_req = 3.0 if (sec_norm - sec_flip_s >= 0.12) else 0.5
+            do_flip = bool(sc_flip > sc_cur + flip_margin_req)
             evidence["interior_visibility_polarity"] = {
                 "gt_visible_radii": gt_vis_r,
                 "gt_hidden_radii": gt_hid_r,
+                "gt_back_visible_radii": gt_b_vis_r,
+                "gt_back_hidden_radii": gt_b_hid_r,
+                "gt_inner_core_counts": dict(gt_core_counts),
+                "core_density_bonus": core_bonus,
                 "front_vis": f_vis_r,
                 "front_hid_only": f_hid_only_r,
                 "back_vis": b_vis_r,
                 "back_hid_only": b_hid_only_r,
                 "score_current": round(sc_cur, 3),
                 "score_flipped": round(sc_flip, 3),
-                "flipped": bool(sc_flip > sc_cur + 0.5),
+                "flip_margin_req": flip_margin_req,
+                "flipped": do_flip,
             }
-            if sc_flip > sc_cur + 0.5:
+            if do_flip:
                 active_frame = apply_frame_rotation(active_frame, flip_front_back=True, front_rot_deg=0)
                 plan["flip_front_back"] = not bool(plan.get("flip_front_back"))
                 plan["canonical_axes"] = {
