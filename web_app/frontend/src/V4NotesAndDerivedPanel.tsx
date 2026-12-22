@@ -11,6 +11,7 @@ import {
   Eye,
   FileText,
   HelpCircle,
+  Info,
   Loader2,
   Package,
   Plus,
@@ -1426,6 +1427,31 @@ export function V4NotesAndDerivedPanel({
                     </span>
                   )}
                 </div>
+
+                {/* Multi-material assembly mass caution */}
+                {(partId === '__full_assembly__' ||
+                  partId === '_full_assembly' ||
+                  (notesData?.context?.part_family || partFamily) === 'ASSEMBLY_MODULE') && (
+                  <div
+                    style={{
+                      padding: '6px 8px',
+                      background: '#1c1917',
+                      border: '1px solid #78350f',
+                      borderRadius: 3,
+                      color: '#fde68a',
+                      fontSize: 10,
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 6,
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <Info size={13} color="#f59e0b" style={{ flexShrink: 0, marginTop: 1 }} />
+                    <span>
+                      組合件重量提醒：L3 係以「整體總體積 × 單一材質密度」估算。若此組合件由多種不同材質組成（例如塑膠框＋鐵軸＋銅件），建議改由各單一零件重量加總，或於 L4 手動填入實測總重。
+                    </span>
+                  </div>
+                )}
 
                 {/* Unconfirmed Material / Weight Block Governance Banner */}
                 {notesData?.governance?.unconfirmed_mass_blocked && (

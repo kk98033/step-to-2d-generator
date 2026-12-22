@@ -2013,6 +2013,20 @@ export function V3AagWorkbenchPanel({
     refreshStatsAndCustomers();
   }, [refreshStatsAndCustomers]);
 
+  useEffect(() => {
+    const onCustomersChanged = async () => {
+      try {
+        const list = await getV3Customers();
+        setCustomers(list);
+        setSelectedCustomerId((prev) => (prev && !list.some((c) => c.customer_id === prev) ? '' : prev));
+      } catch {
+        // ignore transient refresh failure
+      }
+    };
+    window.addEventListener('v3-customers-updated', onCustomersChanged);
+    return () => window.removeEventListener('v3-customers-updated', onCustomersChanged);
+  }, []);
+
   const persistCurrentPartToCache = useCallback(() => {
     const prevKey = activeCacheKeyRef.current;
     if (!prevKey) return;
@@ -3322,8 +3336,9 @@ export function V3AagWorkbenchPanel({
       setSelectedCustomerId(created.customer_id);
       setNewCustomerName('');
       setCreatingCustomer(false);
+      window.dispatchEvent(new CustomEvent('v3-customers-updated'));
       refreshStatsAndCustomers();
-      showToast(`已建立客戶標籤：${created.name}`);
+      showToast(`已建立客戶分組：${created.name}`);
     } catch (err: any) {
       setErrorMsg(extractApiError(err, '建立客戶失敗'));
     }

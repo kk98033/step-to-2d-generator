@@ -194,6 +194,7 @@ export function KbUploadModal({
       setCustomers((prev) => (prev.some((c) => c.customer_id === created.customer_id) ? prev : [...prev, created]));
       setSelectedCustomerIds((prev) => (prev.includes(created.customer_id) ? prev : [...prev, created.customer_id]));
       setNewCustomerName('');
+      window.dispatchEvent(new CustomEvent('v3-customers-updated'));
     } catch (err) {
       setError(apiErrorMessage(err, '建立客戶分組失敗'));
     } finally {
