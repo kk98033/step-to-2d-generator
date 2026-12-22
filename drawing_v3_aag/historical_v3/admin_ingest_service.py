@@ -888,6 +888,10 @@ class KbStagingManager:
         submitted_by_name: str,
         submitted_by_role: str,
         kb_service: V3KnowledgeBaseAdminService,
+        target_scopes: Optional[List[str]] = None,
+        customer_ids: Optional[List[str]] = None,
+        customer_names: Optional[List[str]] = None,
+        initial_status: str = "PENDING_REVIEW",
     ) -> Dict[str, Any]:
         if not uploaded_items:
             raise ValueError("請至少上傳 1 個檔案（支援 .dxf / .dwg / .stp / .step / .xlsx / .xls / .zip）")
@@ -980,7 +984,8 @@ class KbStagingManager:
                 )
 
             scan_summary = self._build_scan_summary(files_dir, kb_service)
-            clean_title = title.strip() or f"公司參考資料投稿_{datetime.now().strftime('%Y%m%d_%H%M')}"
+            clean_title = title.strip() or f"參考資料上傳_{datetime.now().strftime('%Y%m%d_%H%M')}"
+            eff_scopes = list(target_scopes or ["company"])
             manifest: Dict[str, Any] = {
                 "submission_id": sub_id,
                 "title": clean_title,
@@ -990,7 +995,11 @@ class KbStagingManager:
                 "submitted_by_name": submitted_by_name,
                 "submitted_by_role": submitted_by_role,
                 "created_at": _utc_iso(),
-                "status": "PENDING_REVIEW",
+                "status": initial_status,
+                "target_scopes": eff_scopes,
+                "customer_ids": list(customer_ids or []),
+                "customer_names": list(customer_names or []),
+                "private_ingest_result": None,
                 "reviewed_by": None,
                 "reviewed_at": None,
                 "review_notes": "",

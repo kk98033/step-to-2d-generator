@@ -3,12 +3,14 @@ import axios from 'axios';
 import CaseLibraryPanel from './CaseLibraryPanel';
 import { ForceconMark } from './BrandLogo';
 import {
-  Archive, ArchiveRestore, BookmarkCheck, BookmarkPlus, Database, Download,
-  FileText, History, KeyRound, LockKeyhole, LogIn, LogOut, RefreshCw, RotateCcw,
-  Save, Settings, ShieldCheck, Trash2, UserRound, X,
+  Archive, ArchiveRestore, BookmarkCheck, BookmarkPlus, Building2, Database, Download,
+  FileText, History, KeyRound, LockKeyhole, LogIn, LogOut, Plus, RefreshCw, RotateCcw,
+  Save, Settings, ShieldCheck, Trash2, UserRound, Users, X,
 } from 'lucide-react';
 import {
   batchDeleteV3RenderHistory,
+  createV3Customer,
+  deleteV3Customer,
   deleteV3ReferenceSnapshot,
   deleteV3RenderHistory,
   getV3Customers,
@@ -166,7 +168,12 @@ export function AccountDialog({ user, onClose, onLogout }: { user: AuthUser; onC
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<string>>(new Set());
   const [historyFilter, setHistoryFilter] = useState('');
   const [refSnapshots, setRefSnapshots] = useState<V3ReferenceSnapshot[]>([]);
+  const [refScopeFilter, setRefScopeFilter] = useState<'all' | 'personal' | 'customer' | 'company'>('all');
+  const [refCustomerFilter, setRefCustomerFilter] = useState<string>('ALL');
   const [customers, setCustomers] = useState<V3CustomerItem[]>([]);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [newCustomerNotes, setNewCustomerNotes] = useState('');
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
   const [promoteModalItem, setPromoteModalItem] = useState<V3RenderHistoryItem | null>(null);
   const [promoteTargetDb, setPromoteTargetDb] = useState<V3TargetDb>('personal');
   const [promoteCustomerId, setPromoteCustomerId] = useState('');
@@ -236,11 +243,50 @@ export function AccountDialog({ user, onClose, onLogout }: { user: AuthUser; onC
       });
       setV3Profile(updated);
       window.dispatchEvent(new CustomEvent('v3-profile-updated', { detail: updated }));
-      showNotice('V5.5 出圖與參考設定已儲存並立即生效');
+      showNotice('V5.8 出圖與參考設定已儲存並立即生效');
     } catch (reason) {
       setErrorMsg(apiErrorMessage(reason, '儲存設定失敗'));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleCreateCustomerInSettings = async () => {
+    const clean = newCustomerName.trim();
+    if (!clean) {
+      setErrorMsg('請輸入客戶名稱');
+      return;
+    }
+    setCreatingCustomer(true);
+    try {
+      const created = await createV3Customer(clean, newCustomerNotes.trim());
+      setCustomers((prev) => (prev.some((c) => c.customer_id === created.customer_id) ? prev : [...prev, created]));
+      setNewCustomerName('');
+      setNewCustomerNotes('');
+      window.dispatchEvent(new CustomEvent('v3-customers-updated'));
+      showNotice(`已建立客戶分組「${created.name}」`);
+    } catch (reason) {
+      setErrorMsg(apiErrorMessage(reason, '建立客戶分組失敗'));
+    } finally {
+      setCreatingCustomer(false);
+    }
+  };
+
+  const handleDeleteCustomerInSettings = async (cust: V3CustomerItem) => {
+    const linkedCount = refSnapshots.filter((s) => s.target_db === 'customer' && s.customer_id === cust.customer_id).length;
+    const msg =
+      linkedCount > 0
+        ? `確定要刪除客戶分組「${cust.name}」？\n\n此客戶下目前有 ${linkedCount} 筆參考圖面，刪除分組後這些圖面會自動安全轉回「我的個人參考庫」保留。`
+        : `確定要刪除客戶分組「${cust.name}」？`;
+    if (!window.confirm(msg)) return;
+    try {
+      await deleteV3Customer(cust.customer_id, false);
+      if (refCustomerFilter === cust.customer_id) setRefCustomerFilter('ALL');
+      await loadAll();
+      window.dispatchEvent(new CustomEvent('v3-customers-updated'));
+      showNotice(`已移除客戶分組「${cust.name}」`);
+    } catch (reason) {
+      setErrorMsg(apiErrorMessage(reason, '刪除客戶分組失敗'));
     }
   };
 
@@ -433,10 +479,10 @@ export function AccountDialog({ user, onClose, onLogout }: { user: AuthUser; onC
         {message && <div style={{ padding: 10, border: '1px solid #1d4ed8', color: '#bfdbfe', background: '#172554', marginBottom: 16, fontSize: 13, borderRadius: 4 }}>{message}</div>}
         {errorMsg && <div role="alert" style={{ padding: 10, border: '1px solid #7f1d1d', color: '#fca5a5', background: '#2a1717', marginBottom: 16, fontSize: 13, borderRadius: 4 }}>{errorMsg}</div>}
 
-        {/* TAB 1: V5.5 出圖與參考設定 */}
+        {/* TAB 1: V5.8 出圖與參考設定 */}
         {tab === 'v5_settings' && v3Profile && (
           <section>
-            <h2 style={{ marginTop: 0, marginBottom: 6 }}>V5.5 出圖與參考來源設定</h2>
+            <h2 style={{ marginTop: 0, marginBottom: 6 }}>V5.8 出圖與參考來源設定</h2>
             <p style={{ color: '#999', fontSize: 13, marginTop: 0, marginBottom: 20 }}>
               控制自動分析、相似圖推薦與公差建議的資料來源。預設為「僅參考公司歷史圖庫」，避免個人草稿影響公司標準出圖。
             </p>
@@ -541,7 +587,7 @@ export function AccountDialog({ user, onClose, onLogout }: { user: AuthUser; onC
             />
 
             {filteredHistory.length === 0 ? (
-              <Empty text="尚無 V5.5 歷史出圖紀錄" />
+              <Empty text="尚無 V5.8 歷史出圖紀錄" />
             ) : (
               filteredHistory.map(item => {
                 const checked = selectedHistoryIds.has(item.history_id);
@@ -603,56 +649,287 @@ export function AccountDialog({ user, onClose, onLogout }: { user: AuthUser; onC
         )}
 
         {/* TAB 3: 個人／客戶參考庫（Latest-Only） */}
-        {tab === 'ref_library' && (
-          <section>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14 }}>
-              <div>
-                <h2 style={{ margin: 0 }}>個人／客戶參考資料庫（Latest-Only）</h2>
-                <p style={{ color: '#999', fontSize: 12, margin: '4px 0 0' }}>
-                  每個模型零件在同一個目標資料庫中僅保留「最新儲存」的一份參與參考推薦，不重複堆疊。
-                </p>
-              </div>
-              <button onClick={handleResetHabits} style={{ ...buttonStyle, background: '#262626', borderColor: '#444', fontSize: 12, padding: '7px 11px' }}>
-                <RotateCcw size={14} />清空個人選取習慣
-              </button>
-            </div>
+        {tab === 'ref_library' && (() => {
+          const personalSnaps = refSnapshots.filter((s) => s.target_db === 'personal');
+          const customerSnaps = refSnapshots.filter((s) => s.target_db === 'customer');
+          const companySnaps = refSnapshots.filter((s) => s.target_db === 'company');
+          const filteredCustomerSnaps =
+            refCustomerFilter === 'ALL'
+              ? customerSnaps
+              : customerSnaps.filter((s) => s.customer_id === refCustomerFilter);
 
-            {refSnapshots.length === 0 ? (
-              <Empty text="目前尚未手動儲存任何參考圖面。請在出圖檢視頁確認圖面品質滿意後，點擊「儲存納入參考庫」。" />
-            ) : (
-              refSnapshots.map(snap => (
-                <div key={snap.snapshot_id} style={rowStyle}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong style={{ fontSize: 13 }}>{snap.part_name}</strong>
-                      <span style={{
-                        fontSize: 11, padding: '2px 7px', borderRadius: 3, fontWeight: 600,
-                        background: snap.target_db === 'company' ? '#172554' : snap.target_db === 'customer' ? '#1e1b4b' : '#262626',
-                        border: snap.target_db === 'company' ? '1px solid #2563eb' : snap.target_db === 'customer' ? '1px solid #4f46e5' : '1px solid #404040',
-                        color: '#e5e5e5',
-                      }}>
-                        {snap.customer_name}
-                      </span>
-                      <span style={{ fontSize: 11, color: '#a3a3a3' }}>{snap.part_family} · {snap.dimension_count} 標註</span>
-                    </div>
-                    <div style={{ color: '#888', fontSize: 12, marginTop: 5 }}>
-                      材質：{snap.material_process} · 唯一鍵：{snap.canonical_part_key} · 更新：{new Date(snap.created_at).toLocaleString()}
-                    </div>
+          const renderSnapRow = (snap: V3ReferenceSnapshot) => (
+            <div key={snap.snapshot_id} style={rowStyle}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: 13 }}>{snap.part_name}</strong>
+                  <span style={{
+                    fontSize: 11, padding: '2px 7px', borderRadius: 3, fontWeight: 600,
+                    background: snap.target_db === 'company' ? '#172554' : snap.target_db === 'customer' ? '#1e3a8a' : '#262626',
+                    border: snap.target_db === 'company' ? '1px solid #2563eb' : snap.target_db === 'customer' ? '1px solid #3b82f6' : '1px solid #404040',
+                    color: '#e5e5e5',
+                  }}>
+                    {snap.target_db === 'customer' ? `客戶：${snap.customer_name}` : snap.target_db === 'company' ? '公司共用參考庫' : '個人參考庫'}
+                  </span>
+                  <span style={{ fontSize: 11, color: '#a3a3a3' }}>{snap.part_family} · {snap.dimension_count} 標註</span>
+                </div>
+                <div style={{ color: '#888', fontSize: 12, marginTop: 5 }}>
+                  材質：{snap.material_process} · 唯一鍵：{snap.canonical_part_key} · 更新：{new Date(snap.created_at).toLocaleString()}
+                </div>
+              </div>
+              {(snap.target_db !== 'company' || isAdmin) && (
+                <button
+                  title="移除此參考快照"
+                  onClick={() => handleDeleteSnapshot(snap)}
+                  style={{ background: '#3f1d1d', color: '#fca5a5', border: '1px solid #7f1d1d', borderRadius: 4, padding: '7px 9px', cursor: 'pointer', flexShrink: 0 }}
+                >
+                  <Trash2 size={15} />
+                </button>
+              )}
+            </div>
+          );
+
+          return (
+            <section>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14, flexWrap: 'wrap' }}>
+                <div>
+                  <h2 style={{ margin: 0 }}>個人／客戶參考資料庫（Latest-Only）</h2>
+                  <p style={{ color: '#999', fontSize: 12, margin: '4px 0 0' }}>
+                    清楚區分「我的個人參考庫」與各「客戶案例分組」，每個零件於同目標庫僅保留最新儲存的一份。
+                  </p>
+                </div>
+                <button onClick={handleResetHabits} style={{ ...buttonStyle, background: '#262626', borderColor: '#444', fontSize: 12, padding: '7px 11px' }}>
+                  <RotateCcw size={14} />清空個人選取習慣
+                </button>
+              </div>
+
+              {/* Customer Group Manager (Create / List / Delete Individual Customers) */}
+              <div style={{ border: '1px solid #303030', background: '#1b1b1b', borderRadius: 6, padding: 14, marginBottom: 16 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
+                    <Users size={15} color="#60a5fa" />
+                    <span>客戶案例分組管理（{customers.length} 個客戶）</span>
                   </div>
-                  {(snap.target_db !== 'company' || isAdmin) && (
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 8, marginBottom: 10 }}>
+                  <input
+                    type="text"
+                    value={newCustomerName}
+                    onChange={(e) => setNewCustomerName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void handleCreateCustomerInSettings(); }}
+                    placeholder="輸入新客戶名稱（例如：DELL / HP / Lenovo）"
+                    style={{ ...fieldStyle, padding: '7px 10px', fontSize: 12 }}
+                  />
+                  <input
+                    type="text"
+                    value={newCustomerNotes}
+                    onChange={(e) => setNewCustomerNotes(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') void handleCreateCustomerInSettings(); }}
+                    placeholder="客戶公差規範備註（選填）"
+                    style={{ ...fieldStyle, padding: '7px 10px', fontSize: 12 }}
+                  />
+                  <button
+                    type="button"
+                    disabled={creatingCustomer || !newCustomerName.trim()}
+                    onClick={() => void handleCreateCustomerInSettings()}
+                    style={{
+                      ...buttonStyle,
+                      padding: '7px 12px',
+                      fontSize: 12,
+                      opacity: creatingCustomer || !newCustomerName.trim() ? 0.55 : 1,
+                    }}
+                  >
+                    <Plus size={14} />新增客戶
+                  </button>
+                </div>
+
+                {customers.length === 0 ? (
+                  <div style={{ fontSize: 12, color: '#737373' }}>
+                    尚未建立個別客戶。建立後即可於「上傳參考資料」、「出圖儲存」與「工作台篩選」中套用個別客戶規範。
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {customers.map((c) => {
+                      const cnt = customerSnaps.filter((s) => s.customer_id === c.customer_id).length;
+                      const isSelected = refScopeFilter === 'customer' && refCustomerFilter === c.customer_id;
+                      return (
+                        <div
+                          key={c.customer_id}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '5px 8px',
+                            borderRadius: 4,
+                            background: isSelected ? '#172554' : '#262626',
+                            border: `1px solid ${isSelected ? '#2563eb' : '#3a3a3a'}`,
+                            fontSize: 12,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRefScopeFilter('customer');
+                              setRefCustomerFilter(c.customer_id);
+                            }}
+                            style={{ background: 'none', border: 'none', color: '#f5f5f5', cursor: 'pointer', padding: 0, fontSize: 12, fontWeight: 600 }}
+                          >
+                            {c.name} <span style={{ color: '#a3a3a3', fontWeight: 400 }}>({cnt})</span>
+                          </button>
+                          <button
+                            type="button"
+                            title={`刪除客戶「${c.name}」`}
+                            onClick={() => void handleDeleteCustomerInSettings(c)}
+                            style={{ background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', padding: 0, display: 'flex', alignItems: 'center' }}
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Split Scope Tabs: All / Personal / Customer / (Admin) Company */}
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                {([
+                  { id: 'all' as const, label: `全部 (${refSnapshots.length})`, icon: Database },
+                  { id: 'personal' as const, label: `我的個人參考庫 (${personalSnaps.length})`, icon: UserRound },
+                  { id: 'customer' as const, label: `客戶案例參考庫 (${customerSnaps.length})`, icon: Users },
+                  ...(isAdmin ? [{ id: 'company' as const, label: `公司共用參考庫 (${companySnaps.length})`, icon: Building2 }] : []),
+                ] as Array<{ id: 'all' | 'personal' | 'customer' | 'company'; label: string; icon: typeof Database }>).map(({ id, label, icon: Icon }) => {
+                  const active = refScopeFilter === id;
+                  return (
                     <button
-                      title="移除此參考快照"
-                      onClick={() => handleDeleteSnapshot(snap)}
-                      style={{ background: '#3f1d1d', color: '#fca5a5', border: '1px solid #7f1d1d', borderRadius: 4, padding: '7px 9px', cursor: 'pointer', flexShrink: 0 }}
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setRefScopeFilter(id);
+                        if (id !== 'customer') setRefCustomerFilter('ALL');
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '7px 12px',
+                        borderRadius: 4,
+                        fontSize: 12,
+                        fontWeight: active ? 600 : 500,
+                        cursor: 'pointer',
+                        background: active ? '#2563eb' : '#262626',
+                        border: `1px solid ${active ? '#2563eb' : '#3a3a3a'}`,
+                        color: active ? '#ffffff' : '#d4d4d4',
+                      }}
                     >
-                      <Trash2 size={15} />
+                      <Icon size={13} />
+                      <span>{label}</span>
                     </button>
+                  );
+                })}
+              </div>
+
+              {/* Per-Customer Sub-Filter when viewing Customer Library */}
+              {refScopeFilter === 'customer' && customers.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <span style={{ fontSize: 11, color: '#a3a3a3' }}>依客戶篩選：</span>
+                  <button
+                    type="button"
+                    onClick={() => setRefCustomerFilter('ALL')}
+                    style={{
+                      padding: '4px 9px', borderRadius: 4, fontSize: 11, cursor: 'pointer',
+                      background: refCustomerFilter === 'ALL' ? '#1e3a8a' : '#202020',
+                      border: `1px solid ${refCustomerFilter === 'ALL' ? '#2563eb' : '#3a3a3a'}`,
+                      color: '#f5f5f5',
+                    }}
+                  >
+                    全部客戶 ({customerSnaps.length})
+                  </button>
+                  {customers.map((c) => {
+                    const cnt = customerSnaps.filter((s) => s.customer_id === c.customer_id).length;
+                    const active = refCustomerFilter === c.customer_id;
+                    return (
+                      <button
+                        key={c.customer_id}
+                        type="button"
+                        onClick={() => setRefCustomerFilter(c.customer_id)}
+                        style={{
+                          padding: '4px 9px', borderRadius: 4, fontSize: 11, cursor: 'pointer',
+                          background: active ? '#1e3a8a' : '#202020',
+                          border: `1px solid ${active ? '#2563eb' : '#3a3a3a'}`,
+                          color: '#f5f5f5',
+                        }}
+                      >
+                        {c.name} ({cnt})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Content split clearly by Personal vs Customer vs Company */}
+              {refScopeFilter === 'all' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: '#f5f5f5', marginBottom: 8 }}>
+                      <UserRound size={14} color="#60a5fa" />
+                      <span>我的個人參考庫（{personalSnaps.length}）</span>
+                    </div>
+                    {personalSnaps.length === 0 ? (
+                      <Empty text="個人參考庫目前為空。可於出圖頁面點「儲存納入參考庫」或從首頁「上傳參考資料」勾選個人資料庫。" />
+                    ) : (
+                      personalSnaps.map(renderSnapRow)
+                    )}
+                  </div>
+
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: '#f5f5f5', marginBottom: 8 }}>
+                      <Users size={14} color="#60a5fa" />
+                      <span>客戶案例參考庫（{customerSnaps.length}）</span>
+                    </div>
+                    {customerSnaps.length === 0 ? (
+                      <Empty text="尚無客戶案例參考圖面。請先於上方建立客戶分組，並於出圖儲存或上傳參考資料時勾選「客戶案例庫」。" />
+                    ) : (
+                      customerSnaps.map(renderSnapRow)
+                    )}
+                  </div>
+
+                  {isAdmin && (
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: '#f5f5f5', marginBottom: 8 }}>
+                        <Building2 size={14} color="#60a5fa" />
+                        <span>公司共用參考庫（{companySnaps.length}）</span>
+                      </div>
+                      {companySnaps.length === 0 ? (
+                        <Empty text="尚無從出圖頁手動核准納入公司共用參考庫的快照。" />
+                      ) : (
+                        companySnaps.map(renderSnapRow)
+                      )}
+                    </div>
                   )}
                 </div>
-              ))
-            )}
-          </section>
-        )}
+              ) : refScopeFilter === 'personal' ? (
+                personalSnaps.length === 0 ? (
+                  <Empty text="我的個人參考庫目前為空。" />
+                ) : (
+                  personalSnaps.map(renderSnapRow)
+                )
+              ) : refScopeFilter === 'customer' ? (
+                filteredCustomerSnaps.length === 0 ? (
+                  <Empty text="此客戶篩選條件下尚無參考圖面。" />
+                ) : (
+                  filteredCustomerSnaps.map(renderSnapRow)
+                )
+              ) : (
+                companySnaps.length === 0 ? (
+                  <Empty text="尚無公司共用參考庫快照。" />
+                ) : (
+                  companySnaps.map(renderSnapRow)
+                )
+              )}
+            </section>
+          );
+        })()}
 
         {/* TAB 4: 回收桶 */}
         {tab === 'trash' && (

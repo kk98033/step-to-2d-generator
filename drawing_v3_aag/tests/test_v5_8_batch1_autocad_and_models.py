@@ -225,3 +225,56 @@ def test_supervisor_watchdog_attributes_and_status():
     assert st["watchdog_enabled"] is True
     assert st["crash_restarts"] == 0
     assert st["backend_running"] is False
+
+
+def test_customer_crud_and_multi_target_private_dxf_ingest(tmp_path: Path, monkeypatch):
+    from drawing_v3_aag import V3EngineService
+    from web_app.backend import v3_aag_api, v3_kb_admin_api
+
+    pstore = V3PersonalizationStore(tmp_path / "personal.db")
+    uid = "eng_multi_1"
+    c1 = pstore.create_customer("DELL", profile_id=uid, notes="Dell spec")
+    c2 = pstore.create_customer("ASUS", profile_id=uid, notes="Asus spec")
+    assert len(pstore.list_customers(profile_id=uid)) == 2
+
+    # Create a tiny synthetic DXF with 2 dimensions inside files_dir
+    files_dir = tmp_path / "files"
+    files_dir.mkdir()
+    doc = ezdxf.new("R2010", setup=True)
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (50, 0))
+    msp.add_linear_dim(base=(25, 15), p1=(0, 0), p2=(50, 0)).render()
+    dxf_fp = files_dir / "TEST-CUST-001.dxf"
+    doc.saveas(str(dxf_fp))
+
+    svc = V3EngineService(
+        tmp_path / "runs",
+        personal_db_path=tmp_path / "personal.db",
+        historical_db_path=tmp_path / "empty_hist.db",
+    )
+    monkeypatch.setattr(v3_aag_api, "get_v3_service", lambda: svc)
+
+    res = v3_kb_admin_api._ingest_uploaded_files_to_private_stores(
+        files_dir,
+        profile_id=uid,
+        target_scopes=["personal", "customer"],
+        customer_ids=[c1["customer_id"], c2["customer_id"]],
+        customer_name_map={c1["customer_id"]: "DELL", c2["customer_id"]: "ASUS"},
+        submission_id="sub_test_01",
+    )
+    assert res["personal_saved"] == 1
+    assert res["customer_saved"] == 2
+    assert res["parsed_files"] == 1
+
+    snaps = svc.store.list_active_snapshots(profile_id=uid)
+    personal_snaps = [s for s in snaps if s["target_db"] == "personal"]
+    customer_snaps = [s for s in snaps if s["target_db"] == "customer"]
+    assert len(personal_snaps) == 1
+    assert len(customer_snaps) == 2
+    assert {s["customer_name"] for s in customer_snaps} == {"DELL", "ASUS"}
+
+    # Delete DELL customer preserving snapshots -> migrates back to personal cleanly
+    del_c = svc.store.delete_customer(c1["customer_id"], profile_id=uid, delete_snapshots=False)
+    assert del_c["deleted_customer"] == 1
+    assert len(svc.store.list_customers(profile_id=uid)) == 1
+

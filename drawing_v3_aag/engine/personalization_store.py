@@ -441,6 +441,51 @@ class V3PersonalizationStore:
             row = conn.execute("SELECT * FROM v3_customers WHERE customer_id = ?", (cid,)).fetchone()
             return dict(row)
 
+    def delete_customer(
+        self,
+        customer_id: str,
+        profile_id: str = "default_engineer",
+        *,
+        delete_snapshots: bool = False,
+    ) -> dict[str, int]:
+        cid = str(customer_id or "").strip()
+        if not cid:
+            return {"deleted_customer": 0, "deleted_snapshots": 0}
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT customer_id FROM v3_customers WHERE customer_id = ? AND profile_id = ?",
+                (cid, profile_id),
+            ).fetchone()
+            if not row:
+                return {"deleted_customer": 0, "deleted_snapshots": 0}
+            del_snaps = 0
+            if delete_snapshots:
+                del_snaps = int(
+                    conn.execute(
+                        "DELETE FROM v3_drawing_snapshots WHERE profile_id = ? AND customer_id = ? AND target_db = 'customer'",
+                        (profile_id, cid),
+                    ).rowcount
+                    or 0
+                )
+            else:
+                conn.execute(
+                    "UPDATE v3_drawing_snapshots SET customer_id = NULL, target_db = 'personal' WHERE profile_id = ? AND customer_id = ? AND target_db = 'customer'",
+                    (profile_id, cid),
+                )
+            conn.execute(
+                "UPDATE v3_profiles SET default_customer_id = NULL WHERE profile_id = ? AND default_customer_id = ?",
+                (profile_id, cid),
+            )
+            del_cust = int(
+                conn.execute(
+                    "DELETE FROM v3_customers WHERE customer_id = ? AND profile_id = ?",
+                    (cid, profile_id),
+                ).rowcount
+                or 0
+            )
+            self._bump_ref_state_version(conn, profile_id)
+            return {"deleted_customer": del_cust, "deleted_snapshots": del_snaps}
+
     # --- Personal Curated GOLD Cases ---
     def archive_personal_case(
         self,

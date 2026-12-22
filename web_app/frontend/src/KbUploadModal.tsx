@@ -2,17 +2,22 @@ import { useCallback, useEffect, useState, type CSSProperties, type DragEvent } 
 import axios from 'axios';
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   Clock,
   ExternalLink,
   FileArchive,
+  Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
   Upload,
+  UserRound,
+  Users,
   X,
 } from 'lucide-react';
 import { apiErrorMessage } from './AccountPortal';
+import { createV3Customer, getV3Customers, type V3CustomerItem } from './v3AagApi';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
@@ -25,7 +30,17 @@ export interface KbSubmissionItem {
   submitted_by_name: string;
   submitted_by_role: string;
   created_at: string;
-  status: 'PENDING_REVIEW' | 'INGESTING' | 'APPROVED' | 'REJECTED' | 'FAILED' | string;
+  status: 'PENDING_REVIEW' | 'INGESTING' | 'APPROVED' | 'SAVED_PRIVATE' | 'REJECTED' | 'FAILED' | string;
+  target_scopes?: string[];
+  customer_ids?: string[];
+  customer_names?: string[];
+  private_ingest_result?: {
+    personal_saved: number;
+    customer_saved: number;
+    parsed_files: number;
+    per_customer?: Array<{ customer_id: string; customer_name: string; saved_count: number }>;
+    skipped?: string[];
+  } | null;
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_notes: string;
@@ -96,6 +111,8 @@ function statusBadgeStyle(status: string): { label: string; bg: string; border: 
   switch (status) {
     case 'APPROVED':
       return { label: '已核准入庫', bg: '#0f291a', border: '#166534', color: '#86efac' };
+    case 'SAVED_PRIVATE':
+      return { label: '已寫入個人／客戶庫', bg: '#0f291a', border: '#166534', color: '#86efac' };
     case 'INGESTING':
       return { label: '解析入庫中', bg: '#172554', border: '#2563eb', color: '#bfdbfe' };
     case 'REJECTED':
@@ -121,11 +138,22 @@ export function KbUploadModal({
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
   const [autoApprove, setAutoApprove] = useState(false);
+  const [targetScopes, setTargetScopes] = useState<{
+    personal: boolean;
+    customer: boolean;
+    company: boolean;
+  }>({ personal: false, customer: false, company: true });
+  const [customers, setCustomers] = useState<V3CustomerItem[]>([]);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<string[]>([]);
+  const [newCustomerName, setNewCustomerName] = useState('');
+  const [creatingCustomer, setCreatingCustomer] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [error, setError] = useState('');
   const [lastResult, setLastResult] = useState<{
     autoApproved: boolean;
+    targetScopes: string[];
+    privateIngestResult?: KbSubmissionItem['private_ingest_result'];
     submission: KbSubmissionItem;
   } | null>(null);
 
@@ -150,8 +178,28 @@ export function KbUploadModal({
       .get(`${API_BASE}/api/kb/submissions/capabilities`)
       .then((res) => setCaps(res.data))
       .catch(() => {});
+    getV3Customers()
+      .then((list) => setCustomers(list))
+      .catch(() => {});
     void loadMine();
   }, [loadMine]);
+
+  const handleQuickCreateCustomer = async () => {
+    const clean = newCustomerName.trim();
+    if (!clean || creatingCustomer) return;
+    setCreatingCustomer(true);
+    setError('');
+    try {
+      const created = await createV3Customer(clean);
+      setCustomers((prev) => (prev.some((c) => c.customer_id === created.customer_id) ? prev : [...prev, created]));
+      setSelectedCustomerIds((prev) => (prev.includes(created.customer_id) ? prev : [...prev, created.customer_id]));
+      setNewCustomerName('');
+    } catch (err) {
+      setError(apiErrorMessage(err, '建立客戶分組失敗'));
+    } finally {
+      setCreatingCustomer(false);
+    }
+  };
 
   const appendFiles = (list: FileList | File[]) => {
     const incoming = Array.from(list);
@@ -183,6 +231,18 @@ export function KbUploadModal({
       setError('請先選擇或拖曳至少一個檔案（支援 .dxf / .dwg / .stp / .step / .xlsx / .zip）。');
       return;
     }
+    const chosenScopes: string[] = [];
+    if (targetScopes.personal) chosenScopes.push('personal');
+    if (targetScopes.customer) chosenScopes.push('customer');
+    if (targetScopes.company) chosenScopes.push('company');
+    if (chosenScopes.length === 0) {
+      setError('請至少勾選一個目標資料庫（個人資料庫、客戶案例庫或公司資料庫）。');
+      return;
+    }
+    if (targetScopes.customer && selectedCustomerIds.length === 0 && !newCustomerName.trim()) {
+      setError('勾選「客戶案例庫」時，請至少選擇或輸入一個客戶名稱。');
+      return;
+    }
     setUploading(true);
     setUploadPct(5);
     setError('');
@@ -192,7 +252,12 @@ export function KbUploadModal({
       selectedFiles.forEach((f) => form.append('files', f, f.name));
       form.append('title', title.trim());
       form.append('notes', notes.trim());
-      form.append('auto_approve', isAdmin && autoApprove ? 'true' : 'false');
+      form.append('auto_approve', isAdmin && autoApprove && targetScopes.company ? 'true' : 'false');
+      form.append('target_scopes', JSON.stringify(chosenScopes));
+      form.append('customer_ids', JSON.stringify(selectedCustomerIds));
+      if (targetScopes.customer && newCustomerName.trim()) {
+        form.append('new_customer_name', newCustomerName.trim());
+      }
 
       const res = await axios.post(`${API_BASE}/api/kb/submissions/upload`, form, {
         headers: { 'Content-Type': 'multipart/form-data' },
@@ -205,11 +270,15 @@ export function KbUploadModal({
       setUploadPct(100);
       setLastResult({
         autoApproved: Boolean(res.data.auto_approved),
+        targetScopes: res.data.target_scopes || chosenScopes,
+        privateIngestResult: res.data.private_ingest_result || res.data.submission?.private_ingest_result || null,
         submission: res.data.submission,
       });
       setSelectedFiles([]);
       setTitle('');
       setNotes('');
+      setNewCustomerName('');
+      getV3Customers().then((list) => setCustomers(list)).catch(() => {});
       await loadMine();
     } catch (err) {
       setError(apiErrorMessage(err, '上傳失敗，請確認檔案格式與大小上限'));
@@ -290,9 +359,9 @@ export function KbUploadModal({
               <Upload size={17} />
             </div>
             <div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff' }}>上傳公司參考資料（圖庫投稿）</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#ffffff' }}>上傳參考資料（圖庫投稿／個人與客戶庫）</div>
               <div style={{ fontSize: 12, color: '#a3a3a3' }}>
-                支援 2D 工程圖（.dxf / .dwg）、3D 模型（.stp / .step）、BOM（.xlsx / .xls）或整包 .zip
+                可複選上傳至個人資料庫、客戶案例庫或公司圖庫；支援 .dxf / .dwg / .stp / .step / BOM / .zip
               </div>
             </div>
           </div>
@@ -542,7 +611,178 @@ export function KbUploadModal({
                 </div>
               </div>
 
-              {isAdmin && (
+              {/* Multi-Select Target Databases */}
+              <div style={{ background: '#111111', border: '1px solid #2e2e2e', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#e5e5e5' }}>
+                  目標資料庫（可複選）
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.personal ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.personal ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.personal}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, personal: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <UserRound size={13} color="#60a5fa" />個人資料庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>立即入庫，僅自己可見</div>
+                    </div>
+                  </label>
+
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.customer ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.customer ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.customer}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, customer: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <Users size={13} color="#60a5fa" />客戶案例庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>歸入指定客戶分組</div>
+                    </div>
+                  </label>
+
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.company ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.company ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.company}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, company: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <Building2 size={13} color="#60a5fa" />公司資料庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>送審後供全公司參考</div>
+                    </div>
+                  </label>
+                </div>
+
+                {targetScopes.customer && (
+                  <div style={{ padding: '10px 10px 8px', borderRadius: 5, background: '#171717', border: '1px solid #333333', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600 }}>
+                      選擇目標客戶分組（可複選，或直接新增客戶）
+                    </div>
+                    {customers.length > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {customers.map((c) => {
+                          const checked = selectedCustomerIds.includes(c.customer_id);
+                          return (
+                            <label
+                              key={c.customer_id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '4px 9px',
+                                borderRadius: 4,
+                                fontSize: 12,
+                                cursor: 'pointer',
+                                background: checked ? '#1e3a8a' : '#262626',
+                                border: `1px solid ${checked ? '#2563eb' : '#404040'}`,
+                                color: checked ? '#ffffff' : '#d4d4d4',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedCustomerIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, c.customer_id]
+                                      : prev.filter((id) => id !== c.customer_id),
+                                  )
+                                }
+                                style={{ accentColor: '#2563eb' }}
+                              />
+                              <span>{c.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 11, color: '#a3a3a3' }}>尚未建立任何客戶分組，請於下方直接新增。</div>
+                    )}
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={newCustomerName}
+                        onChange={(e) => setNewCustomerName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleQuickCreateCustomer();
+                          }
+                        }}
+                        placeholder="輸入新客戶名稱（例如：DELL / ASUS / HP）"
+                        style={{ ...inputStyle, padding: '6px 9px', fontSize: 12 }}
+                      />
+                      <button
+                        type="button"
+                        disabled={creatingCustomer || !newCustomerName.trim()}
+                        onClick={() => void handleQuickCreateCustomer()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '6px 10px',
+                          borderRadius: 4,
+                          border: '1px solid #2563eb',
+                          background: '#2563eb',
+                          color: '#ffffff',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: creatingCustomer || !newCustomerName.trim() ? 'not-allowed' : 'pointer',
+                          opacity: creatingCustomer || !newCustomerName.trim() ? 0.55 : 1,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Plus size={13} />新增客戶
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {isAdmin && targetScopes.company && (
                 <label
                   style={{
                     display: 'flex',
@@ -593,11 +833,20 @@ export function KbUploadModal({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 6 }}>
                     <CheckCircle2 size={16} color="#4ade80" />
                     <span>
-                      {lastResult.autoApproved
-                        ? `已上傳並啟動核准入庫（${lastResult.submission.title}）`
-                        : `已送入公司圖庫待審區（${lastResult.submission.title}），待管理員核准後自動入庫`}
+                      {lastResult.targetScopes.includes('company')
+                        ? lastResult.autoApproved
+                          ? `已上傳並啟動公司圖庫核准入庫（${lastResult.submission.title}）`
+                          : `已送入公司圖庫待審區（${lastResult.submission.title}）`
+                        : `已直接寫入個人／客戶參考資料庫（${lastResult.submission.title}）`}
                     </span>
                   </div>
+                  {lastResult.privateIngestResult && (lastResult.privateIngestResult.personal_saved > 0 || lastResult.privateIngestResult.customer_saved > 0) && (
+                    <div style={{ fontSize: 12, color: '#86efac', marginBottom: 4 }}>
+                      {lastResult.privateIngestResult.personal_saved > 0 && `個人參考庫已新增 ${lastResult.privateIngestResult.personal_saved} 份`}
+                      {lastResult.privateIngestResult.personal_saved > 0 && lastResult.privateIngestResult.customer_saved > 0 && ' · '}
+                      {lastResult.privateIngestResult.customer_saved > 0 && `客戶案例庫已新增 ${lastResult.privateIngestResult.customer_saved} 份`}
+                    </div>
+                  )}
                   <div style={{ fontSize: 12, color: '#bbf7d0', display: 'flex', gap: 14, flexWrap: 'wrap' }}>
                     <span>新 DXF：{lastResult.submission.scan_summary?.new_dxf_count ?? 0}</span>
                     <span>新 DWG：{lastResult.submission.scan_summary?.new_dwg_count ?? 0}</span>
@@ -605,7 +854,178 @@ export function KbUploadModal({
                     <span>BOM Excel：{lastResult.submission.scan_summary?.bom_count ?? 0}</span>
                     <span>既有重複：{lastResult.submission.scan_summary?.already_ingested_count ?? 0}</span>
                   </div>
-                  {isAdmin && (
+                  {/* Multi-Select Target Databases */}
+              <div style={{ background: '#111111', border: '1px solid #2e2e2e', borderRadius: 6, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#e5e5e5' }}>
+                  目標資料庫（可複選）
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.personal ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.personal ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.personal}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, personal: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <UserRound size={13} color="#60a5fa" />個人資料庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>立即入庫，僅自己可見</div>
+                    </div>
+                  </label>
+
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.customer ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.customer ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.customer}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, customer: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <Users size={13} color="#60a5fa" />客戶案例庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>歸入指定客戶分組</div>
+                    </div>
+                  </label>
+
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      padding: '9px 10px',
+                      borderRadius: 5,
+                      border: `1px solid ${targetScopes.company ? '#2563eb' : '#333333'}`,
+                      background: targetScopes.company ? '#172554' : '#1a1a1a',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={targetScopes.company}
+                      onChange={(e) => setTargetScopes((prev) => ({ ...prev, company: e.target.checked }))}
+                      style={{ marginTop: 2, accentColor: '#2563eb' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <Building2 size={13} color="#60a5fa" />公司資料庫
+                      </div>
+                      <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 2 }}>送審後供全公司參考</div>
+                    </div>
+                  </label>
+                </div>
+
+                {targetScopes.customer && (
+                  <div style={{ padding: '10px 10px 8px', borderRadius: 5, background: '#171717', border: '1px solid #333333', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 11, color: '#cbd5e1', fontWeight: 600 }}>
+                      選擇目標客戶分組（可複選，或直接新增客戶）
+                    </div>
+                    {customers.length > 0 ? (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                        {customers.map((c) => {
+                          const checked = selectedCustomerIds.includes(c.customer_id);
+                          return (
+                            <label
+                              key={c.customer_id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                                padding: '4px 9px',
+                                borderRadius: 4,
+                                fontSize: 12,
+                                cursor: 'pointer',
+                                background: checked ? '#1e3a8a' : '#262626',
+                                border: `1px solid ${checked ? '#2563eb' : '#404040'}`,
+                                color: checked ? '#ffffff' : '#d4d4d4',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setSelectedCustomerIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, c.customer_id]
+                                      : prev.filter((id) => id !== c.customer_id),
+                                  )
+                                }
+                                style={{ accentColor: '#2563eb' }}
+                              />
+                              <span>{c.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 11, color: '#a3a3a3' }}>尚未建立任何客戶分組，請於下方直接新增。</div>
+                    )}
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        type="text"
+                        value={newCustomerName}
+                        onChange={(e) => setNewCustomerName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleQuickCreateCustomer();
+                          }
+                        }}
+                        placeholder="輸入新客戶名稱（例如：DELL / ASUS / HP）"
+                        style={{ ...inputStyle, padding: '6px 9px', fontSize: 12 }}
+                      />
+                      <button
+                        type="button"
+                        disabled={creatingCustomer || !newCustomerName.trim()}
+                        onClick={() => void handleQuickCreateCustomer()}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '6px 10px',
+                          borderRadius: 4,
+                          border: '1px solid #2563eb',
+                          background: '#2563eb',
+                          color: '#ffffff',
+                          fontSize: 12,
+                          fontWeight: 600,
+                          cursor: creatingCustomer || !newCustomerName.trim() ? 'not-allowed' : 'pointer',
+                          opacity: creatingCustomer || !newCustomerName.trim() ? 0.55 : 1,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <Plus size={13} />新增客戶
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {isAdmin && targetScopes.company && (
                     <div style={{ marginTop: 8 }}>
                       <a
                         href="/admin/knowledge-base"
@@ -661,7 +1081,13 @@ export function KbUploadModal({
                   }}
                 >
                   <Upload size={14} />
-                  {uploading ? '上傳處理中…' : isAdmin && autoApprove ? '上傳並立即核准入庫' : '送出至待審區'}
+                  {uploading
+                    ? '上傳處理中…'
+                    : !targetScopes.company
+                      ? '上傳並立即寫入所選資料庫'
+                      : isAdmin && autoApprove
+                        ? '上傳並立即核准入庫'
+                        : '送出上傳'}
                 </button>
               </div>
             </>
@@ -713,7 +1139,7 @@ export function KbUploadModal({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                           <span style={{ fontWeight: 600, fontSize: 13, color: '#ffffff' }}>{item.title}</span>
                           <span
                             style={{
@@ -728,6 +1154,21 @@ export function KbUploadModal({
                           >
                             {badge.label}
                           </span>
+                          {(item.target_scopes || []).map((sc) => (
+                            <span
+                              key={sc}
+                              style={{
+                                fontSize: 10,
+                                padding: '1px 6px',
+                                borderRadius: 3,
+                                background: '#262626',
+                                border: '1px solid #404040',
+                                color: '#d4d4d4',
+                              }}
+                            >
+                              {sc === 'personal' ? '個人庫' : sc === 'customer' ? `客戶庫${item.customer_names?.length ? ` (${item.customer_names.join('、')})` : ''}` : '公司庫'}
+                            </span>
+                          ))}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <span style={{ fontSize: 11, color: '#a3a3a3' }}>{formatDateTime(item.created_at)}</span>

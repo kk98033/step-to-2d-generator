@@ -379,6 +379,8 @@ def admin_list_submissions(
 ):
     staging = get_kb_staging_manager()
     items = staging.list_submissions(status=status or None)
+    if not status:
+        items = [it for it in items if it.get("status") != "SAVED_PRIVATE"]
     pending_count = sum(1 for it in staging.list_submissions() if it.get("status") == "PENDING_REVIEW")
     return {
         "status": "ok",
@@ -480,6 +482,235 @@ def kb_submission_capabilities(current_user: CurrentUser = Depends(require_user)
     }
 
 
+def _parse_str_list_field(raw: str, default: Optional[List[str]] = None) -> List[str]:
+    text = str(raw or "").strip()
+    if not text:
+        return list(default or [])
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        pass
+    return [tok.strip() for tok in text.split(",") if tok.strip()]
+
+
+def _ingest_uploaded_files_to_private_stores(
+    files_dir: Path,
+    *,
+    profile_id: str,
+    target_scopes: List[str],
+    customer_ids: List[str],
+    customer_name_map: Dict[str, str],
+    submission_id: str,
+) -> Dict[str, Any]:
+    """Directly parse uploaded DXF/STEP files into Personal and/or Customer reference libraries."""
+    from drawing_v3_aag.historical_v3.dxf_parser_v3 import DxfParserV3
+
+    svc = v3_aag_api.get_v3_service()
+    want_personal = "personal" in target_scopes
+    want_customer = "customer" in target_scopes and bool(customer_ids)
+    if not (want_personal or want_customer):
+        return {"personal_saved": 0, "customer_saved": 0, "parsed_files": 0, "skipped": []}
+
+    dxf_files = sorted(
+        fp for fp in files_dir.rglob("*")
+        if fp.is_file() and fp.suffix.lower() == ".dxf" and not fp.name.startswith(".")
+    )
+    stp_files = sorted(
+        fp for fp in files_dir.rglob("*")
+        if fp.is_file() and fp.suffix.lower() in (".stp", ".step") and not fp.name.startswith(".")
+    )
+    stp_by_stem = {fp.stem.lower(): fp for fp in stp_files}
+
+    parser = DxfParserV3()
+    personal_saved = 0
+    customer_saved = 0
+    per_customer_counts: Dict[str, int] = {cid: 0 for cid in customer_ids}
+    parsed_files = 0
+    skipped: List[str] = []
+    consumed_stps: set[Path] = set()
+
+    def _save_to_targets(
+        *,
+        part_name: str,
+        part_family: str,
+        material_process: str,
+        structural_signature: Dict[str, Any],
+        selections: List[Dict[str, Any]],
+        render_tag: str,
+    ) -> None:
+        nonlocal personal_saved, customer_saved
+        if want_personal:
+            svc.store.save_drawing_snapshot(
+                profile_id=profile_id,
+                customer_id=None,
+                part_name=part_name,
+                part_family=part_family,
+                material_process=material_process,
+                structural_signature=structural_signature,
+                selections=selections,
+                render_id=f"kb_{submission_id}_{render_tag}_p",
+                model_id=f"kb_upload:{submission_id}",
+                part_id=part_name,
+                target_db="personal",
+            )
+            personal_saved += 1
+        if want_customer:
+            for cid in customer_ids:
+                svc.store.save_drawing_snapshot(
+                    profile_id=profile_id,
+                    customer_id=cid,
+                    part_name=part_name,
+                    part_family=part_family,
+                    material_process=material_process,
+                    structural_signature=structural_signature,
+                    selections=selections,
+                    render_id=f"kb_{submission_id}_{render_tag}_{cid}",
+                    model_id=f"kb_upload:{submission_id}",
+                    part_id=part_name,
+                    target_db="customer",
+                )
+                customer_saved += 1
+                per_customer_counts[cid] = per_customer_counts.get(cid, 0) + 1
+
+    # 1. Parse every DXF (pairing matching STEP if uploaded together)
+    for idx, dxf_fp in enumerate(dxf_files):
+        paired_stp = stp_by_stem.get(dxf_fp.stem.lower())
+        if paired_stp is not None:
+            consumed_stps.add(paired_stp)
+        try:
+            _, ctx, dims = parser.parse_file(
+                str(dxf_fp),
+                step_path=str(paired_stp) if paired_stp is not None else "",
+            )
+            part_name = (ctx.part_number or dxf_fp.stem).strip()
+            part_family = str(ctx.part_family or "GENERAL").upper()
+            material_process = str(ctx.material_process or "UNSPECIFIED").upper()
+
+            diameters = sorted(
+                {
+                    round(float(d.nominal_value), 3)
+                    for d in dims
+                    if d.dimension_category == "DIAMETER" and float(d.nominal_value or 0.0) > 0.0
+                },
+                reverse=True,
+            )[:16]
+            linear_vals = sorted(
+                {
+                    round(float(d.nominal_value), 3)
+                    for d in dims
+                    if d.dimension_category == "LINEAR" and float(d.nominal_value or 0.0) > 0.0
+                },
+                reverse=True,
+            )[:16]
+            sig: Dict[str, Any] = {
+                "part_family": part_family,
+                "source": "kb_dxf_upload",
+                "diameters": diameters,
+                "major_linear_dims": linear_vals,
+                "dimension_count": len(dims),
+            }
+            if paired_stp is not None:
+                try:
+                    a3 = svc.load_and_analyse(paired_stp, profile_id=profile_id)
+                    if isinstance(a3.get("structural_signature"), dict):
+                        sig = dict(a3["structural_signature"])
+                except Exception:
+                    pass
+
+            selections: List[Dict[str, Any]] = []
+            for d_i, d in enumerate(dims):
+                tol_cfg: Dict[str, Any] = {"mode": "NONE"}
+                tol_str = ""
+                if d.is_explicit_tol:
+                    if d.tol_mode == "FIT" and d.fit_class:
+                        tol_cfg = {"mode": "ISO_FIT", "fit_class": d.fit_class}
+                        tol_str = str(d.fit_class)
+                    elif d.upper_dev is not None and d.lower_dev is not None:
+                        tol_cfg = {
+                            "mode": "CUSTOM_LIMITS",
+                            "upper_dev": float(d.upper_dev),
+                            "lower_dev": float(d.lower_dev),
+                        }
+                        tol_str = f"({float(d.upper_dev):+.3f}/{float(d.lower_dev):+.3f})"
+                selections.append({
+                    "intent_id": f"kb_{dxf_fp.stem}_{d_i}",
+                    "name": f"{d.prefix}{d.nominal_value:.2f}".strip(),
+                    "dim_type": d.dimension_category or d.dim_type or "LINEAR",
+                    "measurement_role": str(d.dimension_category or "GENERAL").lower(),
+                    "nominal_value": float(d.nominal_value or 0.0),
+                    "tolerance_config": tol_cfg,
+                    "tolerance_str": tol_str,
+                    "is_reference": bool(d.is_reference),
+                    "is_critical_cpk": bool(d.is_critical_cpk),
+                    "pattern_count": int(d.pattern_count or 1),
+                })
+
+            _save_to_targets(
+                part_name=part_name,
+                part_family=part_family,
+                material_process=material_process,
+                structural_signature=sig,
+                selections=selections,
+                render_tag=f"dxf{idx}",
+            )
+            parsed_files += 1
+        except Exception as exc:
+            skipped.append(f"{dxf_fp.name}: {exc}")
+
+    # 2. Any standalone STEP files (without paired DXF) -> extract 3D structural signature directly
+    for idx, stp_fp in enumerate(stp_files):
+        if stp_fp in consumed_stps:
+            continue
+        try:
+            a3 = svc.load_and_analyse(stp_fp, profile_id=profile_id)
+            cls = a3.get("classification") or {}
+            sig = dict(a3.get("structural_signature") or {"part_family": cls.get("part_family", "GENERAL")})
+            core_sels = [
+                {
+                    "intent_id": it["intent_id"],
+                    "name": it.get("name") or it["intent_id"],
+                    "dim_type": it.get("dim_type") or "LINEAR",
+                    "measurement_role": it.get("measurement_role") or "",
+                    "nominal_value": float(it.get("nominal_value") or 0.0),
+                    "tolerance_config": {"mode": "NONE"},
+                    "tolerance_str": "",
+                }
+                for it in (a3.get("intents") or [])
+                if it.get("is_default_core")
+            ][:30]
+            _save_to_targets(
+                part_name=stp_fp.stem,
+                part_family=str(cls.get("part_family") or "GENERAL").upper(),
+                material_process="UNSPECIFIED",
+                structural_signature=sig,
+                selections=core_sels,
+                render_tag=f"stp{idx}",
+            )
+            parsed_files += 1
+        except Exception as exc:
+            skipped.append(f"{stp_fp.name}: {exc}")
+
+    if personal_saved > 0 or customer_saved > 0:
+        svc.invalidate_analysis_cache(profile_id=profile_id)
+
+    return {
+        "personal_saved": personal_saved,
+        "customer_saved": customer_saved,
+        "per_customer": [
+            {
+                "customer_id": cid,
+                "customer_name": customer_name_map.get(cid, cid),
+                "saved_count": per_customer_counts.get(cid, 0),
+            }
+            for cid in customer_ids
+        ],
+        "parsed_files": parsed_files,
+        "skipped": skipped[:20],
+    }
+
+
 @submission_router.post("/upload")
 async def kb_upload_submission(
     request: Request,
@@ -489,16 +720,43 @@ async def kb_upload_submission(
     auto_approve: bool = Form(False),
     scheme_id: str = Form("COMPANY_MAIN"),
     skip_duplicates: bool = Form(True),
+    target_scopes: str = Form('["company"]'),
+    customer_ids: str = Form("[]"),
+    new_customer_name: str = Form(""),
     current_user: CurrentUser = Depends(require_user),
 ):
     kb = get_kb_admin_service()
     staging = get_kb_staging_manager()
+    svc = v3_aag_api.get_v3_service()
+
+    valid_scopes = {"personal", "customer", "company"}
+    scopes = [s.lower() for s in _parse_str_list_field(target_scopes, default=["company"]) if s.lower() in valid_scopes]
+    # Preserve order while deduplicating
+    scopes = list(dict.fromkeys(scopes))
+    if not scopes:
+        raise HTTPException(status_code=400, detail="請至少勾選一個目標資料庫（個人資料庫、客戶案例庫或公司資料庫）")
+
+    resolved_cids = list(dict.fromkeys(_parse_str_list_field(customer_ids, default=[])))
+    clean_new_cust = str(new_customer_name or "").strip()
+    if "customer" in scopes and clean_new_cust:
+        created_cust = svc.store.create_customer(name=clean_new_cust, profile_id=current_user.id)
+        if created_cust.get("customer_id") and created_cust["customer_id"] not in resolved_cids:
+            resolved_cids.append(str(created_cust["customer_id"]))
+
+    existing_customers = svc.store.list_customers(profile_id=current_user.id)
+    cust_name_map = {str(c["customer_id"]): str(c["name"]) for c in existing_customers}
+    resolved_cids = [cid for cid in resolved_cids if cid in cust_name_map]
+    if "customer" in scopes and not resolved_cids:
+        raise HTTPException(status_code=400, detail="勾選「客戶案例庫」時，請至少選擇或新增一個客戶分組")
+    resolved_cnames = [cust_name_map[cid] for cid in resolved_cids]
+
     uploaded_items: List[tuple[str, bytes]] = []
     for uf in files:
         fname = uf.filename or "unnamed"
         raw = await uf.read()
         uploaded_items.append((fname, raw))
 
+    want_company = "company" in scopes
     try:
         submission = staging.create_submission_from_uploads(
             uploaded_items,
@@ -509,12 +767,32 @@ async def kb_upload_submission(
             submitted_by_name=str(getattr(current_user, "display_name", "") or getattr(current_user, "username", "") or current_user.id),
             submitted_by_role=str(getattr(current_user, "role", "ENGINEER")),
             kb_service=kb,
+            target_scopes=scopes,
+            customer_ids=resolved_cids,
+            customer_names=resolved_cnames,
+            initial_status="PENDING_REVIEW" if want_company else "SAVED_PRIVATE",
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    private_result: Optional[Dict[str, Any]] = None
+    if "personal" in scopes or "customer" in scopes:
+        files_dir = staging.get_files_dir(submission["submission_id"])
+        private_result = _ingest_uploaded_files_to_private_stores(
+            files_dir,
+            profile_id=str(current_user.id),
+            target_scopes=scopes,
+            customer_ids=resolved_cids,
+            customer_name_map=cust_name_map,
+            submission_id=submission["submission_id"],
+        )
+        submission = staging.update_submission(
+            submission["submission_id"],
+            private_ingest_result=private_result,
+        ) or submission
+
     is_admin = bool(getattr(current_user, "is_admin", False) or getattr(current_user, "role", "") == "ADMIN")
-    if auto_approve and is_admin:
+    if want_company and auto_approve and is_admin:
         approved = _approve_submission_impl(
             submission["submission_id"],
             admin=current_user,
@@ -527,6 +805,8 @@ async def kb_upload_submission(
         return {
             "status": "ok",
             "auto_approved": True,
+            "target_scopes": scopes,
+            "private_ingest_result": private_result,
             "submission": approved["submission"],
             "job": approved["job"],
             "bom_results": approved["bom_results"],
@@ -535,6 +815,8 @@ async def kb_upload_submission(
     return {
         "status": "ok",
         "auto_approved": False,
+        "target_scopes": scopes,
+        "private_ingest_result": private_result,
         "submission": submission,
         "job": None,
         "bom_results": [],

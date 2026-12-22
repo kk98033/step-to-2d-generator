@@ -477,6 +477,24 @@ def create_engineer_customer(
     return res
 
 
+@router.delete("/customers/{customer_id}")
+def delete_engineer_customer(
+    customer_id: str,
+    delete_snapshots: bool = Query(False),
+    current_user: CurrentUser = Depends(require_user),
+):
+    svc = get_v3_service()
+    res = svc.store.delete_customer(
+        customer_id=customer_id,
+        profile_id=current_user.id,
+        delete_snapshots=bool(delete_snapshots),
+    )
+    if res.get("deleted_customer", 0) == 0:
+        raise HTTPException(status_code=404, detail="找不到此客戶分組")
+    svc.invalidate_analysis_cache(profile_id=current_user.id)
+    return {"status": "ok", **res}
+
+
 @router.get("/personal-cases")
 def list_personal_cases(
     customer_id: Optional[str] = Query(None),

@@ -679,6 +679,16 @@ export async function createV3Customer(name: string, notes = ''): Promise<V3Cust
   return res.data;
 }
 
+export async function deleteV3Customer(
+  customerId: string,
+  deleteSnapshots = false,
+): Promise<{ status: string; deleted_customer: number; deleted_snapshots: number }> {
+  const res = await axios.delete(`/api/v3/customers/${encodeURIComponent(customerId)}`, {
+    params: { delete_snapshots: deleteSnapshots },
+  });
+  return res.data;
+}
+
 export async function listV3PersonalCases(customerId?: string | null): Promise<V3PersonalCaseItem[]> {
   const params = customerId ? { customer_id: customerId } : undefined;
   const res = await axios.get<{ cases: V3PersonalCaseItem[] }>('/api/v3/personal-cases', { params });
