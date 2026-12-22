@@ -3718,9 +3718,20 @@ class V3EngineService:
                 top1_sim = float(company_similar[0].get("similarity") or 0.0)
                 if top1_sim >= 0.65:
                     sp_p = Path(step_path)
-                    # Build context string from filename + parent batch dir (if _full_assembly)
+                    # Build context string from filename + parent batch dir (for _full_assembly OR single-part batch)
                     ctx_parts = [sp_p.stem.upper()]
-                    if sp_p.stem.lower() in ("_full_assembly", "__full_assembly__") and sp_p.parent.parent:
+                    _is_full_assy_file = sp_p.stem.lower() in ("_full_assembly", "__full_assembly__")
+                    _is_single_part_batch = False
+                    if not _is_full_assy_file and sp_p.parent.name == "_parts":
+                        try:
+                            _sibs = [
+                                p for p in sp_p.parent.glob("*.stp")
+                                if p.stem.lower() not in ("_full_assembly", "__full_assembly__")
+                            ]
+                            _is_single_part_batch = len(_sibs) <= 1
+                        except Exception:
+                            _is_single_part_batch = False
+                    if (_is_full_assy_file or _is_single_part_batch) and sp_p.parent.parent:
                         ctx_parts.append(sp_p.parent.parent.name.upper())
                     try:
                         from .surface_zones_v5 import parse_step_product_and_color_summary
