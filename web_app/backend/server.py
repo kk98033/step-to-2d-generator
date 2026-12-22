@@ -29,6 +29,7 @@ from auto_2d_drawing.batch_generate import batch_generate
 from web_app.backend.account_api import (
     AuthenticationMiddleware,
     assert_model_access,
+    register_user_session_revoked_hook,
     require_admin,
     require_user,
     router as account_router,
@@ -48,10 +49,12 @@ from web_app.backend.runtime_control_service import RuntimeControlService
 from web_app.backend.stress_capacity_policy import CAD_CONCURRENCY_CEILING
 from web_app.backend.v3_aag_api import (
     V3RuntimeBridge,
+    cancel_user_v3_jobs,
     configure_v3_runtime_bridge,
     get_v3_active_jobs_snapshot,
     is_full_assembly_part_id,
     router as v3_aag_router,
+    submit_v3_replay_job,
 )
 from web_app.backend.v3_kb_admin_api import (
     router as v3_kb_admin_router,
@@ -216,6 +219,7 @@ MODEL_REANALYSIS_TIMEOUT_SECONDS = max(
 )
 _runtime_fingerprint_cache: Optional[Dict[str, Any]] = None
 stress_test_service = StressTestService(REPO_ROOT, OUTPUT_DIR, MODELS_DIR)
+identity_store.set_stress_capacity_provider(stress_test_service.latest_verified_capacity_limits)
 runtime_control_service = RuntimeControlService(OUTPUT_DIR)
 try:
     STRESS_TEST_PROBE_LIMIT = max(1, min(32, int(os.environ.get("CAD_STRESS_TEST_PROBE_LIMIT", "32"))))
@@ -343,8 +347,10 @@ configure_v3_runtime_bridge(
         reject_heavy_fn=_reject_heavy_work_during_exclusive_stress_test,
         assert_model_access_fn=lambda user, mid: assert_model_access(user, mid),
         resolve_step_fn=_resolve_part_step_for_v3,
+        audit_event_fn=identity_store.record_audit_event,
     )
 )
+register_user_session_revoked_hook(lambda uid, reason: cancel_user_v3_jobs(uid, reason))
 
 
 def _utc_iso() -> str:
@@ -4024,10 +4030,10 @@ def admin_start_auto_safe_stress_test(
             detail="模型目錄目前沒有可供自動檢測的 STEP 模型，請先上傳至少一個模型。",
         )
     active = _active_heavy_job_summary()
-    if req.exclusive and any(active.values()):
+    if any(active.values()):
         raise HTTPException(status_code=409, detail={
             "code": "HEAVY_JOBS_ACTIVE",
-            "message": "請等待現有模型分析與智慧標註工作完成後再執行一鍵安全檢測",
+            "message": f"目前仍有使用者正在分析或出圖（分析 {active['analysis']} 筆、出圖 {active['annotation']} 筆），請等待全部作業完成後再啟動壓力測試",
             "active_heavy_jobs": active,
         })
     health_url = f"{str(request.base_url).rstrip('/')}/api/health"
@@ -4042,7 +4048,7 @@ def admin_start_auto_safe_stress_test(
             job_timeout_seconds=600,
             health_url=health_url,
             settings_before=settings,
-            exclusive=req.exclusive,
+            exclusive=True,
             requested_by=admin.id,
         )
     except (ValueError, RuntimeError) as exc:
@@ -4068,10 +4074,10 @@ def admin_start_stress_test(
             detail=f"max_concurrency cannot exceed stress-test probe limit {STRESS_TEST_PROBE_LIMIT}",
         )
     active = _active_heavy_job_summary()
-    if payload.exclusive and any(active.values()):
+    if any(active.values()):
         raise HTTPException(status_code=409, detail={
             "code": "HEAVY_JOBS_ACTIVE",
-            "message": "請等待現有模型分析與智慧標註工作完成後再執行獨占壓測",
+            "message": f"目前仍有使用者正在分析或出圖（分析 {active['analysis']} 筆、出圖 {active['annotation']} 筆），請等待全部作業完成後再啟動壓力測試",
             "active_heavy_jobs": active,
         })
     health_url = f"{str(request.base_url).rstrip('/')}/api/health"
@@ -4085,7 +4091,7 @@ def admin_start_stress_test(
             job_timeout_seconds=payload.job_timeout_seconds,
             health_url=health_url,
             settings_before=settings,
-            exclusive=payload.exclusive,
+            exclusive=True,
             requested_by=admin.id,
         )
     except (ValueError, RuntimeError) as exc:
@@ -4139,6 +4145,8 @@ def admin_apply_stress_recommendation(
         recommended_analysis,
         recommended_annotation,
         admin.id,
+        verified_analysis_limit=recommended_analysis,
+        verified_annotation_limit=recommended_annotation,
         verified_hard_limit=max(recommended_analysis, recommended_annotation),
     )
     return {
@@ -4179,6 +4187,13 @@ def replay_annotation_operation(
     audit = source.get("audit") or {}
     original_request = audit.get("request") or {}
     worker_request = source.get("worker_request") or {}
+    engine_kind = str(
+        original_request.get("candidate_engine")
+        or worker_request.get("candidate_engine")
+        or ""
+    ).strip()
+    if engine_kind == "v3_aag" or isinstance(worker_request.get("v3_params"), dict):
+        return submit_v3_replay_job(admin, operation_id, worker_request)
     feature_records = worker_request.get("feature_records")
     if not isinstance(feature_records, list):
         raise HTTPException(

@@ -31,6 +31,21 @@ from web_app.backend.request_audit import audit_context, request_metadata
 
 SESSION_COOKIE = "cad_session"
 DOMAIN_COOKIE = "cad_email_domain"
+_USER_SESSION_REVOKED_HOOKS: list[Any] = []
+
+
+def register_user_session_revoked_hook(hook: Any) -> None:
+    """Register callback(user_id, reason) invoked on logout, password reset, disable, or delete."""
+    if hook not in _USER_SESSION_REVOKED_HOOKS:
+        _USER_SESSION_REVOKED_HOOKS.append(hook)
+
+
+def _notify_user_session_revoked(user_id: str, reason: str) -> None:
+    for hook in list(_USER_SESSION_REVOKED_HOOKS):
+        try:
+            hook(str(user_id), reason)
+        except Exception:
+            pass
 AUTH_EXEMPT_PREFIXES = (
     "/api/health",
     "/api/auth/login",
@@ -133,13 +148,64 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                 or status >= 400 or "/download" in path or path.startswith("/api/files/")):
             return
         user = getattr(request.state, "current_user", None)
-        action = {
-            "/api/auth/login": "LOGIN" if status < 400 else "LOGIN_FAILED",
-            "/api/auth/logout": "LOGOUT" if status < 400 else "LOGOUT_FAILED",
-            "/api/auth/password": "PASSWORD_CHANGED" if status < 400 else "PASSWORD_CHANGE_FAILED",
-            "/api/upload": "MODEL_UPLOAD",
-        }.get(path, "AUTH_REJECTED" if status == 401 else "ACCESS_DENIED" if status == 403
-              else "FILE_DOWNLOAD" if request.method == "GET" and status < 400 else "API_OPERATION")
+        if status == 401:
+            action = "AUTH_REJECTED"
+        elif status == 403:
+            action = "ACCESS_DENIED"
+        else:
+            exact_actions = {
+                "/api/auth/login": "LOGIN" if status < 400 else "LOGIN_FAILED",
+                "/api/auth/logout": "LOGOUT" if status < 400 else "LOGOUT_FAILED",
+                "/api/auth/password": "PASSWORD_CHANGED" if status < 400 else "PASSWORD_CHANGE_FAILED",
+                "/api/upload": "MODEL_UPLOAD",
+                "/api/v3/analyse/jobs": "V3_ANALYSIS_SUBMITTED",
+                "/api/v3/analyse": "V3_ANALYSIS_SUBMITTED",
+                "/api/v3/apply-company-drawing/jobs": "V3_REFERENCE_APPLIED",
+                "/api/v3/apply-company-drawing": "V3_REFERENCE_APPLIED",
+                "/api/v3/render/jobs": "V3_RENDER_SUBMITTED",
+                "/api/v3/render": "V3_RENDER_SUBMITTED",
+                "/api/v3/reference/save": "V3_REFERENCE_SAVED",
+                "/api/v3/reference/reset-habits": "V3_HABITS_RESET",
+                "/api/v3/customers": "V3_CUSTOMER_CREATED",
+                "/api/v3/demonstration-rules": "V3_DEMO_RULE_SAVED",
+                "/api/v3/render-history/batch-delete": "V3_HISTORY_DELETED",
+                "/api/v3/recommend-tolerances": "V3_TOLERANCE_RECOMMENDED",
+                "/api/v3/measure-faces": "V3_FACES_MEASURED",
+                "/api/v3/kb/submit": "V3_KB_SUBMISSION_UPLOADED",
+                "/api/admin/v3-kb/ingest": "V3_KB_BATCH_INGESTED",
+                "/api/admin/stress-tests": "STRESS_TEST_STARTED",
+                "/api/admin/stress-tests/auto-safe": "STRESS_TEST_STARTED",
+                "/api/v4/notes/generate": "V4_NOTES_GENERATED",
+                "/api/v4/derived-materials/generate": "V4_DERIVED_MATERIALS_GENERATED",
+            }
+            action = exact_actions.get(path)
+            if not action:
+                if path.startswith("/api/models/") and request.method == "PATCH":
+                    action = "MODEL_RENAMED"
+                elif path.startswith("/api/models/") and request.method == "DELETE":
+                    action = "MODEL_DELETED"
+                elif path.startswith("/api/v3/render-history/") and request.method == "DELETE":
+                    action = "V3_HISTORY_DELETED"
+                elif path.startswith("/api/v3/customers/") and request.method in {"PATCH", "DELETE"}:
+                    action = "V3_CUSTOMER_UPDATED"
+                elif path.startswith("/api/admin/v3-kb/submissions/") and path.endswith("/approve"):
+                    action = "V3_KB_SUBMISSION_APPROVED"
+                elif path.startswith("/api/admin/v3-kb/submissions/") and path.endswith("/reject"):
+                    action = "V3_KB_SUBMISSION_REJECTED"
+                elif path.startswith("/api/admin/stress-tests/") and path.endswith("/stop"):
+                    action = "STRESS_TEST_STOPPED"
+                elif path.startswith("/api/admin/stress-tests/") and path.endswith("/apply-recommendation"):
+                    action = "STRESS_TEST_APPLIED"
+                elif path.startswith("/api/admin/operation-logs/") and path.endswith("/replay"):
+                    action = "OPERATION_REPLAYED"
+                elif path.startswith("/api/bom/"):
+                    action = "BOM_EXPORTED"
+                elif "/diff" in path or path.startswith("/api/model-diff"):
+                    action = "MODEL_DIFF_COMPARED"
+                elif request.method == "GET" and status < 400:
+                    action = "FILE_DOWNLOAD"
+                else:
+                    action = "API_OPERATION"
         details = {
             **metadata,
             "status_code": status,
@@ -260,6 +326,11 @@ class ImportDomainResolutionRequest(BaseModel):
     resolutions: Dict[str, str] = Field(default_factory=dict)
 
 
+class ExportInitialPasswordsRequest(BaseModel):
+    user_ids: Optional[list[str]] = None
+    format: str = Field(default="xlsx", max_length=16)
+
+
 class RecommendationTagRequest(BaseModel):
     key: str = Field(min_length=1, max_length=160)
     name: str = Field(min_length=1, max_length=160)
@@ -332,6 +403,7 @@ def logout(request: Request, response: Response, user: CurrentUser = Depends(req
     token = _request_token(request)
     presence_service.remove(token, user.id)
     store.revoke_session(token)
+    _notify_user_session_revoked(user.id, "使用者已登出，系統自動釋放背景排隊與執行中任務。")
     response.delete_cookie(SESSION_COOKIE, path="/")
     return {"status": "ok"}
 
@@ -500,6 +572,7 @@ def admin_delete_user(user_id: str, admin: CurrentUser = Depends(require_admin))
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _notify_user_session_revoked(user_id, "帳號已被管理員刪除，系統自動終止並釋放該帳號所有背景任務。")
     return {"status": "ok", "deleted_count": 1, "users": deleted}
 
 
@@ -514,6 +587,8 @@ def admin_bulk_delete_users(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    for uid in payload.user_ids:
+        _notify_user_session_revoked(uid, "帳號已被管理員批量刪除，系統自動終止並釋放背景任務。")
     return {"status": "ok", "deleted_count": len(deleted), "users": deleted}
 
 
@@ -531,6 +606,8 @@ def admin_update_user(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.get("is_active") is False:
+        _notify_user_session_revoked(user_id, "帳號已被管理員停用，系統自動終止並釋放該帳號所有背景任務。")
     return {"status": "ok", "user": user}
 
 
@@ -544,6 +621,7 @@ def admin_reset_password(
         initial_password = store.reset_password(user_id, payload.new_password, admin.id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _notify_user_session_revoked(user_id, "管理員已重設您的密碼並中止既有連線，原背景分析／出圖任務已自動終止並釋放資源。")
     target = next((item for item in store.list_users() if item["id"] == user_id), None)
     return {
         "status": "ok",
@@ -766,6 +844,82 @@ def admin_download_user_import_template(
             headers={"Content-Disposition": 'attachment; filename="account-import-template.xlsx"'},
         )
     raise HTTPException(status_code=400, detail="Template format must be xlsx or csv")
+
+
+@router.post("/admin/users/export-initial-passwords")
+def admin_export_initial_passwords(
+    payload: ExportInitialPasswordsRequest,
+    admin: CurrentUser = Depends(require_admin),
+):
+    selected_format = str(payload.format or "xlsx").strip().lower()
+    if selected_format not in {"xlsx", "csv"}:
+        raise HTTPException(status_code=400, detail="Export format must be xlsx or csv")
+    try:
+        selected_users = store.export_initial_password_rows(
+            payload.user_ids, admin.id, selected_format
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M")
+    headers = ["姓名", "Email", "角色", "初始密碼", "帳號狀態", "建立時間"]
+    data_rows = []
+    for item in selected_users:
+        created_raw = str(item.get("created_at") or "")
+        created_display = created_raw[:16].replace("T", " ") if created_raw else ""
+        data_rows.append([
+            str(item.get("display_name") or ""),
+            str(item.get("email") or ""),
+            "管理員" if item.get("role") == "ADMIN" else "工程師",
+            str(item.get("initial_password") or ""),
+            "啟用" if item.get("is_active") else "停用",
+            created_display,
+        ])
+
+    if selected_format == "csv":
+        output = StringIO()
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(headers)
+        writer.writerows(data_rows)
+        content = "\ufeff" + output.getvalue()
+        return Response(
+            content=content.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="drawbridge-initial-passwords-{timestamp}.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "初始密碼清冊"
+    sheet.append(headers)
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF")
+    for cell in sheet[1]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(vertical="center")
+    for row in data_rows:
+        sheet.append(row)
+    sheet.freeze_panes = "A2"
+    col_widths = {"A": 22, "B": 34, "C": 12, "D": 24, "E": 12, "F": 20}
+    for col_letter, width in col_widths.items():
+        sheet.column_dimensions[col_letter].width = width
+    output = BytesIO()
+    workbook.save(output)
+    return Response(
+        content=output.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="drawbridge-initial-passwords-{timestamp}.xlsx"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/admin/company-email-domains")

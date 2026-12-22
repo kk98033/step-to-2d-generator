@@ -23,6 +23,7 @@ import {
   Info,
   Layers,
   Loader2,
+  Lock,
   Maximize2,
   Moon,
   Package,
@@ -2550,12 +2551,21 @@ export function V3AagWorkbenchPanel({
           const effectiveViews = sortCanonicalViews(
             finalEnabledViews.length > 0 ? finalEnabledViews : ['front', 'right', 'top'],
           );
-          const refDrawingFile =
-            finalAppliedRef?.drawing_file ||
+          const matchedSimForAuto =
+            finalAppliedRef ||
             (res.similar_drawings || []).find(
               (sd) => Boolean(sd.drawing_file) && Number(sd.similarity ?? 0) >= AUTO_APPLY_LAYOUT_MIN_SIMILARITY,
-            )?.drawing_file ||
+            ) ||
             null;
+          const refDrawingFile = matchedSimForAuto?.drawing_file || null;
+          const refDrawingMeta = matchedSimForAuto?.drawing_file
+            ? {
+                drawing_file: matchedSimForAuto.drawing_file,
+                similarity: matchedSimForAuto.similarity,
+                source: matchedSimForAuto.source_label || matchedSimForAuto.source_type || 'company_kb',
+                title: matchedSimForAuto.title_raw || '',
+              }
+            : null;
           const rendered = await renderV3DrawingQueued(
             {
               model_id: modelId,
@@ -2570,6 +2580,7 @@ export function V3AagWorkbenchPanel({
               view_alignment_plan: finalViewAlignmentPlan,
               render_theme: res.profile_preferences?.default_render_theme || renderThemeRef.current,
               reference_drawing_file: refDrawingFile,
+              reference_drawing_meta: refDrawingMeta,
               general_tolerance_table:
                 finalGeneralTolTable && finalGeneralTolTable.length > 0 ? finalGeneralTolTable : null,
               approved_process_callouts:
@@ -3097,6 +3108,17 @@ export function V3AagWorkbenchPanel({
               qin_text: thermalOverride.qin_text?.trim() || null,
             }
           : null;
+      const matchedManualSim = (analysis?.similar_drawings || []).find(
+        (sd) => sd.drawing_file === activeReferenceDrawingFile,
+      );
+      const manualRefMeta = activeReferenceDrawingFile
+        ? {
+            drawing_file: activeReferenceDrawingFile,
+            similarity: matchedManualSim?.similarity,
+            source: matchedManualSim?.source_label || matchedManualSim?.source_type || 'company_kb',
+            title: matchedManualSim?.title_raw || '',
+          }
+        : null;
       const res = await renderV3DrawingQueued(
         {
           model_id: modelId,
@@ -3111,6 +3133,7 @@ export function V3AagWorkbenchPanel({
           view_alignment_plan: appliedViewAlignmentPlan,
           render_theme: renderTheme,
           reference_drawing_file: activeReferenceDrawingFile || null,
+          reference_drawing_meta: manualRefMeta,
           general_tolerance_table:
             appliedGeneralTolTable && appliedGeneralTolTable.length > 0 ? appliedGeneralTolTable : null,
           approved_process_callouts:
@@ -3847,6 +3870,7 @@ export function V3AagWorkbenchPanel({
                   <button
                     key={eid}
                     type="button"
+                    disabled={isPartBusy}
                     onClick={() => onSelectEngine(eid)}
                     style={{
                       background: candidateEngine === eid ? '#2563eb' : '#262626',
@@ -3856,7 +3880,8 @@ export function V3AagWorkbenchPanel({
                       padding: '4px 7px',
                       fontSize: 10,
                       fontWeight: 600,
-                      cursor: 'pointer',
+                      cursor: isPartBusy ? 'not-allowed' : 'pointer',
+                      opacity: isPartBusy ? 0.5 : 1,
                     }}
                   >
                     {lbl}
@@ -3873,7 +3898,7 @@ export function V3AagWorkbenchPanel({
               <button
                 type="button"
                 onClick={onReanalyzeWholeModel}
-                disabled={isSubmittingModelReanalysis}
+                disabled={isSubmittingModelReanalysis || isPartBusy}
                 title="重新解析整個 STEP 模型"
                 style={{
                   display: 'flex',
@@ -3885,8 +3910,8 @@ export function V3AagWorkbenchPanel({
                   background: '#262626',
                   color: '#d4d4d4',
                   fontSize: 10,
-                  cursor: isSubmittingModelReanalysis ? 'not-allowed' : 'pointer',
-                  opacity: isSubmittingModelReanalysis ? 0.55 : 1,
+                  cursor: (isSubmittingModelReanalysis || isPartBusy) ? 'not-allowed' : 'pointer',
+                  opacity: (isSubmittingModelReanalysis || isPartBusy) ? 0.55 : 1,
                 }}
               >
                 <RotateCcw size={11} className={isSubmittingModelReanalysis ? 'animate-spin' : ''} />
@@ -3940,7 +3965,45 @@ export function V3AagWorkbenchPanel({
           </div>
         )}
 
+        {/* Busy Lock Banner for Right Annotation Workbench */}
+        {isPartBusy && (
+          <div
+            role="status"
+            style={{
+              padding: '7px 12px',
+              background: activeQueueJob && activeQueueJob.queue_position > 0 ? '#262112' : '#111827',
+              borderBottom: `1px solid ${activeQueueJob && activeQueueJob.queue_position > 0 ? '#a16207' : '#1d4ed8'}`,
+              color: activeQueueJob && activeQueueJob.queue_position > 0 ? '#fde68a' : '#bfdbfe',
+              fontSize: 11,
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 7,
+              flexShrink: 0,
+            }}
+          >
+            <Lock size={13} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {activeQueueJob && activeQueueJob.queue_position > 0
+                ? `伺服器排隊中（第 ${activeQueueJob.queue_position} 位），暫時鎖定右側標註控制台...`
+                : `${effectiveBusyLabel || '出圖與分析進行中'}，暫時鎖定右側標註控制台...`}
+            </span>
+          </div>
+        )}
+
         {/* Right Workbench 3-Tab Top Bar (Always visible, zero scroll required) */}
+        <div
+          aria-disabled={isPartBusy}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            pointerEvents: isPartBusy ? 'none' : 'auto',
+            opacity: isPartBusy ? 0.55 : 1,
+            userSelect: isPartBusy ? 'none' : 'auto',
+          }}
+        >
         <div
           style={{
             display: 'grid',
@@ -5459,6 +5522,7 @@ export function V3AagWorkbenchPanel({
                 : `生成 V5.7 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
             </span>
           </button>
+        </div>
         </div>
       </div>
 

@@ -435,6 +435,11 @@ class IdentityStore:
         self._migrate_email_identities()
         self._bootstrap_recommendation_tags()
         self.purge_expired_trash(actor_user_id=None)
+        self._stress_capacity_provider: Optional[Any] = None
+
+    def set_stress_capacity_provider(self, provider: Optional[Any]) -> None:
+        """Register callable returning latest verified stress-test limits (or None if never tested)."""
+        self._stress_capacity_provider = provider
 
     def close(self) -> None:
         """Release pooled database connections (primarily used by tests/tools)."""
@@ -802,6 +807,39 @@ class IdentityStore:
         for value in result:
             value["initial_password"] = passwords.get(value["id"]) if include_initial_passwords else None
         return result
+
+    def export_initial_password_rows(
+        self,
+        user_ids: Optional[List[str]],
+        actor_user_id: str,
+        export_format: str,
+    ) -> List[Dict[str, Any]]:
+        all_users = self.list_users(include_initial_passwords=True)
+        eligible = [item for item in all_users if bool(item.get("initial_password"))]
+        if user_ids is not None:
+            requested = {str(uid).strip() for uid in user_ids if str(uid).strip()}
+            if not requested:
+                raise ValueError("At least one user must be selected for export")
+            selected = [item for item in eligible if item["id"] in requested]
+        else:
+            selected = eligible
+        if not selected:
+            raise ValueError("No selected accounts have an active initial password")
+        with self.engine.begin() as conn:
+            self._audit_conn(
+                conn,
+                actor_user_id,
+                "INITIAL_PASSWORDS_EXPORTED",
+                "USER_EXPORT",
+                None,
+                {
+                    "format": export_format,
+                    "exported_count": len(selected),
+                    "exported_user_ids": [item["id"] for item in selected],
+                    "exported_emails": [item["email"] for item in selected],
+                },
+            )
+        return selected
 
     @staticmethod
     def _public_user_row(row: Any) -> Dict[str, Any]:
@@ -1627,22 +1665,40 @@ class IdentityStore:
             })
         return normalized
 
-    def cad_concurrency_limits(self) -> Dict[str, int]:
-        """Return limits bounded by the initial or stress-verified deployment capacity."""
-        try:
-            hard_limit = max(1, min(32, int(os.environ.get("CAD_CONCURRENCY_HARD_LIMIT", "8"))))
-        except ValueError:
-            hard_limit = 8
-        def environment_default(name: str) -> int:
+    def cad_concurrency_limits(self) -> Dict[str, Any]:
+        """Return limits bounded by stress-test verified capacity (defaults strictly to 1/1 when untested)."""
+        stress_info: Optional[Dict[str, Any]] = None
+        provider_registered = self._stress_capacity_provider is not None
+        if provider_registered:
             try:
-                return max(1, min(hard_limit, int(os.environ.get(name, "1"))))
-            except ValueError:
-                return 1
+                stress_info = self._stress_capacity_provider()
+            except Exception:
+                stress_info = None
 
-        defaults = {
-            "analysis_max_concurrency": environment_default("CAD_ANALYSIS_MAX_WORKERS"),
-            "annotation_max_concurrency": environment_default("CAD_ANNOTATION_MAX_CONCURRENCY"),
-        }
+        has_stress_test = bool(stress_info and stress_info.get("has_stress_test"))
+        stress_source_run_id = (stress_info or {}).get("source_run_id") if has_stress_test else None
+
+        if provider_registered:
+            if has_stress_test:
+                analysis_hard_limit = max(
+                    1,
+                    min(CAD_CONCURRENCY_CEILING, int(stress_info.get("analysis_hard_limit") or 1)),
+                )
+                annotation_hard_limit = max(
+                    1,
+                    min(CAD_CONCURRENCY_CEILING, int(stress_info.get("annotation_hard_limit") or 1)),
+                )
+            else:
+                analysis_hard_limit = 1
+                annotation_hard_limit = 1
+        else:
+            try:
+                fallback_hard = max(1, min(CAD_CONCURRENCY_CEILING, int(os.environ.get("CAD_CONCURRENCY_HARD_LIMIT", "8"))))
+            except ValueError:
+                fallback_hard = 8
+            analysis_hard_limit = fallback_hard
+            annotation_hard_limit = fallback_hard
+
         with self.engine.connect() as conn:
             raw = conn.execute(select(system_settings.c.value_json).where(
                 system_settings.c.key == "cad_concurrency_limits"
@@ -1650,21 +1706,42 @@ class IdentityStore:
         saved = _load_json(raw, {})
         if not isinstance(saved, dict):
             saved = {}
-        try:
-            hard_limit = max(hard_limit, min(CAD_CONCURRENCY_CEILING, int(saved.get('verified_hard_limit', 0))))
-        except (ValueError, TypeError):
-            pass
 
-        def bounded(key: str) -> int:
+        if not provider_registered:
             try:
-                return max(1, min(hard_limit, int(saved.get(key, defaults[key]))))
+                saved_hard = min(CAD_CONCURRENCY_CEILING, int(saved.get("verified_hard_limit", 0)))
+                analysis_hard_limit = max(analysis_hard_limit, saved_hard)
+                annotation_hard_limit = max(annotation_hard_limit, saved_hard)
+            except (ValueError, TypeError):
+                pass
+
+        hard_limit = max(analysis_hard_limit, annotation_hard_limit)
+
+        def environment_default(name: str, limit: int) -> int:
+            try:
+                return max(1, min(limit, int(os.environ.get(name, "1"))))
+            except ValueError:
+                return 1
+
+        defaults = {
+            "analysis_max_concurrency": environment_default("CAD_ANALYSIS_MAX_WORKERS", analysis_hard_limit),
+            "annotation_max_concurrency": environment_default("CAD_ANNOTATION_MAX_CONCURRENCY", annotation_hard_limit),
+        }
+
+        def bounded(key: str, limit: int) -> int:
+            try:
+                return max(1, min(limit, int(saved.get(key, defaults[key]))))
             except (TypeError, ValueError):
                 return defaults[key]
 
         return {
-            "analysis_max_concurrency": bounded("analysis_max_concurrency"),
-            "annotation_max_concurrency": bounded("annotation_max_concurrency"),
+            "analysis_max_concurrency": bounded("analysis_max_concurrency", analysis_hard_limit),
+            "annotation_max_concurrency": bounded("annotation_max_concurrency", annotation_hard_limit),
+            "analysis_hard_limit": analysis_hard_limit,
+            "annotation_hard_limit": annotation_hard_limit,
             "hard_limit": hard_limit,
+            "has_stress_test": has_stress_test,
+            "stress_source_run_id": stress_source_run_id,
         }
 
     def set_cad_concurrency_limits(
@@ -1674,22 +1751,39 @@ class IdentityStore:
         actor_user_id: str,
         *,
         verified_hard_limit: Optional[int] = None,
-    ) -> Dict[str, int]:
+        verified_analysis_limit: Optional[int] = None,
+        verified_annotation_limit: Optional[int] = None,
+    ) -> Dict[str, Any]:
         current = self.cad_concurrency_limits()
-        hard_limit = current["hard_limit"]
+        analysis_hard_limit = int(current["analysis_hard_limit"])
+        annotation_hard_limit = int(current["annotation_hard_limit"])
+        if verified_analysis_limit is not None:
+            if not 1 <= int(verified_analysis_limit) <= CAD_CONCURRENCY_CEILING:
+                raise ValueError("Verified analysis capacity exceeds the supported worker ceiling")
+            analysis_hard_limit = max(analysis_hard_limit, int(verified_analysis_limit))
+        if verified_annotation_limit is not None:
+            if not 1 <= int(verified_annotation_limit) <= CAD_CONCURRENCY_CEILING:
+                raise ValueError("Verified annotation capacity exceeds the supported worker ceiling")
+            annotation_hard_limit = max(annotation_hard_limit, int(verified_annotation_limit))
         if verified_hard_limit is not None:
             if not 1 <= verified_hard_limit <= CAD_CONCURRENCY_CEILING:
-                raise ValueError('Verified capacity exceeds the supported worker ceiling')
-            hard_limit = max(hard_limit, verified_hard_limit)
+                raise ValueError("Verified capacity exceeds the supported worker ceiling")
+            if verified_analysis_limit is None:
+                analysis_hard_limit = max(analysis_hard_limit, verified_hard_limit)
+            if verified_annotation_limit is None:
+                annotation_hard_limit = max(annotation_hard_limit, verified_hard_limit)
+        hard_limit = max(analysis_hard_limit, annotation_hard_limit)
         analysis_limit = int(analysis_max_concurrency)
         annotation_limit = int(annotation_max_concurrency)
-        if not 1 <= analysis_limit <= hard_limit:
-            raise ValueError(f"Analysis concurrency must be between 1 and {hard_limit}")
-        if not 1 <= annotation_limit <= hard_limit:
-            raise ValueError(f"Annotation concurrency must be between 1 and {hard_limit}")
+        if not 1 <= analysis_limit <= analysis_hard_limit:
+            raise ValueError(f"Analysis concurrency must be between 1 and {analysis_hard_limit}")
+        if not 1 <= annotation_limit <= annotation_hard_limit:
+            raise ValueError(f"Annotation concurrency must be between 1 and {annotation_hard_limit}")
         stored = {
             "analysis_max_concurrency": analysis_limit,
             "annotation_max_concurrency": annotation_limit,
+            "verified_analysis_limit": analysis_hard_limit,
+            "verified_annotation_limit": annotation_hard_limit,
             "verified_hard_limit": hard_limit,
         }
         now = _utcnow()
@@ -1711,8 +1805,15 @@ class IdentityStore:
                     key="cad_concurrency_limits", **values
                 ))
             self._audit_conn(conn, actor_user_id, "CAD_CONCURRENCY_LIMITS_UPDATED", "SYSTEM", None, stored)
-        return {"analysis_max_concurrency": analysis_limit,
-                "annotation_max_concurrency": annotation_limit, "hard_limit": hard_limit}
+        return {
+            "analysis_max_concurrency": analysis_limit,
+            "annotation_max_concurrency": annotation_limit,
+            "analysis_hard_limit": analysis_hard_limit,
+            "annotation_hard_limit": annotation_hard_limit,
+            "hard_limit": hard_limit,
+            "has_stress_test": bool(current.get("has_stress_test")),
+            "stress_source_run_id": current.get("stress_source_run_id"),
+        }
 
     def _trash_conn(
         self,
@@ -2084,6 +2185,17 @@ class IdentityStore:
         with self.engine.begin() as conn:
             self._audit_conn(conn, user.id if user else None, action, "REQUEST",
                              details.get("request_id"), details)
+
+    def record_audit_event(
+        self,
+        actor_user_id: Optional[str],
+        action: str,
+        target_type: Optional[str],
+        target_id: Optional[str],
+        details: Dict[str, Any],
+    ) -> None:
+        with self.engine.begin() as conn:
+            self._audit_conn(conn, actor_user_id, action, target_type, target_id, details)
 
     @staticmethod
     def _audit_conn(

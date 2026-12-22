@@ -2964,12 +2964,65 @@ function WorkspaceApp({
   // --- Processing Page ---
   if (status === 'uploading' || status === 'processing') {
     const percent = progress.total > 0 ? Math.round((progress.current / progress.total) * 100) : 0;
+    const isUploadQueued = status === 'processing' && queuePosition > 0;
     return (
-      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0A0A0A' }}>
-        <div style={{ maxWidth: 440, width: '100%', background: '#171717', padding: 32, borderRadius: 12, border: '1px solid #262626', boxShadow: '0 25px 50px rgba(0,0,0,0.5)', textAlign: 'center' }}>
-          <Loader2 size={48} color="#3B82F6" style={{ display: 'block', margin: '0 auto 24px', animation: 'spin 1s linear infinite' }} />
-          <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 16 }}>{status === 'uploading' ? '上傳中...' : '處理中...'}</h2>
-          <div style={{ width: '100%', background: '#333', borderRadius: 999, height: 12, marginBottom: 8, overflow: 'hidden' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', background: '#0A0A0A', padding: 20 }}>
+        <div style={{ maxWidth: 480, width: '100%', background: '#171717', padding: 28, borderRadius: 8, border: `1px solid ${isUploadQueued ? '#a16207' : '#262626'}`, boxShadow: '0 25px 50px rgba(0,0,0,0.55)', textAlign: 'left' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+            <Loader2 size={28} color={isUploadQueued ? '#f59e0b' : '#2563eb'} style={{ flexShrink: 0, animation: 'spin 1s linear infinite' }} />
+            <div style={{ minWidth: 0 }}>
+              <h2 style={{ fontSize: 17, fontWeight: 700, margin: 0, color: '#f5f5f5' }}>
+                {status === 'uploading' ? '正在上傳 3D STEP 模型...' : isUploadQueued ? '模型排隊等待分析算力中...' : '3D STEP 拆件與模型建檔中...'}
+              </h2>
+              <div style={{ fontSize: 12, color: '#a3a3a3', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeJobFilename || file?.name || '未命名 STEP 模型'}
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              padding: '9px 12px',
+              marginBottom: 14,
+              borderRadius: 5,
+              background: isUploadQueued ? '#262112' : '#111827',
+              border: `1px solid ${isUploadQueued ? '#a16207' : '#2563eb'}`,
+              color: isUploadQueued ? '#fde68a' : '#bfdbfe',
+              fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <span style={{ fontWeight: 600 }}>
+              {status === 'uploading'
+                ? '傳輸 STEP 檔案至伺服器並檢核雜湊指紋...'
+                : isUploadQueued
+                  ? `伺服器排隊中：第 ${queuePosition} 位（待前序任務釋放自動遞補）`
+                  : (progressMsg || '已取得伺服器算力，正在拆解幾何與產生縮圖...')}
+            </span>
+            <span style={{ fontSize: 11, color: '#a3a3a3', whiteSpace: 'nowrap' }}>
+              Worker 上限 {analysisWorkerLimit}
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14, fontSize: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 9px', background: '#121212', border: `1px solid ${status === 'processing' ? '#15803d' : '#2563eb'}`, borderRadius: 4, color: status === 'processing' ? '#86efac' : '#e5e5e5' }}>
+              <span style={{ fontWeight: 700 }}>{status === 'processing' ? '✓' : '1.'}</span>
+              <span>上傳 STEP 檔案與指紋檢核</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 9px', background: '#121212', border: `1px solid ${status === 'uploading' ? '#262626' : isUploadQueued ? '#a16207' : '#15803d'}`, borderRadius: 4, color: status === 'uploading' ? '#737373' : isUploadQueued ? '#fde68a' : '#86efac' }}>
+              <span style={{ fontWeight: 700 }}>{status === 'processing' && !isUploadQueued ? '✓' : '2.'}</span>
+              <span>{isUploadQueued ? `排隊等待伺服器分析席次（第 ${queuePosition} 位）` : '取得伺服器分析席次'}</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 9px', background: '#121212', border: `1px solid ${status === 'processing' && !isUploadQueued ? '#2563eb' : '#262626'}`, borderRadius: 4, color: status === 'processing' && !isUploadQueued ? '#bfdbfe' : '#737373' }}>
+              <span style={{ fontWeight: 700 }}>3.</span>
+              <span>3D 零件樹拆解、STL 網格與縮圖建檔（{progress.total > 0 ? `${progress.current}/${progress.total}` : `${percent}%`}）</span>
+            </div>
+          </div>
+
+          <div style={{ width: '100%', background: '#262626', borderRadius: 4, height: 8, marginBottom: 8, overflow: 'hidden' }}>
             <div style={{ 
               backgroundColor: '#3B82F6', 
               height: 12, 
@@ -2978,26 +3031,43 @@ function WorkspaceApp({
               width: `${Math.max(2, percent)}%`
             }} />
           </div>
-          <p style={{ fontSize: 13, color: '#888', minHeight: 20 }}>{progressMsg}{dots}</p>
-          {queuePosition > 0 && <p style={{ fontSize: 12, color: '#60a5fa', margin: '4px 0 0' }}>佇列位置：{queuePosition}（CAD 工作數：{analysisWorkerLimit}）</p>}
+          <p style={{ fontSize: 12, color: '#888', minHeight: 18, margin: '4px 0 0' }}>{progressMsg}{dots}</p>
           {logs.length > 0 && (
-            <div style={{ marginTop: 24, textAlign: 'left', background: '#0a0a0a', border: '1px solid #333', borderRadius: 8, padding: 12, height: 160, overflowY: 'auto', fontSize: 12, color: '#aaa', fontFamily: 'monospace' }}>
+            <div style={{ marginTop: 14, textAlign: 'left', background: '#0a0a0a', border: '1px solid #2b2b2b', borderRadius: 6, padding: 10, height: 120, overflowY: 'auto', fontSize: 11, color: '#a3a3a3', fontFamily: 'monospace' }}>
               {logs.map((log, idx) => (
-                <div key={idx} style={{ marginBottom: 4 }}>
-                  <span style={{ color: '#3B82F6', marginRight: 8 }}>[{new Date().toLocaleTimeString()}]</span>
+                <div key={idx} style={{ marginBottom: 3 }}>
+                  <span style={{ color: '#60a5fa', marginRight: 6 }}>[{new Date().toLocaleTimeString()}]</span>
                   {log}
                 </div>
               ))}
               {status === 'processing' && (
-                <div style={{ animation: 'pulse 1.5s infinite', color: '#666', marginTop: 8 }}>_</div>
+                <div style={{ animation: 'pulse 1.5s infinite', color: '#666', marginTop: 4 }}>_</div>
               )}
             </div>
           )}
         </div>
-        <div style={{ position: 'fixed', right: 18, bottom: 18, width: 320, maxWidth: 'calc(100vw - 36px)', padding: 13, background: '#171717', border: '1px solid #2563eb', color: '#ddd', boxShadow: '0 12px 28px rgba(0,0,0,.45)', textAlign: 'left' }}>
-          <div style={{ color: '#60a5fa', fontWeight: 700, fontSize: 12, marginBottom: 5 }}>目前模型工作</div>
-          <div style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{activeJobFilename || '未命名 STEP'}</div>
-          <div style={{ color: '#888', fontSize: 11, marginTop: 5 }}>{queuePosition > 0 ? `等待佇列（第 ${queuePosition} 位）` : `處理進度 ${progress.current}/${progress.total || '-'}`}</div>
+        <div style={{ position: 'fixed', right: 18, bottom: 18, width: 340, maxWidth: 'calc(100vw - 36px)', padding: 13, background: '#171717', border: `1px solid ${isUploadQueued ? '#a16207' : '#2563eb'}`, borderRadius: 6, color: '#e5e5e5', boxShadow: '0 12px 28px rgba(0,0,0,.55)', textAlign: 'left' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+            <span style={{ color: isUploadQueued ? '#fde68a' : '#93c5fd', fontWeight: 700, fontSize: 12 }}>
+              STEP 模型上傳與建檔佇列
+            </span>
+            <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 4, background: isUploadQueued ? '#451a03' : '#172554', border: `1px solid ${isUploadQueued ? '#d97706' : '#2563eb'}`, color: isUploadQueued ? '#fde68a' : '#bfdbfe' }}>
+              {status === 'uploading' ? '檔案上傳中' : isUploadQueued ? `排隊中 #${queuePosition}` : '執行中'}
+            </span>
+          </div>
+          <div style={{ fontSize: 12, color: '#f5f5f5', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {activeJobFilename || file?.name || '未命名 STEP'}
+          </div>
+          <div style={{ color: isUploadQueued ? '#fbbf24' : '#a3a3a3', fontSize: 11, marginTop: 5, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+            <span>
+              {status === 'uploading'
+                ? '傳送模型至伺服器...'
+                : isUploadQueued
+                  ? `等待順位：第 ${queuePosition} 位`
+                  : `拆件進度 ${progress.current}/${progress.total || '-'}`}
+            </span>
+            <span style={{ color: '#737373' }}>Worker 上限 {analysisWorkerLimit}</span>
+          </div>
         </div>
         <style>{`
           @keyframes spin { to { transform: rotate(360deg); } }

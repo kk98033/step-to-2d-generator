@@ -5,8 +5,8 @@ import { OrbitControls } from '@react-three/drei';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import {
-  AlertCircle, ArrowLeft, Box, CheckCircle2, FileText,
-  Loader2, Play, RefreshCw, Search, Settings2,
+  AlertCircle, ArrowLeft, Box, CheckCircle2, Download, ExternalLink, FileText,
+  Image as ImageIcon, Loader2, Play, RefreshCw, Search, Settings2,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
 
@@ -97,17 +97,18 @@ export default function AdminOperationReplayPage() {
 
   useEffect(() => {
     if (!job?.job_id || !['queued', 'processing', 'finalizing'].includes(job.status)) return;
+    const pollUrl = job.poll_url || `/api/annotation/jobs/${job.job_id}`;
     const timer = window.setInterval(async () => {
       try {
-        const response = await axios.get(`${API_BASE}/api/annotation/jobs/${job.job_id}`);
-        setJob(response.data);
+        const response = await axios.get(`${API_BASE}${pollUrl}`);
+        setJob({ ...response.data, poll_url: pollUrl });
       } catch (reason) {
         setError(apiErrorMessage(reason, '重跑狀態讀取失敗'));
         window.clearInterval(timer);
       }
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [job?.job_id, job?.status]);
+  }, [job?.job_id, job?.status, job?.poll_url]);
 
   const records = data?.request?.feature_records || [];
   const filteredRecords = useMemo(() => {
@@ -137,6 +138,13 @@ export default function AdminOperationReplayPage() {
 
   const runtime = data?.runtime || {};
   const model = data?.model || {};
+  const v3Ctx = data?.v3_context || null;
+  const refDrawing = data?.reference_drawing || null;
+  const outputFiles = data?.output_files || {};
+  const generatedPreviewUrl = outputFiles.svg_dark_url || outputFiles.svg_url || outputFiles.svg || outputFiles.png_dark_url || outputFiles.png_url || null;
+  const replayResult = job?.result || null;
+  const replayPreviewUrl = replayResult?.svg_dark_url || replayResult?.svg_url || replayResult?.files?.svg_dark || replayResult?.files?.svg || null;
+  const isV3Engine = data?.request?.candidate_engine === 'v3_aag';
   const replayTerminal = job && ['completed', 'error'].includes(job.status);
   return <div style={{ minHeight: '100%', background: '#101010', color: '#e5e5e5' }}>
     <header style={{ height: 58, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 22px', background: '#171717', borderBottom: '1px solid #303030' }}>
@@ -144,14 +152,113 @@ export default function AdminOperationReplayPage() {
       <a href="/admin/logs" style={{ ...buttonStyle, background: '#262626', borderColor: '#444', textDecoration: 'none' }}><ArrowLeft size={15} />返回系統紀錄</a>
     </header>
     <main style={{ maxWidth: 1500, margin: '0 auto', padding: 24 }}>
-      {error && <div style={{ ...panelStyle, borderColor: '#7f1d1d', color: '#fecaca' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{error}</div>}
+      {error && <div style={{ ...panelStyle, borderColor: '#7f1d1d', color: '#fecaca', marginBottom: 16 }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />{error}</div>}
       {!data ? <div style={panelStyle}><Loader2 size={18} className="animate-spin" /> 正在載入重現資料</div> : <>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 12, marginBottom: 16 }}>
           <Summary label="原始狀態" value={data.status} tone={data.status === 'error' ? '#fca5a5' : '#86efac'} />
-          <Summary label="模型／零件" value={`${model.model_id} / ${model.part_id}`} />
-          <Summary label="選取規則" value={`${data.request.enabled_feature_record_count} / ${data.request.feature_record_count}`} />
-          <Summary label="引擎" value={data.request.candidate_engine} />
+          <Summary label="模型／零件" value={`${model.model_id} / ${model.part_name || model.part_id}`} />
+          <Summary label="選取特徵／規則" value={`${data.request.enabled_feature_record_count} / ${data.request.feature_record_count}`} />
+          <Summary label="繪圖引擎" value={isV3Engine ? `V5.8 AAG (${v3Ctx?.engine_version || runtime.engine_version || '最新版'})` : data.request.candidate_engine} />
         </div>
+
+        {(refDrawing || generatedPreviewUrl) && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 16, marginBottom: 16 }}>
+            <div style={panelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                    <ImageIcon size={16} color="#60a5fa" />
+                    <span>比對抓到的參考 2D 圖面</span>
+                  </div>
+                  <div style={{ ...subStyle, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {refDrawing?.drawing_file
+                      ? `${refDrawing.drawing_file}${refDrawing.similarity != null ? ` · 相似度 ${Math.round(Number(refDrawing.similarity) * (Number(refDrawing.similarity) <= 1 ? 100 : 1))}%` : ''}${refDrawing.source ? ` · ${refDrawing.source}` : ''}`
+                      : '此筆任務未套用公司／歷史參考圖面'}
+                  </div>
+                </div>
+                {refDrawing?.preview_url && (
+                  <a href={`${API_BASE}${refDrawing.preview_url}`} target="_blank" rel="noreferrer" style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, background: '#262626', borderColor: '#404040', textDecoration: 'none', flexShrink: 0 }}>
+                    <ExternalLink size={13} />原圖全頁
+                  </a>
+                )}
+              </div>
+              <div style={{ height: 320, background: '#0a0a0a', border: '1px solid #2b2b2b', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                {refDrawing?.preview_url ? (
+                  <img
+                    src={`${API_BASE}${refDrawing.preview_url}`}
+                    alt={refDrawing.drawing_file || '參考 2D 圖面'}
+                    style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <span style={{ color: '#737373', fontSize: 12 }}>無參考 2D 原圖紀錄</span>
+                )}
+              </div>
+            </div>
+
+            <div style={panelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 14, fontWeight: 700, color: '#f5f5f5' }}>
+                    <FileText size={16} color="#4ade80" />
+                    <span>當次生成的 2D 工程圖</span>
+                  </div>
+                  <div style={subStyle}>
+                    {v3Ctx
+                      ? `比例 ${v3Ctx.paper_scale_label || '自動'} · 視圖 ${(v3Ctx.rendered_views || []).join('/') || '—'}${v3Ctx.gates_passed_count != null ? ` · QA ${v3Ctx.gates_passed_count}/${v3Ctx.gates_total || 14}` : ''}`
+                      : '歷史出圖成品預覽'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  {(outputFiles.dxf || outputFiles.dxf_modelspace) && (
+                    <a href={`${API_BASE}${outputFiles.dxf || outputFiles.dxf_modelspace}`} download style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, textDecoration: 'none' }}>
+                      <Download size={13} />DXF
+                    </a>
+                  )}
+                  {outputFiles.pdf && (
+                    <a href={`${API_BASE}${outputFiles.pdf}`} target="_blank" rel="noreferrer" style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, background: '#262626', borderColor: '#404040', textDecoration: 'none' }}>
+                      PDF
+                    </a>
+                  )}
+                </div>
+              </div>
+              <div style={{ height: 320, background: '#0a0a0a', border: '1px solid #2b2b2b', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+                {generatedPreviewUrl ? (
+                  <img
+                    src={`${API_BASE}${generatedPreviewUrl}`}
+                    alt="生成 2D 工程圖"
+                    style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+                  />
+                ) : (
+                  <span style={{ color: '#737373', fontSize: 12 }}>此筆紀錄無 2D 預覽圖（可能於生成階段失敗）</span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {replayPreviewUrl && (
+          <div style={{ ...panelStyle, borderColor: '#1d4ed8', marginBottom: 16 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div>
+                <strong style={{ color: '#93c5fd', fontSize: 14 }}>目前版本隔離重跑產出 2D 工程圖（即時比對）</strong>
+                <div style={subStyle}>
+                  比例 {replayResult?.paper_scale_label || '自動'} · 視圖 {(replayResult?.rendered_views || []).join('/') || '—'} · 不覆蓋原檔且不寫入學習庫
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {replayResult?.files?.dxf && (
+                  <a href={`${API_BASE}${replayResult.files.dxf}`} download style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, textDecoration: 'none' }}>
+                    <Download size={13} />下載重跑 DXF
+                  </a>
+                )}
+              </div>
+            </div>
+            <div style={{ height: 340, background: '#0a0a0a', border: '1px solid #1e3a8a', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+              <img src={`${API_BASE}${replayPreviewUrl}`} alt="隔離重跑 2D 工程圖" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+            </div>
+          </div>
+        )}
+
         <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.25fr) minmax(390px, .75fr)', gap: 16 }}>
           <div><ModelPanel url={model.preview_url} selected={selected} />
             <div style={{ ...panelStyle, marginTop: 16 }}><h3 style={{ marginTop: 0 }}><Settings2 size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始輸入與版本指紋</h3>
@@ -159,12 +266,18 @@ export default function AdminOperationReplayPage() {
                 ['STEP SHA-256', model.sha256 || '舊紀錄未保存'], ['STEP 大小', model.size_bytes ? `${Math.round(model.size_bytes / 1024)} KB` : '—'],
                 ['Git commit', runtime.git_commit || '舊紀錄未保存'], ['Python', runtime.python || '—'],
                 ['半剖視圖', data.request.include_half_section ? '啟用' : '停用'], ['Request hash', data.request.request_hash || '—'],
+                ...(v3Ctx ? [
+                  ['參考原圖', v3Ctx.reference_drawing_file || '未指定'],
+                  ['材質／製程', v3Ctx.material_process || 'UNSPECIFIED'],
+                  ['啟用視圖', (v3Ctx.enabled_views || []).join(', ') || '自動決定'],
+                  ['圖紙比例', v3Ctx.paper_scale_label || '自動'],
+                ] : []),
               ]} />
             </div>
-            {data.failure && <div style={{ ...panelStyle, borderColor: '#7f1d1d' }}><h3 style={{ marginTop: 0, color: '#fca5a5' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始錯誤</h3><strong>{data.failure.error_type}</strong><div style={{ marginTop: 7, color: '#fecaca' }}>{data.failure.full_error || data.failure.public_error}</div><pre style={preStyle}>{data.failure.traceback}</pre></div>}
+            {data.failure && <div style={{ ...panelStyle, borderColor: '#7f1d1d', marginTop: 16 }}><h3 style={{ marginTop: 0, color: '#fca5a5' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始錯誤</h3><strong>{data.failure.error_type}</strong><div style={{ marginTop: 7, color: '#fecaca' }}>{data.failure.full_error || data.failure.public_error}</div><pre style={preStyle}>{data.failure.traceback}</pre></div>}
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={panelStyle}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}><div><strong>隔離重跑</strong><div style={subStyle}>使用目前版本；不覆蓋、不學習</div></div><button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? '建立中' : '建立重現副本'}</button></div>
+            <div style={panelStyle}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}><div><strong>隔離重跑{isV3Engine ? '（V5.8 子行程）' : ''}</strong><div style={subStyle}>使用目前版本；不覆蓋、不學習</div></div><button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? '建立中' : '建立重現副本'}</button></div>
               {!data.replay_available && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: 10 }}>完整輸入或原始模型已不存在，僅能檢視紀錄。</div>}
               {job && <div style={{ marginTop: 14, borderTop: '1px solid #333', paddingTop: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', border: '1px solid #333', marginBottom: 10 }}>
@@ -172,11 +285,11 @@ export default function AdminOperationReplayPage() {
                   <div style={{ padding: 9 }}><div style={subStyle}>目前版本重跑</div><strong style={{ color: job.status === 'error' ? '#fca5a5' : job.status === 'completed' ? '#86efac' : '#e5e5e5' }}>{job.status}</strong></div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>{['queued','processing','finalizing'].includes(job.status) ? <Loader2 size={15} className="animate-spin" /> : job.status === 'completed' ? <CheckCircle2 size={15} color="#86efac" /> : <AlertCircle size={15} color="#fca5a5" />}<strong>{job.message || job.error || job.status}</strong></div>
-                {replayTerminal && job.job_id && <a href={`/admin/operations/${job.result?.operation_id || job.job_id}`} style={{ ...buttonStyle, display: 'inline-flex', marginTop: 10, textDecoration: 'none' }}><RefreshCw size={14} />開啟重跑結果</a>}
+                {replayTerminal && (job.operation_id || job.result?.operation_id || job.job_id) && <a href={`/admin/operations/${encodeURIComponent(job.result?.operation_id || job.operation_id || job.job_id)}`} style={{ ...buttonStyle, display: 'inline-flex', marginTop: 10, textDecoration: 'none' }}><RefreshCw size={14} />開啟重跑稽核紀錄</a>}
               </div>}
             </div>
-            <div style={{ ...panelStyle, padding: 12 }}><div style={{ position: 'relative' }}><Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#737373' }} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋規則、語意或特徵" style={{ ...fieldStyle, paddingLeft: 34 }} /></div><label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, color: '#a3a3a3', fontSize: 12 }}><input type="checkbox" checked={enabledOnly} onChange={event => setEnabledOnly(event.target.checked)} />只顯示當時啟用的規則</label></div>
-            <div style={{ maxHeight: 390, overflowY: 'auto', paddingRight: 6 }}>{filteredRecords.map((record: any, index: number) => <button key={record.rule_id || record.id || index} onClick={() => setSelected(record)} style={{ ...rowButtonStyle, borderColor: selected === record ? '#2563eb' : '#303030' }}><div><strong>{record.name || record.rule_id || record.id}</strong><div style={subStyle}>{record.category || record.feature_family || '未分類'} · {record.preferred_view || '未指定視圖'}</div></div><span style={{ color: record.enabled ? '#86efac' : '#737373', fontSize: 11 }}>{record.enabled ? '啟用' : '停用'}</span></button>)}</div>
+            <div style={{ ...panelStyle, padding: 12, marginTop: 12 }}><div style={{ position: 'relative' }}><Search size={15} style={{ position: 'absolute', left: 11, top: 11, color: '#737373' }} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜尋規則、語意或特徵" style={{ ...fieldStyle, paddingLeft: 34 }} /></div><label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10, color: '#a3a3a3', fontSize: 12 }}><input type="checkbox" checked={enabledOnly} onChange={event => setEnabledOnly(event.target.checked)} />只顯示當時啟用的規則</label></div>
+            <div style={{ maxHeight: 390, overflowY: 'auto', paddingRight: 6, marginTop: 10 }}>{filteredRecords.map((record: any, index: number) => <button key={record.rule_id || record.id || index} onClick={() => setSelected(record)} style={{ ...rowButtonStyle, borderColor: selected === record ? '#2563eb' : '#303030' }}><div><strong>{record.name || record.rule_id || record.id}</strong><div style={subStyle}>{record.category || record.feature_family || '未分類'} · {record.preferred_view || '未指定視圖'}{record.nominal_value != null ? ` · ${record.nominal_value}` : ''}</div></div><span style={{ color: record.enabled ? '#86efac' : '#737373', fontSize: 11 }}>{record.enabled ? '啟用' : '停用'}</span></button>)}</div>
             {selected && <div style={{ ...panelStyle, marginTop: 12 }}><h3 style={{ marginTop: 0, fontSize: 15 }}><FileText size={15} style={{ verticalAlign: -3, marginRight: 6 }} />選取規則完整參數</h3><pre style={{ ...preStyle, maxHeight: 330 }}>{JSON.stringify(selected, null, 2)}</pre></div>}
           </div>
         </div>

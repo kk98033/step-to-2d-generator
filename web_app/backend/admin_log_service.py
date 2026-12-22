@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote
 
-from auto_2d_drawing.config import OUTPUT_DIR
+from auto_2d_drawing.config import MODELS_DIR, OUTPUT_DIR
 
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9-]{8,80}$")
@@ -38,15 +38,21 @@ def _find_operation_path(root: Path, operation_id: str) -> Optional[Path]:
     return max(matches, key=lambda item: item.stat().st_mtime_ns) if matches else None
 
 
-def _safe_diagnostic_path(root: Path, value: Any) -> Optional[Path]:
+def _safe_diagnostic_path(root: Path, value: Any, extra_roots: Optional[Iterable[Path]] = None) -> Optional[Path]:
     if not value:
         return None
+    allowed = [root.resolve(), *(Path(item).resolve() for item in (extra_roots or ()))]
     try:
         candidate = Path(str(value)).resolve()
-        candidate.relative_to(root.resolve())
-    except (OSError, ValueError):
+    except OSError:
         return None
-    return candidate if candidate.is_file() else None
+    for base in allowed:
+        try:
+            candidate.relative_to(base)
+            return candidate if candidate.is_file() else None
+        except ValueError:
+            continue
+    return None
 
 
 def _read_gzip_json(path: Path) -> Dict[str, Any]:
@@ -86,6 +92,8 @@ def _summary(path: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
         "model_id": request.get("model_id"),
         "part_id": request.get("part_id"),
         "candidate_engine": request.get("candidate_engine"),
+        "engine_version": request.get("engine_version") or (payload.get("reproduction") or {}).get("runtime", {}).get("engine_version"),
+        "reference_drawing_file": request.get("reference_drawing_file") or (request.get("reference_drawing") or {}).get("drawing_file"),
         "include_half_section": bool(request.get("include_half_section")),
         "feature_record_count": len(records) if isinstance(records, list) else 0,
         "worker_pid": execution.get("worker_pid"),
@@ -238,9 +246,14 @@ def get_operation_reproduction(
         else None
     )
     reproduction = audit.get("reproduction") or {}
+    execution = audit.get("execution") or {}
     model_fingerprint = snapshot.get("model") or reproduction.get("model") or {}
     runtime = snapshot.get("runtime") or reproduction.get("runtime") or {}
-    step_path = _safe_diagnostic_path(root, worker_request.get("step_path"))
+    step_path = _safe_diagnostic_path(
+        root,
+        worker_request.get("step_path") or (worker_request.get("v3_params") or {}).get("stp_path"),
+        extra_roots=[Path(MODELS_DIR)],
+    )
     if step_path and not model_fingerprint:
         stat = step_path.stat()
         model_fingerprint = {
@@ -249,7 +262,45 @@ def get_operation_reproduction(
             "mtime_ns": stat.st_mtime_ns,
             "fingerprint_derived_from_current_file": True,
         }
-    replay_available = bool(worker_request and model_id and part_id and step_path)
+    candidate_engine = request.get("candidate_engine") or worker_request.get("candidate_engine") or "legacy_smart"
+    ref_drawing = (
+        request.get("reference_drawing")
+        or worker_request.get("reference_drawing")
+        or (
+            {
+                "drawing_file": request.get("reference_drawing_file"),
+                "preview_url": f"/api/v3/reference-drawing/{quote(str(request.get('reference_drawing_file')), safe='')}",
+            }
+            if request.get("reference_drawing_file")
+            else None
+        )
+    )
+    v3_context = (
+        {
+            "engine_version": request.get("engine_version") or runtime.get("engine_version"),
+            "material_process": request.get("material_process"),
+            "render_theme": request.get("render_theme") or "dark",
+            "enabled_views": request.get("enabled_views") or [],
+            "rendered_views": execution.get("rendered_views") or [],
+            "paper_scale_label": execution.get("paper_scale_label") or "",
+            "gates_passed_count": execution.get("gates_passed_count"),
+            "gates_total": execution.get("gates_total"),
+            "dimension_count": execution.get("dimension_count") or len(records),
+            "customer_id": request.get("customer_id"),
+            "reference_drawing_file": (ref_drawing or {}).get("drawing_file") or request.get("reference_drawing_file"),
+        }
+        if candidate_engine == "v3_aag"
+        else None
+    )
+    replay_available = bool(
+        model_id
+        and part_id
+        and step_path
+        and (
+            (candidate_engine == "v3_aag" and isinstance(worker_request.get("v3_params"), dict))
+            or bool(worker_request)
+        )
+    )
     return {
         "operation_id": operation_id,
         "status": audit.get("status"),
@@ -260,11 +311,12 @@ def get_operation_reproduction(
         "model": {
             "model_id": model_id,
             "part_id": part_id,
+            "part_name": request.get("part_name") or part_id,
             "preview_url": model_preview_url,
             **model_fingerprint,
         },
         "request": {
-            "candidate_engine": request.get("candidate_engine") or worker_request.get("candidate_engine") or "legacy_smart",
+            "candidate_engine": candidate_engine,
             "include_half_section": bool(request.get("include_half_section") or worker_request.get("include_half_section")),
             "part_category": request.get("part_category"),
             "product_family": request.get("product_family"),
@@ -275,11 +327,13 @@ def get_operation_reproduction(
             "enabled_feature_record_count": enabled_count,
             "feature_records": records,
         },
+        "reference_drawing": ref_drawing,
+        "v3_context": v3_context,
         "runtime": runtime,
         "events": audit.get("events") or [],
         "failure": audit.get("failure"),
-        "output_files": (audit.get("execution") or {}).get("output_files") or {},
-        "source_operation_id": (audit.get("reproduction") or {}).get("source_operation_id"),
+        "output_files": execution.get("output_files") or {},
+        "source_operation_id": reproduction.get("source_operation_id"),
         "replay_available": replay_available,
         "model_binary_included": False,
     }

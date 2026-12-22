@@ -436,3 +436,31 @@ class StressTestService:
         if not path.is_file():
             raise ValueError('壓測尚未產生報告。')
         return select_capacity(json.loads(path.read_text(encoding='utf-8')), mode)
+
+    def latest_verified_capacity_limits(self) -> Optional[dict[str, Any]]:
+        """Return max verified analysis & annotation concurrency from the newest completed stress test."""
+        for run in self.list_runs(limit=30):
+            if run.get("status") != "completed":
+                continue
+            options = run.get("capacity_application") or {}
+            peak = options.get("verified_peak") or {}
+            rec = options.get("recommendation") or {}
+            chosen = peak if peak.get("available") else (rec if rec.get("available") else None)
+            if not chosen:
+                continue
+            ann = chosen.get("annotation_max_concurrency")
+            ana = chosen.get("analysis_max_concurrency")
+            if ann is None and ana is None:
+                continue
+            rec_ana = rec.get("analysis_max_concurrency")
+            rec_ann = rec.get("annotation_max_concurrency")
+            eff_ann = int(ann if ann is not None else (rec_ann if rec_ann is not None else 1))
+            eff_ana = int(ana if ana is not None else (rec_ana if rec_ana is not None else 1))
+            return {
+                "has_stress_test": True,
+                "analysis_hard_limit": max(1, eff_ana),
+                "annotation_hard_limit": max(1, eff_ann),
+                "source_run_id": run.get("run_id"),
+                "tested_at": run.get("requested_at") or (run.get("report") or {}).get("generated_at"),
+            }
+        return None

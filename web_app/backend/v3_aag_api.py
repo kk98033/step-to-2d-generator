@@ -12,18 +12,24 @@ Key production invariants:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import re
 import shutil
+import subprocess
+import sys
 import threading
+import time
+import traceback
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -39,9 +45,11 @@ from drawing_v3_aag import (
 from web_app.backend.account_api import require_user
 from web_app.backend.identity_store import CurrentUser
 from web_app.backend.v3_isolated_worker import (
+    IsolatedWorkerCancelledError,
     IsolatedWorkerCrashError,
     is_subprocess_isolation_enabled,
     run_isolated_v3_job,
+    terminate_isolated_job,
 )
 
 router = APIRouter(prefix="/api/v3", tags=["v3-aag"])
@@ -66,6 +74,7 @@ class V3RuntimeBridge:
     reject_heavy_fn: Callable[[], None]
     assert_model_access_fn: Callable[[CurrentUser, str], None]
     resolve_step_fn: Callable[[str, str], Path]
+    audit_event_fn: Optional[Callable[[Optional[str], str, Optional[str], Optional[str], Dict[str, Any]], None]] = None
 
 
 _bridge: Optional[V3RuntimeBridge] = None
@@ -76,6 +85,9 @@ _v3_jobs_lock = threading.RLock()
 _v3_active_jobs: Dict[str, Dict[str, Any]] = {}
 _v3_render_jobs: Dict[str, Dict[str, Any]] = {}
 _v3_analysis_jobs: Dict[str, Dict[str, Any]] = {}
+_v3_job_cancels: Dict[str, tuple[threading.Event, str]] = {}
+_v3_watchdog_started = False
+_v3_git_commit_cache: Optional[str] = None
 _v3_render_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="v3-render")
 _v3_analysis_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="v3-analysis")
 _V3_ACTIVE_RENDER_STATUSES = ("queued", "processing", "finalizing")
@@ -116,6 +128,428 @@ def configure_v3_runtime_bridge(bridge: V3RuntimeBridge) -> None:
             personal_db_path=personal_db,
             historical_db_path=hist_db,
         )
+    _ensure_v3_watchdog_started()
+
+
+def _emit_v3_audit(
+    actor_user_id: Optional[str],
+    action: str,
+    target_type: Optional[str],
+    target_id: Optional[str],
+    details: Dict[str, Any],
+) -> None:
+    bridge = _bridge
+    if bridge is None or bridge.audit_event_fn is None:
+        return
+    try:
+        bridge.audit_event_fn(actor_user_id, action, target_type, target_id, details)
+    except Exception:
+        pass
+
+
+def _get_cancel_event(job_id: str) -> threading.Event:
+    with _v3_jobs_lock:
+        entry = _v3_job_cancels.get(job_id)
+        if entry is None:
+            ev = threading.Event()
+            _v3_job_cancels[job_id] = (ev, "")
+            return ev
+        return entry[0]
+
+
+def _get_cancel_reason(job_id: str) -> str:
+    with _v3_jobs_lock:
+        entry = _v3_job_cancels.get(job_id)
+        return entry[1] if entry else ""
+
+
+def _set_job_cancelled(
+    job_id: str,
+    reason: str,
+    *,
+    stage: str = "cancelled",
+    watchdog_released: bool = False,
+) -> bool:
+    """Mark a queued or running V3 analysis/render job as cancelled and kill its child process."""
+    matched = False
+    with _v3_jobs_lock:
+        entry = _v3_job_cancels.get(job_id)
+        if entry is None:
+            ev = threading.Event()
+            ev.set()
+            _v3_job_cancels[job_id] = (ev, reason)
+        else:
+            ev, _ = entry
+            ev.set()
+            _v3_job_cancels[job_id] = (ev, reason)
+
+        done_at = _utc_iso()
+        for store_dict in (_v3_analysis_jobs, _v3_render_jobs):
+            job = store_dict.get(job_id)
+            if job is not None and job.get("status") in _V3_ACTIVE_RENDER_STATUSES:
+                matched = True
+                job.update(
+                    status="error",
+                    stage=stage,
+                    progress=1.0,
+                    error=reason,
+                    message=reason,
+                    watchdog_released=bool(watchdog_released),
+                    cancelled=True,
+                    completed_at=done_at,
+                )
+        if matched:
+            _v3_active_jobs.pop(job_id, None)
+    terminate_isolated_job(job_id)
+    return matched
+
+
+def _acquire_slot_cancellable(slots: Any, capacity_fn: Callable[[], int], cancel_event: threading.Event, job_id: str) -> None:
+    """Wait for a dynamic capacity slot while checking cancellation every 0.25s."""
+    while True:
+        if cancel_event.is_set():
+            raise IsolatedWorkerCancelledError(_get_cancel_reason(job_id) or "背景排隊任務已取消並釋放資源。")
+        if slots.acquire(capacity_fn, blocking=False):
+            return
+        cancel_event.wait(timeout=0.25)
+
+
+def cancel_user_v3_jobs(
+    user_id: str,
+    reason: str,
+    *,
+    audit_action: str = "CAD_JOB_CANCELLED_BY_AUTH",
+) -> int:
+    """Cancel all queued/running V3 analysis & render jobs for ``user_id`` and terminate subprocesses."""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return 0
+    targets: List[tuple[str, Dict[str, Any]]] = []
+    with _v3_jobs_lock:
+        for store_dict in (_v3_analysis_jobs, _v3_render_jobs):
+            for jid, item in store_dict.items():
+                if str(item.get("owner_user_id") or "") == uid and item.get("status") in _V3_ACTIVE_RENDER_STATUSES:
+                    targets.append((jid, dict(item)))
+    cancelled_ids: List[str] = []
+    for jid, _ in targets:
+        if _set_job_cancelled(jid, reason, stage="cancelled", watchdog_released=False):
+            cancelled_ids.append(jid)
+    if cancelled_ids:
+        _emit_v3_audit(
+            uid,
+            audit_action,
+            "USER",
+            uid,
+            {
+                "cancelled_count": len(cancelled_ids),
+                "cancelled_job_ids": cancelled_ids,
+                "reason": reason,
+            },
+        )
+    return len(cancelled_ids)
+
+
+def _parse_iso_ts(raw: Optional[str]) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def run_v3_watchdog_sweep(
+    *,
+    analysis_max_sec: Optional[float] = None,
+    render_max_sec: Optional[float] = None,
+    queue_max_sec: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """Inspect all active/queued V3 jobs and force-release stuck or timed-out processes."""
+    now_ts = time.time()
+    eff_ana_sec = float(
+        analysis_max_sec
+        if analysis_max_sec is not None
+        else max(60, int(os.environ.get("CAD_V3_ANALYSIS_WATCHDOG_SEC", "360") or 360))
+    )
+    eff_ren_sec = float(
+        render_max_sec
+        if render_max_sec is not None
+        else max(60, int(os.environ.get("CAD_V3_RENDER_WATCHDOG_SEC", "480") or 480))
+    )
+    eff_q_sec = float(
+        queue_max_sec
+        if queue_max_sec is not None
+        else max(120, int(os.environ.get("CAD_V3_QUEUE_STALE_SEC", "1800") or 1800))
+    )
+
+    to_release: List[Dict[str, Any]] = []
+    with _v3_jobs_lock:
+        for kind, store_dict, max_run in (
+            ("analysis", _v3_analysis_jobs, eff_ana_sec),
+            ("annotation", _v3_render_jobs, eff_ren_sec),
+        ):
+            for jid, item in list(store_dict.items()):
+                st = item.get("status")
+                if st not in _V3_ACTIVE_RENDER_STATUSES:
+                    continue
+                if st == "queued":
+                    created_ts = _parse_iso_ts(item.get("created_at"))
+                    if created_ts is not None and (now_ts - created_ts) > eff_q_sec:
+                        to_release.append({
+                            "job_id": jid,
+                            "kind": kind,
+                            "owner_user_id": item.get("owner_user_id"),
+                            "model_id": item.get("model_id"),
+                            "part_id": item.get("part_id"),
+                            "elapsed_seconds": round(now_ts - created_ts, 1),
+                            "reason": f"排隊等待已超過 {int(eff_q_sec)} 秒未取得算力，系統看門狗已自動取消並通知釋放，請重新操作。",
+                        })
+                else:
+                    started_ts = _parse_iso_ts(item.get("started_at")) or _parse_iso_ts(item.get("created_at"))
+                    if started_ts is not None and (now_ts - started_ts) > max_run:
+                        to_release.append({
+                            "job_id": jid,
+                            "kind": kind,
+                            "owner_user_id": item.get("owner_user_id"),
+                            "model_id": item.get("model_id"),
+                            "part_id": item.get("part_id"),
+                            "elapsed_seconds": round(now_ts - started_ts, 1),
+                            "reason": f"此任務執行超過 {int(max_run)} 秒疑似卡住或無回應，系統定期巡檢已自動安全終止並釋放伺服器算力，請重試。",
+                        })
+
+    released: List[Dict[str, Any]] = []
+    for entry in to_release:
+        if _set_job_cancelled(
+            entry["job_id"],
+            entry["reason"],
+            stage="timeout",
+            watchdog_released=True,
+        ):
+            released.append(entry)
+            _emit_v3_audit(
+                entry.get("owner_user_id"),
+                "CAD_JOB_WATCHDOG_RELEASED",
+                "CAD_JOB",
+                entry["job_id"],
+                entry,
+            )
+    return released
+
+
+def _ensure_v3_watchdog_started() -> None:
+    global _v3_watchdog_started
+    with _service_lock:
+        if _v3_watchdog_started:
+            return
+        _v3_watchdog_started = True
+
+    interval = max(5, int(os.environ.get("CAD_V3_WATCHDOG_INTERVAL_SEC", "15") or 15))
+
+    def _loop() -> None:
+        while True:
+            time.sleep(interval)
+            try:
+                run_v3_watchdog_sweep()
+            except Exception:
+                pass
+
+    t = threading.Thread(target=_loop, name="v3-job-watchdog", daemon=True)
+    t.start()
+
+
+def _current_git_commit() -> str:
+    global _v3_git_commit_cache
+    if _v3_git_commit_cache is not None:
+        return _v3_git_commit_cache
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(REPO_ROOT),
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).decode("utf-8", errors="replace").strip()
+        _v3_git_commit_cache = out or "unknown"
+    except Exception:
+        _v3_git_commit_cache = "unknown"
+    return _v3_git_commit_cache
+
+
+def _file_sha256_safe(path: Path) -> Optional[str]:
+    try:
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def _write_v3_operation_audit(
+    bridge: V3RuntimeBridge,
+    current_user: CurrentUser,
+    operation_id: str,
+    params: Dict[str, Any],
+    *,
+    status: str,
+    message: str,
+    started_at: Optional[str],
+    completed_at: str,
+    elapsed_seconds: float,
+    result_payload: Optional[Dict[str, Any]] = None,
+    failure: Optional[Dict[str, Any]] = None,
+    source_operation_id: Optional[str] = None,
+) -> Optional[Path]:
+    """Write standardized V5.8 audit JSON + gzipped replay snapshot readable by AdminOperationReplayPage."""
+    try:
+        model_id = str(params.get("model_id") or "")
+        part_id = str(params.get("part_id") or "")
+        if not model_id or not part_id:
+            return None
+        safe_part = re.sub(r"[^A-Za-z0-9._-]+", "_", part_id).strip("_") or "part"
+        audit_dir = bridge.output_root / model_id / "_users" / str(current_user.id) / "_annotation_audit" / safe_part
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        audit_path = audit_dir / f"{stamp}_{operation_id}.json"
+        replay_gz_path = audit_dir / f"{stamp}_{operation_id}_replay.json.gz"
+
+        stp_path = Path(str(params["stp_path"]))
+        stp_stat = stp_path.stat() if stp_path.is_file() else None
+        model_fp = {
+            "sha256": _file_sha256_safe(stp_path) if stp_stat else None,
+            "size_bytes": stp_stat.st_size if stp_stat else None,
+            "mtime_ns": stp_stat.st_mtime_ns if stp_stat else None,
+        }
+        runtime_fp = {
+            "git_commit": _current_git_commit(),
+            "python": sys.version.split()[0],
+            "engine_id": ENGINE_ID,
+            "engine_version": ENGINE_VERSION,
+        }
+
+        selections = list(params.get("selections") or [])
+        feature_records = []
+        for idx, sel in enumerate(selections):
+            if not isinstance(sel, dict):
+                continue
+            feature_records.append({
+                "id": str(sel.get("intent_id") or f"v3_{idx}"),
+                "rule_id": str(sel.get("intent_id") or f"v3_{idx}"),
+                "name": str(sel.get("label") or sel.get("feature_role") or sel.get("category") or sel.get("intent_id") or f"特徵 #{idx + 1}"),
+                "category": str(sel.get("category") or "LINEAR"),
+                "feature_family": str(sel.get("feature_role") or ""),
+                "preferred_view": str(sel.get("preferred_view") or ""),
+                "nominal_value": sel.get("nominal_value"),
+                "tolerance": sel.get("tolerance_spec"),
+                "tolerance_config": sel.get("tolerance_spec"),
+                "pattern_count": sel.get("pattern_count"),
+                "enabled": True,
+            })
+
+        ref_file = str(params.get("reference_drawing_file") or "").strip()
+        ref_meta_in = params.get("reference_drawing_meta") if isinstance(params.get("reference_drawing_meta"), dict) else {}
+        ref_drawing_obj: Optional[Dict[str, Any]] = None
+        if ref_file:
+            ref_drawing_obj = {
+                "drawing_file": ref_file,
+                "similarity": ref_meta_in.get("similarity"),
+                "source": ref_meta_in.get("source") or "company_kb",
+                "title": ref_meta_in.get("title") or "",
+                "preview_url": f"/api/v3/reference-drawing/{quote(ref_file, safe='')}",
+            }
+
+        req_snapshot_clean = {k: v for k, v in params.items() if k != "stp_path"}
+        req_hash = hashlib.sha256(
+            json.dumps(req_snapshot_clean, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+        ).hexdigest()[:16]
+
+        replay_snapshot_payload = {
+            "schema_version": 2,
+            "engine_id": ENGINE_ID,
+            "engine_version": ENGINE_VERSION,
+            "model": model_fp,
+            "runtime": runtime_fp,
+            "worker_request": {
+                "candidate_engine": ENGINE_ID,
+                "model_id": model_id,
+                "part_id": part_id,
+                "step_path": str(stp_path),
+                "include_half_section": bool(params.get("include_section", False)),
+                "feature_records": feature_records,
+                "reference_drawing": ref_drawing_obj,
+                "v3_params": {
+                    **req_snapshot_clean,
+                    "stp_path": str(stp_path),
+                },
+            },
+        }
+        with gzip.open(replay_gz_path, "wt", encoding="utf-8") as gz_fh:
+            json.dump(replay_snapshot_payload, gz_fh, ensure_ascii=False, default=str)
+
+        files_out = dict((result_payload or {}).get("files") or {})
+        if result_payload:
+            for k in ("svg_url", "svg_dark_url", "svg_light_url", "png_url", "png_dark_url"):
+                if result_payload.get(k):
+                    files_out[k] = result_payload[k]
+
+        aud_metrics = (result_payload or {}).get("audit") or {}
+        audit_doc = {
+            "operation_id": operation_id,
+            "status": status,
+            "message": message,
+            "created_at": started_at or completed_at,
+            "started_at": started_at,
+            "completed_at": completed_at,
+            "updated_at": completed_at,
+            "engineer": {
+                "id": str(current_user.id),
+                "display_name": str(getattr(current_user, "display_name", "") or ""),
+                "email": str(getattr(current_user, "email", "") or ""),
+                "role": str(getattr(current_user, "role", "") or ""),
+            },
+            "request": {
+                "model_id": model_id,
+                "part_id": part_id,
+                "part_name": str(params.get("part_name") or part_id),
+                "candidate_engine": ENGINE_ID,
+                "engine_version": ENGINE_VERSION,
+                "include_half_section": bool(params.get("include_section", False)),
+                "material_process": str(params.get("material_process") or "UNSPECIFIED"),
+                "render_theme": str(params.get("render_theme") or "dark"),
+                "enabled_views": list(params.get("enabled_views") or []),
+                "customer_id": params.get("customer_id"),
+                "reference_drawing_file": ref_file,
+                "reference_drawing": ref_drawing_obj,
+                "request_hash": req_hash,
+                "feature_records": feature_records,
+            },
+            "execution": {
+                "worker_elapsed_seconds": round(float(elapsed_seconds), 2),
+                "rendered_views": list((result_payload or {}).get("rendered_views") or []),
+                "paper_scale_label": str((result_payload or {}).get("paper_scale_label") or ""),
+                "gates_passed_count": aud_metrics.get("gates_passed_count"),
+                "gates_total": aud_metrics.get("gates_total"),
+                "dimension_count": aud_metrics.get("dimension_count") or len(feature_records),
+                "output_files": files_out,
+                "diagnostic_files": {
+                    "replay_snapshot": str(replay_gz_path),
+                },
+            },
+            "reproduction": {
+                "model": model_fp,
+                "runtime": runtime_fp,
+                "source_operation_id": source_operation_id,
+            },
+            "failure": failure,
+            "events": [
+                {"at": started_at or completed_at, "event": "V3_RENDER_STARTED", "message": f"啟動 {ENGINE_DISPLAY_NAME} 隔離出圖"},
+                {"at": completed_at, "event": "V3_RENDER_FINISHED" if status == "completed" else "V3_RENDER_FAILED", "message": message},
+            ],
+        }
+        audit_path.write_text(json.dumps(audit_doc, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        return audit_path
+    except Exception:
+        return None
 
 
 def get_v3_service() -> V3EngineService:
@@ -748,6 +1182,8 @@ def _v3_analysis_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]
         "queue_length": qlen,
         "worker_limit": cap,
         "cache_hit": bool(job.get("cache_hit", False)),
+        "watchdog_released": bool(job.get("watchdog_released", False)),
+        "cancelled": bool(job.get("cancelled", False)),
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "completed_at": job.get("completed_at"),
@@ -789,8 +1225,9 @@ def _run_async_v3_analysis_job(
     work_fn: Callable[[], Dict[str, Any]],
 ) -> None:
     acquired = False
+    cancel_ev = _get_cancel_event(job_id)
     try:
-        bridge.analysis_slots.acquire(bridge.analysis_capacity_fn, blocking=True)
+        _acquire_slot_cancellable(bridge.analysis_slots, bridge.analysis_capacity_fn, cancel_ev, job_id)
         acquired = True
         now = _utc_iso()
         running_msg = (
@@ -811,6 +1248,8 @@ def _run_async_v3_analysis_job(
                 _v3_active_jobs[job_id].update(status="processing", started_at=now)
 
         payload = work_fn()
+        if cancel_ev.is_set():
+            raise IsolatedWorkerCancelledError(_get_cancel_reason(job_id) or "背景分析任務已取消並釋放資源。")
         done_at = _utc_iso()
         done_msg = (
             "歷史參考圖規則套用完成"
@@ -825,6 +1264,21 @@ def _run_async_v3_analysis_job(
                     progress=1.0,
                     message=done_msg,
                     result=payload,
+                    completed_at=done_at,
+                )
+    except IsolatedWorkerCancelledError as exc:
+        done_at = _utc_iso()
+        reason = _get_cancel_reason(job_id) or str(exc)
+        with _v3_jobs_lock:
+            if job_id in _v3_analysis_jobs:
+                cur_stage = _v3_analysis_jobs[job_id].get("stage")
+                _v3_analysis_jobs[job_id].update(
+                    status="error",
+                    stage="timeout" if cur_stage == "timeout" else "cancelled",
+                    progress=1.0,
+                    error=reason,
+                    message=reason,
+                    cancelled=True,
                     completed_at=done_at,
                 )
     except Exception as exc:
@@ -844,6 +1298,7 @@ def _run_async_v3_analysis_job(
             bridge.analysis_slots.release()
         with _v3_jobs_lock:
             _v3_active_jobs.pop(job_id, None)
+            _v3_job_cancels.pop(job_id, None)
         _prune_terminal_v3_analysis_jobs()
 
 
@@ -852,6 +1307,9 @@ def _run_v3_isolated_or_direct(
     action: str,
     payload: Dict[str, Any],
     fallback_fn: Callable[[], Dict[str, Any]],
+    *,
+    job_id: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     if not is_subprocess_isolation_enabled():
         return fallback_fn()
@@ -861,6 +1319,8 @@ def _run_v3_isolated_or_direct(
         runs_dir=svc.runs_dir,
         personal_db_path=svc.personal_db_path,
         historical_db_path=svc.historical_db_path,
+        job_id=job_id,
+        cancel_event=cancel_event,
     )
 
 
@@ -894,7 +1354,7 @@ def submit_v3_analyse_job(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
 
-    def _build_payload(*, use_isolation: bool = False) -> Dict[str, Any]:
+    def _build_payload(*, use_isolation: bool = False, job_id_ref: Optional[str] = None) -> Dict[str, Any]:
         if use_isolation:
             result = _run_v3_isolated_or_direct(
                 svc,
@@ -913,6 +1373,8 @@ def submit_v3_analyse_job(
                     reference_source_mode=ref_source_mode,
                     force_refresh=force_refresh,
                 ),
+                job_id=job_id_ref,
+                cancel_event=_get_cancel_event(job_id_ref) if job_id_ref else None,
             )
         else:
             result = svc.load_and_analyse(
@@ -1019,7 +1481,7 @@ def submit_v3_analyse_job(
         job_id,
         bridge,
         "v3_analyse",
-        lambda: _build_payload(use_isolation=True),
+        lambda: _build_payload(use_isolation=True, job_id_ref=job_id),
     )
     return snap_payload
 
@@ -1042,7 +1504,7 @@ def submit_v3_apply_company_job(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
 
-    def _work(*, use_isolation: bool = False) -> Dict[str, Any]:
+    def _work(*, use_isolation: bool = False, job_id_ref: Optional[str] = None) -> Dict[str, Any]:
         if use_isolation:
             return _run_v3_isolated_or_direct(
                 svc,
@@ -1060,6 +1522,8 @@ def submit_v3_apply_company_job(
                     customer_id=customer_id,
                     force_refresh=force_refresh,
                 ),
+                job_id=job_id_ref,
+                cancel_event=_get_cancel_event(job_id_ref) if job_id_ref else None,
             )
         return svc.map_company_drawing_rules(
             stp_path,
@@ -1151,7 +1615,7 @@ def submit_v3_apply_company_job(
         job_id,
         bridge,
         "v3_apply_company_drawing",
-        lambda: _work(use_isolation=True),
+        lambda: _work(use_isolation=True, job_id_ref=job_id),
     )
     return snap_payload
 
@@ -1411,6 +1875,7 @@ def _normalize_render_request(
         "enabled_views": enabled_views,
         "render_theme": render_theme,
         "reference_drawing_file": ref_dwg_file,
+        "reference_drawing_meta": dict(body.get("reference_drawing_meta")) if isinstance(body.get("reference_drawing_meta"), dict) else None,
         "general_tolerance_table": gen_tol_table,
         "approved_process_callouts": approved_callouts,
         "view_alignment_plan": view_alignment_plan,
@@ -1514,63 +1979,98 @@ def _execute_v3_render_payload(
     current_user: CurrentUser,
     params: Dict[str, Any],
     cache_key: str,
+    *,
+    job_id: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
+    is_replay: bool = False,
+    source_operation_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     model_id = params["model_id"]
     part_id = params["part_id"]
+    operation_id = job_id or f"v3op-{uuid.uuid4().hex[:10]}"
     render_id = f"{part_id}_{uuid.uuid4().hex[:8]}"
-    out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
+    if is_replay:
+        out_dir = bridge.output_root / "_v3_aag_runs" / "_admin_replays" / operation_id
+    else:
+        out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    res = _run_v3_isolated_or_direct(
-        svc,
-        "v3_prod_render",
-        {
-            "stp_path": str(params["stp_path"]),
-            "selections": params["selections"],
-            "out_dir": str(out_dir),
-            "part_name": params["part_name"],
-            "profile_id": str(current_user.id),
-            "customer_id": params["customer_id"],
-            "material_process": params["material_process"],
-            "drawing_notes": list(params["drawing_notes"]),
-            "include_section": params["include_section"],
-            "simplified_views": params["simplified_views"],
-            "archive_to_personal": params["archive_to_personal"],
-            "enabled_views": params["enabled_views"],
-            "render_theme": params["render_theme"],
-            "reference_drawing_file": params["reference_drawing_file"],
-            "general_tolerance_table": params["general_tolerance_table"],
-            "approved_process_callouts": params["approved_process_callouts"],
-            "view_alignment_plan": params["view_alignment_plan"],
-            "surface_zone_overrides": params.get("surface_zone_overrides"),
-            "thermal_zone_override": params.get("thermal_zone_override"),
-            "show_datum_symbols": bool(params.get("show_datum_symbols", True)),
-            "show_overlay_circles": bool(params.get("show_overlay_circles", True)),
-        },
-        lambda: svc.render_and_optionally_archive(
-            params["stp_path"],
-            params["selections"],
-            out_dir,
-            part_name=params["part_name"],
-            profile_id=current_user.id,
-            customer_id=params["customer_id"],
-            material_process=params["material_process"],
-            drawing_notes=tuple(params["drawing_notes"]),
-            include_section=params["include_section"],
-            simplified_views=params["simplified_views"],
-            archive_to_personal=params["archive_to_personal"],
-            enabled_views=params["enabled_views"],
-            render_theme=params["render_theme"],
-            reference_drawing_file=params["reference_drawing_file"],
-            general_tolerance_table=params["general_tolerance_table"],
-            approved_process_callouts=params["approved_process_callouts"],
-            view_alignment_plan=params["view_alignment_plan"],
-            surface_zone_overrides=params.get("surface_zone_overrides"),
-            thermal_zone_override=params.get("thermal_zone_override"),
-            show_datum_symbols=bool(params.get("show_datum_symbols", True)),
-            show_overlay_circles=bool(params.get("show_overlay_circles", True)),
-        ),
-    )
+    started_at = _utc_iso()
+    started_mono = time.monotonic()
+    try:
+        res = _run_v3_isolated_or_direct(
+            svc,
+            "v3_prod_render",
+            {
+                "stp_path": str(params["stp_path"]),
+                "selections": params["selections"],
+                "out_dir": str(out_dir),
+                "part_name": params["part_name"],
+                "profile_id": str(current_user.id),
+                "customer_id": params["customer_id"],
+                "material_process": params["material_process"],
+                "drawing_notes": list(params["drawing_notes"]),
+                "include_section": params["include_section"],
+                "simplified_views": params["simplified_views"],
+                "archive_to_personal": False if is_replay else params["archive_to_personal"],
+                "enabled_views": params["enabled_views"],
+                "render_theme": params["render_theme"],
+                "reference_drawing_file": params["reference_drawing_file"],
+                "general_tolerance_table": params["general_tolerance_table"],
+                "approved_process_callouts": params["approved_process_callouts"],
+                "view_alignment_plan": params["view_alignment_plan"],
+                "surface_zone_overrides": params.get("surface_zone_overrides"),
+                "thermal_zone_override": params.get("thermal_zone_override"),
+                "show_datum_symbols": bool(params.get("show_datum_symbols", True)),
+                "show_overlay_circles": bool(params.get("show_overlay_circles", True)),
+            },
+            lambda: svc.render_and_optionally_archive(
+                params["stp_path"],
+                params["selections"],
+                out_dir,
+                part_name=params["part_name"],
+                profile_id=current_user.id,
+                customer_id=params["customer_id"],
+                material_process=params["material_process"],
+                drawing_notes=tuple(params["drawing_notes"]),
+                include_section=params["include_section"],
+                simplified_views=params["simplified_views"],
+                archive_to_personal=False if is_replay else params["archive_to_personal"],
+                enabled_views=params["enabled_views"],
+                render_theme=params["render_theme"],
+                reference_drawing_file=params["reference_drawing_file"],
+                general_tolerance_table=params["general_tolerance_table"],
+                approved_process_callouts=params["approved_process_callouts"],
+                view_alignment_plan=params["view_alignment_plan"],
+                surface_zone_overrides=params.get("surface_zone_overrides"),
+                thermal_zone_override=params.get("thermal_zone_override"),
+                show_datum_symbols=bool(params.get("show_datum_symbols", True)),
+                show_overlay_circles=bool(params.get("show_overlay_circles", True)),
+            ),
+            job_id=job_id,
+            cancel_event=cancel_event,
+        )
+    except Exception as exc:
+        _write_v3_operation_audit(
+            bridge,
+            current_user,
+            operation_id,
+            params,
+            status="error",
+            message=f"V5.8 出圖失敗：{exc}",
+            started_at=started_at,
+            completed_at=_utc_iso(),
+            elapsed_seconds=time.monotonic() - started_mono,
+            result_payload=None,
+            failure={
+                "error_type": type(exc).__name__,
+                "public_error": str(exc),
+                "full_error": str(exc),
+                "traceback": traceback.format_exc(),
+            },
+            source_operation_id=source_operation_id,
+        )
+        raise
 
     files_urls: Dict[str, str] = {}
     for key, fname in (
@@ -1631,9 +2131,10 @@ def _execute_v3_render_payload(
     }
 
     # Auto-save into non-recommending render history whenever valid DXF+SVG outputs exist
-    # (even when advisory QA gates are 13/14 so complex assemblies still get instant cache reuse!)
+    # (skip history write for isolated admin replays!)
     has_valid_output = bool(files_urls.get("dxf")) and bool(svg_url or svg_dark_url)
-    if payload["success"] or has_valid_output:
+    payload["operation_id"] = operation_id
+    if (not is_replay) and (payload["success"] or has_valid_output):
         aud = res.get("audit") or {}
         rel_dir = out_dir.resolve().relative_to(bridge.output_root.resolve()).as_posix()
         req_snapshot = {k: v for k, v in params.items() if k != "stp_path"}
@@ -1662,6 +2163,21 @@ def _execute_v3_render_payload(
         payload["saved_snapshot_id"] = ""
         for pdir in pruned_dirs:
             _safe_remove_render_dir(bridge, pdir)
+
+    _write_v3_operation_audit(
+        bridge,
+        current_user,
+        operation_id,
+        params,
+        status="completed",
+        message="V5.8 隔離重跑完成" if is_replay else "V5.8 工程圖已完成並保存稽核快照",
+        started_at=started_at,
+        completed_at=_utc_iso(),
+        elapsed_seconds=time.monotonic() - started_mono,
+        result_payload=payload,
+        failure=None,
+        source_operation_id=source_operation_id,
+    )
     return payload
 
 
@@ -1699,6 +2215,9 @@ def _v3_render_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
         "queue_length": qlen,
         "worker_limit": cap,
         "cache_hit": bool(job.get("cache_hit", False)),
+        "watchdog_released": bool(job.get("watchdog_released", False)),
+        "cancelled": bool(job.get("cancelled", False)),
+        "operation_id": job.get("operation_id") or job_id,
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "completed_at": job.get("completed_at"),
@@ -1740,10 +2259,14 @@ def _run_async_v3_render_job(
     current_user: CurrentUser,
     params: Dict[str, Any],
     cache_key: str,
+    *,
+    is_replay: bool = False,
+    source_operation_id: Optional[str] = None,
 ) -> None:
     acquired = False
+    cancel_ev = _get_cancel_event(job_id)
     try:
-        bridge.annotation_slots.acquire(bridge.annotation_capacity_fn, blocking=True)
+        _acquire_slot_cancellable(bridge.annotation_slots, bridge.annotation_capacity_fn, cancel_ev, job_id)
         acquired = True
         now = _utc_iso()
         with _v3_jobs_lock:
@@ -1758,7 +2281,19 @@ def _run_async_v3_render_job(
             if job_id in _v3_active_jobs:
                 _v3_active_jobs[job_id].update(status="processing", started_at=now)
 
-        payload = _execute_v3_render_payload(bridge, svc, current_user, params, cache_key)
+        payload = _execute_v3_render_payload(
+            bridge,
+            svc,
+            current_user,
+            params,
+            cache_key,
+            job_id=job_id,
+            cancel_event=cancel_ev,
+            is_replay=is_replay,
+            source_operation_id=source_operation_id,
+        )
+        if cancel_ev.is_set():
+            raise IsolatedWorkerCancelledError(_get_cancel_reason(job_id) or "背景出圖任務已取消並釋放資源。")
         done_at = _utc_iso()
         with _v3_jobs_lock:
             if job_id in _v3_render_jobs:
@@ -1766,8 +2301,23 @@ def _run_async_v3_render_job(
                     status="completed",
                     stage="completed",
                     progress=1.0,
-                    message="V5.8 工程圖已完成並自動保存至歷史紀錄",
+                    message="V5.8 隔離重跑已完成" if is_replay else "V5.8 工程圖已完成並自動保存至歷史紀錄",
                     result=payload,
+                    completed_at=done_at,
+                )
+    except IsolatedWorkerCancelledError as exc:
+        done_at = _utc_iso()
+        reason = _get_cancel_reason(job_id) or str(exc)
+        with _v3_jobs_lock:
+            if job_id in _v3_render_jobs:
+                cur_stage = _v3_render_jobs[job_id].get("stage")
+                _v3_render_jobs[job_id].update(
+                    status="error",
+                    stage="timeout" if cur_stage == "timeout" else "cancelled",
+                    progress=1.0,
+                    error=reason,
+                    message=reason,
+                    cancelled=True,
                     completed_at=done_at,
                 )
     except Exception as exc:
@@ -1787,7 +2337,84 @@ def _run_async_v3_render_job(
             bridge.annotation_slots.release()
         with _v3_jobs_lock:
             _v3_active_jobs.pop(job_id, None)
+            _v3_job_cancels.pop(job_id, None)
         _prune_terminal_v3_render_jobs()
+
+
+def submit_v3_replay_job(
+    admin: CurrentUser,
+    source_operation_id: str,
+    worker_request: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Launch an isolated V5.8 replay render without mutating engineer history or personal memory."""
+    bridge = _require_bridge()
+    bridge.reject_heavy_fn()
+    raw_v3 = worker_request.get("v3_params")
+    if not isinstance(raw_v3, dict):
+        raise HTTPException(status_code=409, detail="此 V5.8 紀錄缺少完整參數快照，無法重跑")
+    stp_str = str(raw_v3.get("stp_path") or worker_request.get("step_path") or "").strip()
+    stp_path = Path(stp_str)
+    if not stp_str or not stp_path.is_file():
+        raise HTTPException(status_code=409, detail="原始 STEP 模型檔案已不存在，無法建立重現副本")
+    params = dict(raw_v3)
+    params["stp_path"] = stp_path
+    params["archive_to_personal"] = False
+    params["force_rerender"] = True
+    svc = get_v3_service()
+    cache_key = _compute_render_cache_key(params)
+    job_id = f"v3rep-{uuid.uuid4().hex[:10]}"
+    now = _utc_iso()
+    owner_id = str(admin.id)
+    owner_name = str(getattr(admin, "display_name", "") or owner_id)
+    with _v3_jobs_lock:
+        job_rec: Dict[str, Any] = {
+            "job_id": job_id,
+            "operation_id": job_id,
+            "status": "queued",
+            "stage": "queued",
+            "progress": 0.08,
+            "message": "已加入 V5.8 隔離重跑佇列（不覆蓋原輸出、不寫入學習庫）...",
+            "error": None,
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": params.get("model_id"),
+            "part_id": params.get("part_id"),
+            "part_name": params.get("part_name") or params.get("part_id"),
+            "cache_hit": False,
+            "result": None,
+            "created_at": now,
+            "started_at": None,
+            "completed_at": None,
+        }
+        _v3_render_jobs[job_id] = job_rec
+        _v3_active_jobs[job_id] = {
+            "job_id": job_id,
+            "kind": "annotation",
+            "engine": ENGINE_ID,
+            "operation": "v3_render_replay",
+            "message": "V5.8 隔離重跑驗證",
+            "status": "queued",
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": params.get("model_id"),
+            "part_id": params.get("part_id"),
+            "created_at": now,
+        }
+        snap = _v3_render_job_payload(job_id, job_rec)
+
+    _v3_render_executor.submit(
+        _run_async_v3_render_job,
+        job_id,
+        bridge,
+        svc,
+        admin,
+        params,
+        cache_key,
+        is_replay=True,
+        source_operation_id=source_operation_id,
+    )
+    snap["poll_url"] = f"/api/v3/render/jobs/{job_id}"
+    return snap
 
 
 @router.post("/render/jobs")

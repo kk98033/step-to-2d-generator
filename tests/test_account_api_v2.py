@@ -217,3 +217,84 @@ def test_bulk_import_skips_unknown_domains_then_admin_resolves_each_domain():
         "partial.typo@forcecon.com.tw",
         "partial.partner@partner-forcecon.com",
     }
+
+
+def test_admin_export_initial_passwords_filters_changed_and_records_audit():
+    from openpyxl import load_workbook
+
+    authenticated = admin_client()
+    pending_one = authenticated.post("/api/admin/users", json={
+        "email": "export.alpha@forcecon.com.tw",
+        "display_name": "Export Alpha",
+        "role": "ENGINEER",
+    }).json()["user"]
+    pending_two = authenticated.post("/api/admin/users", json={
+        "email": "export.beta@forcecon.com.tw",
+        "display_name": "Export Beta",
+        "role": "ENGINEER",
+    }).json()["user"]
+    changed_user = authenticated.post("/api/admin/users", json={
+        "email": "export.changed@forcecon.com.tw",
+        "display_name": "Export Changed",
+        "role": "ENGINEER",
+    }).json()["user"]
+
+    # Have changed_user log in and change password so they leave the initial-password set
+    authenticated.post("/api/auth/logout")
+    assert authenticated.post("/api/auth/login", json={
+        "email_local": "export.changed",
+        "email_domain": "forcecon.com.tw",
+        "password": changed_user["initial_password"],
+    }).status_code == 200
+    assert authenticated.put("/api/auth/password", json={
+        "current_password": changed_user["initial_password"],
+        "new_password": "Export-Changed-New-2026!",
+        "confirm_password": "Export-Changed-New-2026!",
+    }).status_code == 200
+
+    authenticated = admin_client()
+
+    # Empty selection rejected
+    empty_res = authenticated.post("/api/admin/users/export-initial-passwords", json={
+        "user_ids": [],
+        "format": "xlsx",
+    })
+    assert empty_res.status_code == 400
+
+    # Export subset (pending_one + changed_user) as XLSX -> changed_user must be excluded
+    xlsx_res = authenticated.post("/api/admin/users/export-initial-passwords", json={
+        "user_ids": [pending_one["id"], changed_user["id"]],
+        "format": "xlsx",
+    })
+    assert xlsx_res.status_code == 200
+    assert "spreadsheetml" in xlsx_res.headers["content-type"]
+    wb = load_workbook(BytesIO(xlsx_res.content))
+    rows = list(wb.active.iter_rows(values_only=True))
+    assert rows[0][:4] == ("姓名", "Email", "角色", "初始密碼")
+    assert len(rows) == 2
+    assert rows[1][0] == "Export Alpha"
+    assert rows[1][1] == "export.alpha@forcecon.com.tw"
+    assert rows[1][3] == pending_one["initial_password"]
+
+    # Export two accounts as CSV with UTF-8 BOM
+    csv_res = authenticated.post("/api/admin/users/export-initial-passwords", json={
+        "user_ids": [pending_one["id"], pending_two["id"]],
+        "format": "csv",
+    })
+    assert csv_res.status_code == 200
+    assert csv_res.content.startswith(b"\xef\xbb\xbf")
+    decoded = csv_res.content.decode("utf-8-sig")
+    assert "export.alpha@forcecon.com.tw" in decoded
+    assert pending_one["initial_password"] in decoded
+    assert "export.beta@forcecon.com.tw" in decoded
+    assert pending_two["initial_password"] in decoded
+    assert "export.changed@forcecon.com.tw" not in decoded
+
+    # Security audit event logged without leaking passwords
+    events = authenticated.get("/api/admin/audit-events?limit=20").json()["events"]
+    export_events = [e for e in events if e["action"] == "INITIAL_PASSWORDS_EXPORTED"]
+    assert len(export_events) >= 2
+    latest_details = str(export_events[0]["details"])
+    assert "export.alpha@forcecon.com.tw" in latest_details
+    assert pending_one["initial_password"] not in latest_details
+    assert pending_two["initial_password"] not in latest_details

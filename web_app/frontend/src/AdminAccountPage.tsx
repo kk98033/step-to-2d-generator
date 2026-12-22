@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import axios from 'axios';
-import CaseLibraryPanel from './CaseLibraryPanel';
 import { AuditRequestDetails, auditActionLabels, requestInfo } from './AuditRequestDetails';
 import {
   Activity, AlertCircle, ArchiveRestore, CheckCircle2, Clock3, Download,
-  FileText, Pencil, Plus, RefreshCw, Save, Search, Trash2, UserPlus, X,
+  Eye, EyeOff, FileSpreadsheet, FileText, KeyRound, Pencil, Plus, RefreshCw, Save, Search, Trash2, UserPlus, X,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
 import type { AccountSection } from './adminNavigation';
@@ -25,13 +24,23 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
   const [logLoading, setLogLoading] = useState(false);
   const [logStatus, setLogStatus] = useState<'all' | 'completed' | 'error'>('all');
   const [retentionDays, setRetentionDays] = useState(30);
-  const [cadConcurrency, setCadConcurrency] = useState({ analysis_max_concurrency: 1, annotation_max_concurrency: 1, hard_limit: 4 });
+  const [cadConcurrency, setCadConcurrency] = useState({
+    analysis_max_concurrency: 1,
+    annotation_max_concurrency: 1,
+    analysis_hard_limit: 1,
+    annotation_hard_limit: 1,
+    hard_limit: 1,
+    has_stress_test: false,
+    stress_source_run_id: null as string | null,
+  });
   const [domains, setDomains] = useState<string[]>([]);
   const [toast, setToast] = useState<Toast>(null);
   const [createdCredential, setCreatedCredential] = useState<any>(null);
   const [importReview, setImportReview] = useState<any>(null);
   const [domainResolutions, setDomainResolutions] = useState<Record<string, string>>({});
   const [resolvingImport, setResolvingImport] = useState(false);
+  const [exportInitialModalOpen, setExportInitialModalOpen] = useState(false);
+  const [exportingInitialPasswords, setExportingInitialPasswords] = useState(false);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [search, setSearch] = useState<Record<string, string>>(() => ({ logs: new URLSearchParams(window.location.search).get('user') || '' }));
   const [account, setAccount] = useState({ email_local: '', email_domain: '', display_name: '', role: 'ENGINEER' });
@@ -58,7 +67,11 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
     setCadConcurrency({
       analysis_max_concurrency: concurrencyResponse.data.analysis_max_concurrency || 1,
       annotation_max_concurrency: concurrencyResponse.data.annotation_max_concurrency || 1,
-      hard_limit: concurrencyResponse.data.hard_limit || 4,
+      analysis_hard_limit: concurrencyResponse.data.analysis_hard_limit || concurrencyResponse.data.hard_limit || 1,
+      annotation_hard_limit: concurrencyResponse.data.annotation_hard_limit || concurrencyResponse.data.hard_limit || 1,
+      hard_limit: concurrencyResponse.data.hard_limit || 1,
+      has_stress_test: Boolean(concurrencyResponse.data.has_stress_test),
+      stress_source_run_id: concurrencyResponse.data.stress_source_run_id || null,
     });
     const options = domainResponse.data.domains || [];
     setDomains(options);
@@ -106,6 +119,10 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
   const filteredUsers = useMemo(
     () => users.filter(target => matches(tab === 'passwords' ? 'passwords' : 'accounts', target.email, target.display_name, target.role, target.is_active ? '啟用' : '停用')),
     [users, search, tab],
+  );
+  const initialPasswordUsers = useMemo(
+    () => users.filter(target => Boolean(target.initial_password)),
+    [users],
   );
   const selectableFilteredUsers = filteredUsers.filter(target => target.id !== user?.id);
   const allFilteredUsersSelected = selectableFilteredUsers.length > 0
@@ -189,6 +206,63 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
       report(`網域處理完成，新增 ${response.data.created_count} 個帳號`);
     } catch (reason) { fail(reason, '網域處理失敗'); }
     finally { setResolvingImport(false); }
+  };
+
+  const openExportInitialPasswordsModal = async () => {
+    setExportInitialModalOpen(true);
+    try {
+      await load();
+    } catch {
+      // Keep already-loaded user list if background refresh fails
+    }
+  };
+
+  const exportInitialPasswords = async (userIds: string[], format: 'xlsx' | 'csv') => {
+    if (!userIds.length) {
+      setToast({ text: '請至少勾選一位尚未改密的帳號', kind: 'error' });
+      return;
+    }
+    setExportingInitialPasswords(true);
+    try {
+      const response = await axios.post(
+        `${API_BASE}/api/admin/users/export-initial-passwords`,
+        { user_ids: userIds, format },
+        { responseType: 'blob' },
+      );
+      const disposition = String(response.headers?.['content-disposition'] || '');
+      const nameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const fallbackStamp = new Date().toISOString().slice(0, 16).replace(/[^0-9]/g, '');
+      const filename = nameMatch?.[1] || `drawbridge-initial-passwords-${fallbackStamp}.${format}`;
+      const blob = new Blob([response.data], {
+        type: format === 'csv'
+          ? 'text/csv;charset=utf-8'
+          : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+      report(`已匯出 ${userIds.length} 筆帳號初始密碼（${format.toUpperCase()}）`);
+      setExportInitialModalOpen(false);
+    } catch (reason: any) {
+      if (reason?.response?.data instanceof Blob) {
+        try {
+          const text = await reason.response.data.text();
+          const parsed = JSON.parse(text);
+          setToast({ text: parsed?.detail || '初始密碼匯出失敗', kind: 'error' });
+        } catch {
+          fail(reason, '初始密碼匯出失敗');
+        }
+      } else {
+        fail(reason, '初始密碼匯出失敗');
+      }
+    } finally {
+      setExportingInitialPasswords(false);
+    }
   };
 
   const resetPassword = async (target: any) => {
@@ -277,19 +351,22 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
   };
   const saveCadConcurrency = async () => {
     const { analysis_max_concurrency, annotation_max_concurrency } = cadConcurrency;
-    const unsafeWarning = analysis_max_concurrency > 1
-      ? '警告：模型分析仍在主程序內執行，持續壓測的安全值為 1。智慧標註已使用隔離 Worker，不受此警告影響。\n\n'
-      : annotation_max_concurrency > 2
-        ? '提醒：智慧標註已通過 4 個隔離 Worker 的短時測試，但正式初始建議值仍為 2。\n\n'
-        : '';
-    if (!window.confirm(`${unsafeWarning}確定將模型分析上限設為 ${analysis_max_concurrency}、智慧標註上限設為 ${annotation_max_concurrency}？進行中的工作不會被中止。`)) return;
+    if (!window.confirm(`確定將「同時 3D 分析上限」設為 ${analysis_max_concurrency}、「同時 2D 出圖上限」設為 ${annotation_max_concurrency}？\n\n套用後即時生效且不需重啟伺服器；正在執行中的作圖不會被中斷。`)) return;
     try {
       const response = await axios.put(`${API_BASE}/api/admin/settings/cad-concurrency`, {
         analysis_max_concurrency,
         annotation_max_concurrency,
       });
-      setCadConcurrency(response.data);
-      report('多人工作容量已更新，新提交工作立即套用');
+      setCadConcurrency({
+        analysis_max_concurrency: response.data.analysis_max_concurrency || 1,
+        annotation_max_concurrency: response.data.annotation_max_concurrency || 1,
+        analysis_hard_limit: response.data.analysis_hard_limit || response.data.hard_limit || 1,
+        annotation_hard_limit: response.data.annotation_hard_limit || response.data.hard_limit || 1,
+        hard_limit: response.data.hard_limit || 1,
+        has_stress_test: Boolean(response.data.has_stress_test),
+        stress_source_run_id: response.data.stress_source_run_id || null,
+      });
+      report('多人工作容量已更新，新提交工作立即套用（執行中之工作不受影響）');
     } catch (reason) { fail(reason, '多人工作容量更新失敗'); }
   };
 
@@ -328,14 +405,20 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
       onConfirm={resolveImportDomains}
       onClose={() => setImportReview(null)}
     />}
+    {exportInitialModalOpen && <ExportInitialPasswordsDialog
+      users={initialPasswordUsers}
+      exporting={exportingInitialPasswords}
+      onExport={exportInitialPasswords}
+      onClose={() => { if (!exportingInitialPasswords) setExportInitialModalOpen(false); }}
+    />}
       <main style={{ padding: 24, width: '100%', minHeight: 0, boxSizing: 'border-box' }}>
         {createdCredential && <CredentialPanel value={createdCredential} onClose={() => setCreatedCredential(null)} />}
 
-        {tab === 'accounts' && <section><Title title="帳號管理" description="Email 是唯一帳號；新帳號會產生隨機初始密碼。" /><form onSubmit={createAccount} style={panelStyle}><h3><UserPlus size={17} style={{ verticalAlign: -3, marginRight: 7 }} />建立單一帳號</h3><div style={{ display: 'grid', gridTemplateColumns: '1fr 190px 1fr 160px', gap: 10 }}><input required placeholder="Email 帳號部分" style={fieldStyle} value={account.email_local} onChange={event => setAccount({ ...account, email_local: event.target.value.replace(/@.*$/, '') })} /><select style={fieldStyle} value={account.email_domain} onChange={event => setAccount({ ...account, email_domain: event.target.value })}>{domains.map(domain => <option key={domain} value={domain}>@{domain}</option>)}</select><input required placeholder="姓名" style={fieldStyle} value={account.display_name} onChange={event => setAccount({ ...account, display_name: event.target.value })} /><select style={fieldStyle} value={account.role} onChange={event => setAccount({ ...account, role: event.target.value })}><option value="ENGINEER">工程師</option><option value="ADMIN">管理員</option></select></div><button style={{ ...buttonStyle, marginTop: 12 }}><Plus size={15} />建立並產生密碼</button></form><SearchField value={search.accounts || ''} onChange={value => setSearch({ ...search, accounts: value })} placeholder="搜尋姓名、Email、角色或狀態" /><div style={{ ...panelStyle, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}><label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: selectableFilteredUsers.length ? 'pointer' : 'default', color: '#d4d4d4' }}><input type="checkbox" checked={allFilteredUsersSelected} disabled={!selectableFilteredUsers.length} onChange={toggleAllFilteredUsers} />選取目前搜尋結果</label><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><span style={subStyle}>已選取 {selectedUserIds.length} 個帳號</span><button disabled={!selectedUserIds.length} onClick={deleteSelectedUsers} style={{ ...buttonStyle, background: '#3f1d1d', borderColor: '#7f1d1d', opacity: selectedUserIds.length ? 1 : .45 }}><Trash2 size={15} />批量刪除</button></div></div><UserTable users={filteredUsers} currentUser={user} selectedUserIds={selectedUserIds} onSelect={(id: string) => setSelectedUserIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])} onToggle={toggleUser} onDelete={deleteUser} /></section>}
+        {tab === 'accounts' && <section><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}><div><Title title="帳號管理" description="Email 是唯一帳號；新帳號會產生隨機初始密碼。" /></div><button type="button" onClick={openExportInitialPasswordsModal} style={{ ...buttonStyle, flexShrink: 0 }}><KeyRound size={15} />匯出帳號初始密碼 ({initialPasswordUsers.length})</button></div><form onSubmit={createAccount} style={panelStyle}><h3><UserPlus size={17} style={{ verticalAlign: -3, marginRight: 7 }} />建立單一帳號</h3><div style={{ display: 'grid', gridTemplateColumns: '1fr 190px 1fr 160px', gap: 10 }}><input required placeholder="Email 帳號部分" style={fieldStyle} value={account.email_local} onChange={event => setAccount({ ...account, email_local: event.target.value.replace(/@.*$/, '') })} /><select style={fieldStyle} value={account.email_domain} onChange={event => setAccount({ ...account, email_domain: event.target.value })}>{domains.map(domain => <option key={domain} value={domain}>@{domain}</option>)}</select><input required placeholder="姓名" style={fieldStyle} value={account.display_name} onChange={event => setAccount({ ...account, display_name: event.target.value })} /><select style={fieldStyle} value={account.role} onChange={event => setAccount({ ...account, role: event.target.value })}><option value="ENGINEER">工程師</option><option value="ADMIN">管理員</option></select></div><button style={{ ...buttonStyle, marginTop: 12 }}><Plus size={15} />建立並產生密碼</button></form><SearchField value={search.accounts || ''} onChange={value => setSearch({ ...search, accounts: value })} placeholder="搜尋姓名、Email、角色或狀態" /><div style={{ ...panelStyle, padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}><label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: selectableFilteredUsers.length ? 'pointer' : 'default', color: '#d4d4d4' }}><input type="checkbox" checked={allFilteredUsersSelected} disabled={!selectableFilteredUsers.length} onChange={toggleAllFilteredUsers} />選取目前搜尋結果</label><div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><span style={subStyle}>已選取 {selectedUserIds.length} 個帳號</span><button disabled={!selectedUserIds.length} onClick={deleteSelectedUsers} style={{ ...buttonStyle, background: '#3f1d1d', borderColor: '#7f1d1d', opacity: selectedUserIds.length ? 1 : .45 }}><Trash2 size={15} />批量刪除</button></div></div><UserTable users={filteredUsers} currentUser={user} selectedUserIds={selectedUserIds} onSelect={(id: string) => setSelectedUserIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])} onToggle={toggleUser} onDelete={deleteUser} /></section>}
 
         {tab === 'import' && <section><Title title="Excel／CSV 批次建立帳號" description="欄位需包含 email、display_name（或 name），role 可省略。" /><div style={panelStyle}><div style={{ display: 'flex', gap: 9, flexWrap: 'wrap', marginBottom: 14 }}><a href={`${API_BASE}/api/admin/users/import-template?format=xlsx`} style={{ ...buttonStyle, textDecoration: 'none' }}><Download size={15} />下載 Excel 範例</a><a href={`${API_BASE}/api/admin/users/import-template?format=csv`} style={{ ...buttonStyle, background: '#262626', borderColor: '#555', textDecoration: 'none' }}><Download size={15} />下載 CSV 範例</a></div><input type="file" accept=".xlsx,.csv" onChange={event => importAccounts(event.target.files?.[0])} style={fieldStyle} /><p style={{ color: '#888', fontSize: 12 }}>合法帳號會先建立；未知公司網域會先跳過，匯入後由管理員決定新增網域或改套現有網域。</p></div></section>}
 
-        {tab === 'passwords' && <section><Title title="密碼管理" description="忘記密碼只能由管理員重設。初始密碼僅顯示到使用者完成改密為止。" /><SearchField value={search.passwords || ''} onChange={value => setSearch({ ...search, passwords: value })} placeholder="搜尋姓名、Email 或角色" /><div style={listStyle}>{filteredUsers.map(target => <div key={target.id} style={rowStyle}><div><strong>{target.display_name}</strong><div style={subStyle}>{target.email}</div>{target.initial_password && <code style={{ display: 'inline-block', marginTop: 7, color: '#fde68a' }}>{target.initial_password}</code>}</div><button onClick={() => resetPassword(target)} style={buttonStyle}><RefreshCw size={15} />重設密碼</button></div>)}</div></section>}
+        {tab === 'passwords' && <section><div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, flexWrap: 'wrap' }}><div><Title title="密碼管理" description="忘記密碼只能由管理員重設。初始密碼僅顯示到使用者完成改密為止。" /></div><button type="button" onClick={openExportInitialPasswordsModal} style={{ ...buttonStyle, flexShrink: 0 }}><KeyRound size={15} />匯出帳號初始密碼 ({initialPasswordUsers.length})</button></div><SearchField value={search.passwords || ''} onChange={value => setSearch({ ...search, passwords: value })} placeholder="搜尋姓名、Email 或角色" /><div style={listStyle}>{filteredUsers.map(target => <div key={target.id} style={rowStyle}><div><strong>{target.display_name}</strong><div style={subStyle}>{target.email}</div>{target.initial_password && <code style={{ display: 'inline-block', marginTop: 7, color: '#fde68a' }}>{target.initial_password}</code>}</div><button onClick={() => resetPassword(target)} style={buttonStyle}><RefreshCw size={15} />重設密碼</button></div>)}</div></section>}
 
         {tab === 'tags' && <section><Title title="推薦資料標籤" description="用客戶、產品種類、專案、材料、製程等維度切分公司案例與工程師案例。" /><form onSubmit={createTag} style={panelStyle}><div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 180px', gap: 10 }}><input required placeholder="key，例如 customer:acme" style={fieldStyle} value={tagForm.key} onChange={event => setTagForm({ ...tagForm, key: event.target.value.toLowerCase() })} /><input required placeholder="顯示名稱" style={fieldStyle} value={tagForm.name} onChange={event => setTagForm({ ...tagForm, name: event.target.value })} /><select style={fieldStyle} value={tagForm.dimension} onChange={event => setTagForm({ ...tagForm, dimension: event.target.value })}>{['CUSTOMER','PART_TYPE','PROJECT','MATERIAL','PROCESS','COMPANY_DATABASE','ENGINEER','CUSTOM'].map(value => <option key={value}>{value}</option>)}</select></div><button style={{ ...buttonStyle, marginTop: 12 }}><Plus size={15} />建立標籤</button></form><SearchField value={search.tags || ''} onChange={value => setSearch({ ...search, tags: value })} placeholder="搜尋標籤名稱、key、維度或狀態" /><div style={listStyle}>{filteredTags.map(tag => <div key={tag.id} style={rowStyle}><div><strong>{tag.name}</strong><div style={subStyle}>{tag.key} · {tag.dimension}</div></div><button onClick={() => toggleTag(tag)} style={{ ...buttonStyle, background: tag.is_active ? '#3f1d1d' : '#14532d', borderColor: tag.is_active ? '#7f1d1d' : '#166534' }}>{tag.is_active ? '停用' : '啟用'}</button></div>)}</div></section>}
 
@@ -359,17 +442,29 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
           <Title title="系統設定" description="管理多人工作容量、公司 Email 網域與回收桶保留期限。" />
           <div style={panelStyle}>
             <h3>多人 CAD 工作容量</h3>
-            <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6 }}>限制的是同時執行的重型 CAD 工作，不限制登入或一般瀏覽人數。智慧標註已改用隔離 Worker 並通過 4 Worker 短時測試，正式初始建議值為 2；模型分析目前仍建議維持 1。每位使用者同時間只能有一個同類工作。</p>
+            <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6 }}>
+              限制的是同時執行的重型 CAD 隔離子行程（不限制登入與一般瀏覽人數）。調整後即時生效，不中斷正在執行中的作圖任務。
+            </p>
+            {!cadConcurrency.has_stress_test ? (
+              <div style={{ background: '#29200f', border: '1px solid #92400e', color: '#fde68a', padding: '10px 12px', fontSize: 12, marginBottom: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                <span>尚未執行過 CAD 壓力測試，為確保主機穩定目前可設上限預設鎖定為 <strong>1 / 1</strong>；請先執行壓力測試以動態解鎖最大上限。</span>
+                <a href="/admin/stress-test" style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, textDecoration: 'none' }}>前往 CAD 壓力測試</a>
+              </div>
+            ) : (
+              <div style={{ background: '#111827', border: '1px solid #1d4ed8', color: '#bfdbfe', padding: '9px 12px', fontSize: 12, marginBottom: 14 }}>
+                最大上限已自動對齊最新 CAD 壓力測試實測結果（分析上限 1–{cadConcurrency.analysis_hard_limit}、出圖上限 1–{cadConcurrency.annotation_hard_limit}
+                {cadConcurrency.stress_source_run_id ? ` · 報告 ${cadConcurrency.stress_source_run_id}` : ''}）。
+              </div>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, maxWidth: 620 }}>
-              <label style={{ color: '#aaa', fontSize: 12 }}>模型分析同時上限（1–{cadConcurrency.hard_limit}）<input type="number" min={1} max={cadConcurrency.hard_limit} value={cadConcurrency.analysis_max_concurrency} onChange={event => setCadConcurrency({ ...cadConcurrency, analysis_max_concurrency: Number(event.target.value) })} style={{ ...fieldStyle, marginTop: 7 }} /></label>
-              <label style={{ color: '#aaa', fontSize: 12 }}>智慧標註同時上限（1–{cadConcurrency.hard_limit}）<input type="number" min={1} max={cadConcurrency.hard_limit} value={cadConcurrency.annotation_max_concurrency} onChange={event => setCadConcurrency({ ...cadConcurrency, annotation_max_concurrency: Number(event.target.value) })} style={{ ...fieldStyle, marginTop: 7 }} /></label>
+              <label style={{ color: '#aaa', fontSize: 12 }}>同時 3D 分析上限（1–{cadConcurrency.analysis_hard_limit}）<input type="number" min={1} max={cadConcurrency.analysis_hard_limit} value={cadConcurrency.analysis_max_concurrency} onChange={event => setCadConcurrency({ ...cadConcurrency, analysis_max_concurrency: Number(event.target.value) })} style={{ ...fieldStyle, marginTop: 7 }} /></label>
+              <label style={{ color: '#aaa', fontSize: 12 }}>同時 2D 出圖上限（1–{cadConcurrency.annotation_hard_limit}）<input type="number" min={1} max={cadConcurrency.annotation_hard_limit} value={cadConcurrency.annotation_max_concurrency} onChange={event => setCadConcurrency({ ...cadConcurrency, annotation_max_concurrency: Number(event.target.value) })} style={{ ...fieldStyle, marginTop: 7 }} /></label>
             </div>
             <button onClick={saveCadConcurrency} style={{ ...buttonStyle, marginTop: 14 }}><Save size={15} />儲存多人容量</button>
           </div>
           <div style={panelStyle}><h3>公司 Email 網域</h3><form onSubmit={addDomain} style={{ display: 'flex', gap: 9, marginBottom: 16 }}><input required placeholder="company.example" value={newDomain} onChange={event => setNewDomain(event.target.value)} style={fieldStyle} /><button style={buttonStyle}><Plus size={15} />新增網域</button></form>{domains.map(domain => <div key={domain} style={rowStyle}>{editingDomain === domain ? <><input value={editedDomain} onChange={event => setEditedDomain(event.target.value)} style={fieldStyle} /><div style={{ display: 'flex', gap: 8 }}><button onClick={() => saveDomain(domain)} style={buttonStyle}><Save size={15} />儲存</button><button onClick={() => setEditingDomain(null)} style={{ ...buttonStyle, background: '#262626', borderColor: '#555' }}><X size={15} />取消</button></div></> : <><strong>@{domain}</strong><div style={{ display: 'flex', gap: 8 }}><button onClick={() => { setEditingDomain(domain); setEditedDomain(domain); }} style={buttonStyle}><Pencil size={15} />修改</button><button onClick={() => deleteDomain(domain)} style={{ ...buttonStyle, background: '#3f1d1d', borderColor: '#7f1d1d' }}><Trash2 size={15} />刪除</button></div></>}</div>)}</div>
           <div style={{ ...panelStyle, maxWidth: 520 }}><h3>回收桶</h3><label style={{ display: 'block', color: '#aaa', fontSize: 12, marginBottom: 7 }}>保留天數（1–3650）</label><input type="number" min={1} max={3650} value={retentionDays} onChange={event => setRetentionDays(Number(event.target.value))} style={fieldStyle} /><button onClick={saveRetention} style={{ ...buttonStyle, marginTop: 12 }}><Save size={15} />儲存設定</button></div>
         </section>}
-        {tab === 'settings' && <div style={panelStyle}><CaseLibraryPanel embedded mode="review" isAdmin /></div>}
       </main>
   </div>;
 }
@@ -421,11 +516,269 @@ function ImportDomainReviewDialog({ review, domains, resolutions, resolving, onR
     </div>
   </div>;
 }
+function ExportInitialPasswordsDialog({
+  users,
+  exporting,
+  onExport,
+  onClose,
+}: {
+  users: any[];
+  exporting: boolean;
+  onExport: (userIds: string[], format: 'xlsx' | 'csv') => void;
+  onClose: () => void;
+}) {
+  const [keyword, setKeyword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>(() => users.map(item => item.id));
+  const initializedRef = useRef(users.length > 0);
+
+  // Keep selections synced if background refresh updates users, without overriding explicit uncheck-all
+  useEffect(() => {
+    const validIds = new Set(users.map(item => item.id));
+    if (!initializedRef.current && users.length > 0) {
+      initializedRef.current = true;
+      setSelectedIds(users.map(item => item.id));
+      return;
+    }
+    setSelectedIds(current => current.filter(id => validIds.has(id)));
+  }, [users]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !exporting) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [exporting, onClose]);
+
+  const normalizedQuery = keyword.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!normalizedQuery) return users;
+    return users.filter(item => {
+      const roleLabel = item.role === 'ADMIN' ? '管理員 admin' : '工程師 engineer';
+      const statusLabel = item.is_active ? '啟用 active' : '停用 inactive';
+      return [item.display_name, item.email, roleLabel, statusLabel].some(value =>
+        String(value || '').toLowerCase().includes(normalizedQuery),
+      );
+    });
+  }, [users, normalizedQuery]);
+
+  const filteredIds = useMemo(() => filtered.map(item => item.id), [filtered]);
+  const selectedFilteredCount = filteredIds.filter(id => selectedIds.includes(id)).length;
+  const allFilteredChecked = filtered.length > 0 && selectedFilteredCount === filtered.length;
+  const someFilteredChecked = selectedFilteredCount > 0 && selectedFilteredCount < filtered.length;
+
+  const toggleAllFiltered = () => {
+    if (allFilteredChecked) {
+      setSelectedIds(current => current.filter(id => !filteredIds.includes(id)));
+    } else {
+      setSelectedIds(current => [...new Set([...current, ...filteredIds])]);
+    }
+  };
+
+  const toggleOne = (id: string) => {
+    setSelectedIds(current => (current.includes(id) ? current.filter(item => item !== id) : [...current, id]));
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-initial-pw-title"
+      onClick={event => { if (event.target === event.currentTarget && !exporting) onClose(); }}
+      style={{ position: 'fixed', inset: 0, zIndex: 1150, background: 'rgba(0,0,0,.74)', display: 'grid', placeItems: 'center', padding: 24 }}
+    >
+      <div style={{ width: 820, maxWidth: '100%', maxHeight: '88vh', display: 'flex', flexDirection: 'column', background: '#171717', border: '1px solid #404040', boxShadow: '0 22px 55px rgba(0,0,0,.65)' }}>
+        <div style={{ padding: '18px 20px', borderBottom: '1px solid #2e2e2e', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+          <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
+            <KeyRound size={20} color="#60a5fa" style={{ flexShrink: 0, marginTop: 2 }} />
+            <div>
+              <h2 id="export-initial-pw-title" style={{ margin: 0, fontSize: 19, color: '#f5f5f5' }}>匯出帳號初始密碼</h2>
+              <p style={{ color: '#a3a3a3', margin: '6px 0 0', fontSize: 13 }}>
+                僅列出尚未更改密碼、仍使用初始密碼之帳號（共 {users.length} 位）。預設全選，可搜尋並勾選欲匯出之人員。
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} disabled={exporting} aria-label="關閉視窗" style={{ background: 'transparent', border: 0, color: '#a3a3a3', cursor: 'pointer', padding: 4 }}>
+            <X size={18} />
+          </button>
+        </div>
+
+        <div style={{ padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, flex: 1 }}>
+          <div style={{ position: 'relative' }}>
+            <Search size={16} style={{ position: 'absolute', left: 12, top: 11, color: '#737373' }} />
+            <input
+              type="text"
+              value={keyword}
+              onChange={event => setKeyword(event.target.value)}
+              placeholder="搜尋姓名、Email、角色或帳號狀態..."
+              style={{ ...fieldStyle, paddingLeft: 38, paddingRight: keyword ? 34 : 12 }}
+            />
+            {keyword && (
+              <button
+                type="button"
+                onClick={() => setKeyword('')}
+                aria-label="清除搜尋"
+                style={{ position: 'absolute', right: 8, top: 7, background: 'transparent', border: 0, color: '#a3a3a3', cursor: 'pointer', padding: 4 }}
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '10px 12px', background: '#202020', border: '1px solid #303030' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: filtered.length ? 'pointer' : 'default', color: '#e5e5e5', fontSize: 13, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={allFilteredChecked}
+                  ref={el => { if (el) el.indeterminate = someFilteredChecked; }}
+                  disabled={!filtered.length}
+                  onChange={toggleAllFiltered}
+                />
+                {normalizedQuery ? `全選目前搜尋結果 (${filtered.length})` : `全選所有未改密帳號 (${users.length})`}
+              </label>
+              {users.length > 0 && selectedIds.length !== users.length && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds(users.map(item => item.id))}
+                  style={{ background: 'transparent', border: 0, color: '#60a5fa', cursor: 'pointer', fontSize: 12, padding: 0 }}
+                >
+                  恢復全選
+                </button>
+              )}
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  style={{ background: 'transparent', border: 0, color: '#a3a3a3', cursor: 'pointer', fontSize: 12, padding: 0 }}
+                >
+                  全部取消
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ color: '#a3a3a3', fontSize: 12 }}>
+                已勾選 <strong style={{ color: '#f5f5f5' }}>{selectedIds.length}</strong> / {users.length} 位
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowPasswords(value => !value)}
+                style={{ ...buttonStyle, padding: '5px 10px', fontSize: 12, background: '#262626', borderColor: '#404040' }}
+              >
+                {showPasswords ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showPasswords ? '隱藏密碼' : '預覽密碼'}
+              </button>
+            </div>
+          </div>
+
+          <div style={{ overflowY: 'auto', minHeight: 160, maxHeight: '44vh', border: '1px solid #2e2e2e', background: '#121212' }}>
+            {users.length === 0 ? (
+              <div style={{ padding: 36, textAlign: 'center', color: '#a3a3a3', fontSize: 14 }}>
+                目前所有帳號皆已完成密碼變更，無待匯出之初始密碼帳號。
+              </div>
+            ) : filtered.length === 0 ? (
+              <div style={{ padding: 36, textAlign: 'center', color: '#a3a3a3', fontSize: 14 }}>
+                找不到符合「{keyword.trim()}」的未改密帳號。
+              </div>
+            ) : (
+              filtered.map(item => {
+                const checked = selectedIds.includes(item.id);
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => toggleOne(item.id)}
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '24px minmax(0, 1.3fr) minmax(150px, 0.9fr) auto',
+                      alignItems: 'center',
+                      gap: 12,
+                      padding: '11px 14px',
+                      borderBottom: '1px solid #242424',
+                      background: checked ? '#182131' : 'transparent',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label={`勾選匯出 ${item.email}`}
+                      checked={checked}
+                      onClick={event => event.stopPropagation()}
+                      onChange={() => toggleOne(item.id)}
+                    />
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ color: '#f5f5f5', fontSize: 13 }}>{item.display_name}</strong>
+                        <span style={{ fontSize: 11, padding: '1px 6px', background: item.role === 'ADMIN' ? '#1e3a8a' : '#262626', color: item.role === 'ADMIN' ? '#bfdbfe' : '#d4d4d4', border: '1px solid #383838' }}>
+                          {item.role === 'ADMIN' ? '管理員' : '工程師'}
+                        </span>
+                        {!item.is_active && (
+                          <span style={{ fontSize: 11, padding: '1px 6px', background: '#3f1d1d', color: '#fca5a5', border: '1px solid #7f1d1d' }}>已停用</span>
+                        )}
+                      </div>
+                      <div style={{ color: '#a3a3a3', fontSize: 12, marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.email}
+                      </div>
+                    </div>
+                    <code style={{ fontSize: 12, color: showPasswords ? '#fde68a' : '#737373', fontFamily: 'Consolas, monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {showPasswords ? item.initial_password : '••••••••••••'}
+                    </code>
+                    <span style={{ color: '#737373', fontSize: 11, whiteSpace: 'nowrap' }}>
+                      {localTime(item.created_at)}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div style={{ padding: '14px 20px', borderTop: '1px solid #2e2e2e', background: '#141414', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span style={{ color: '#888', fontSize: 12 }}>
+            匯出動作將記錄於系統安全稽核紀錄（不留存明文密碼）。
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={exporting}
+              style={{ ...buttonStyle, background: '#262626', borderColor: '#555' }}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!selectedIds.length || exporting}
+              onClick={() => onExport(selectedIds, 'csv')}
+              style={{ ...buttonStyle, background: '#262626', borderColor: '#404040', opacity: (!selectedIds.length || exporting) ? .45 : 1 }}
+            >
+              <FileSpreadsheet size={15} />
+              {exporting ? '匯出中...' : `匯出 CSV (${selectedIds.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={!selectedIds.length || exporting}
+              onClick={() => onExport(selectedIds, 'xlsx')}
+              style={{ ...buttonStyle, background: '#2563eb', borderColor: '#2563eb', opacity: (!selectedIds.length || exporting) ? .45 : 1 }}
+            >
+              <Download size={15} />
+              {exporting ? '匯出中...' : `匯出 Excel (${selectedIds.length})`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CredentialPanel({ value, onClose }: { value: any; onClose: () => void }) { const rows = value.batch || [value]; return <div style={{ ...panelStyle, borderColor: '#92400e', background: '#29200f' }}><div style={{ display: 'flex', justifyContent: 'space-between' }}><strong>初始密碼（請透過受控管道交付）</strong><button onClick={onClose} style={{ background: 'transparent', border: 0, color: '#ddd', cursor: 'pointer' }}>關閉</button></div>{rows.map((item: any) => <div key={item.id || item.email} style={{ marginTop: 9 }}><span>{item.email}</span><code style={{ marginLeft: 14, color: '#fde68a' }}>{item.initial_password}</code></div>)}</div>; }
 function UserTable({ users, currentUser, selectedUserIds, onSelect, onToggle, onDelete }: { users: any[]; currentUser: AuthUser; selectedUserIds: string[]; onSelect: (id: string) => void; onToggle: (user: any) => void; onDelete: (user: any) => void }) { return <div style={listStyle}>{users.map(target => { const isCurrent = target.id === currentUser.id; return <div key={target.id} style={rowStyle}><div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}><input type="checkbox" aria-label={`選取 ${target.email}`} checked={selectedUserIds.includes(target.id)} disabled={isCurrent} onChange={() => onSelect(target.id)} /><div style={{ minWidth: 0 }}><strong>{target.display_name}</strong><div style={subStyle}>{target.email} · {target.role}{isCurrent ? ' · 目前帳號' : ''}</div></div></div><div style={{ display: 'flex', gap: 8, flexShrink: 0 }}><button disabled={isCurrent} onClick={() => onToggle(target)} style={{ ...buttonStyle, opacity: isCurrent ? .4 : 1, background: target.is_active ? '#3f1d1d' : '#14532d', borderColor: target.is_active ? '#7f1d1d' : '#166534' }}>{target.is_active ? '停用' : '啟用'}</button><button disabled={isCurrent} onClick={() => onDelete(target)} style={{ ...buttonStyle, opacity: isCurrent ? .4 : 1, background: '#3f1d1d', borderColor: '#7f1d1d' }}><Trash2 size={15} />刪除</button></div></div>; })}</div>; }
 
 const actionLabels: Record<string, string> = {
   USER_CREATED: '建立帳號', USER_UPDATED: '更新帳號', USER_DELETED: '刪除帳號', PASSWORD_RESET: '重設密碼',
+  INITIAL_PASSWORDS_EXPORTED: '匯出帳號初始密碼',
+  CAD_JOB_CANCELLED_BY_AUTH: '登出／改密強制釋放背景任務',
+  CAD_JOB_WATCHDOG_RELEASED: '系統巡檢釋放逾時／卡住任務',
   RECOMMENDATION_TAG_CREATED: '建立推薦標籤', RECOMMENDATION_TAG_UPDATED: '更新推薦標籤',
   ANNOTATION_ARTIFACT_CREATED: '建立標註成品', ANNOTATION_ARTIFACT_TRASHED: '標註成品移至回收桶',
   TRASH_RECORD_RESTORED: '復原回收桶資料', TRASH_RECORD_PURGED: '永久刪除回收桶資料',
@@ -487,7 +840,16 @@ function SystemLogPanel({ loading, operationLogs: allOperations, auditEvents: al
             const StatusIcon = isError ? AlertCircle : item.status === 'completed' ? CheckCircle2 : Clock3;
             return <button key={item.operation_id} onClick={() => onSelect(item.operation_id)} style={{ ...rowStyle, width: '100%', textAlign: 'left', color: '#e5e5e5', cursor: 'pointer', borderColor: selected?.operation_id === item.operation_id ? '#2563eb' : '#303030' }}>
               <StatusIcon size={18} color={isError ? '#f87171' : item.status === 'completed' ? '#4ade80' : '#fbbf24'} style={{ flexShrink: 0 }} />
-              <div style={{ flex: 1, minWidth: 0 }}><strong>{item.model_id || '未知模型'} · {item.part_id || '未知零件'}</strong><div style={subStyle}>{item.engineer?.display_name || item.engineer?.email || '未知操作者'} · {localTime(item.created_at)}</div><div style={{ ...subStyle, color: isError ? '#fca5a5' : '#888', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.error || item.message || item.operation_id}</div></div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                  <strong>{item.model_id || '未知模型'} · {item.part_id || '未知零件'}</strong>
+                  <span style={{ fontSize: 10, padding: '1px 6px', background: item.candidate_engine === 'v3_aag' ? '#172554' : '#262626', color: item.candidate_engine === 'v3_aag' ? '#93c5fd' : '#a3a3a3', border: '1px solid #303030' }}>
+                    {item.candidate_engine === 'v3_aag' ? `V5.8 AAG${item.engine_version ? ` (${item.engine_version})` : ''}` : (item.candidate_engine || 'legacy_smart')}
+                  </span>
+                </div>
+                <div style={subStyle}>{item.engineer?.display_name || item.engineer?.email || '未知操作者'} · {localTime(item.created_at)}{item.reference_drawing_file ? ` · 參考圖 ${item.reference_drawing_file}` : ''}</div>
+                <div style={{ ...subStyle, color: isError ? '#fca5a5' : '#888', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.error || item.message || item.operation_id}</div>
+              </div>
               <span style={{ fontSize: 11, color: '#737373', flexShrink: 0 }}>{item.worker_elapsed_seconds ? `${Number(item.worker_elapsed_seconds).toFixed(2)} s` : item.status}</span>
             </button>;
           })}
@@ -502,7 +864,8 @@ function SystemLogPanel({ loading, operationLogs: allOperations, auditEvents: al
           <dt style={detailTermStyle}>操作者</dt><dd style={detailValueStyle}>{selected.engineer?.display_name || '—'}<div style={subStyle}>{selected.engineer?.email || selected.engineer?.id}</div></dd>
           <dt style={detailTermStyle}>請求資訊</dt><dd style={detailValueStyle}><AuditRequestDetails details={selected.request_metadata} /></dd>
           <dt style={detailTermStyle}>模型／零件</dt><dd style={detailValueStyle}>{request.model_id || '—'}<div style={subStyle}>{request.part_id || '—'}</div></dd>
-          <dt style={detailTermStyle}>引擎</dt><dd style={detailValueStyle}>{request.candidate_engine || 'legacy_smart'}</dd>
+          <dt style={detailTermStyle}>引擎</dt><dd style={detailValueStyle}>{request.candidate_engine === 'v3_aag' ? `V5.8 AAG（${request.engine_version || '最新版'}）` : (request.candidate_engine || 'legacy_smart')}</dd>
+          {request.reference_drawing_file && <><dt style={detailTermStyle}>參考 2D 原圖</dt><dd style={detailValueStyle}>{request.reference_drawing_file}</dd></>}
           <dt style={detailTermStyle}>標註規則</dt><dd style={detailValueStyle}>{request.feature_record_count || 0} 條</dd>
           <dt style={detailTermStyle}>Worker</dt><dd style={detailValueStyle}>PID {execution.worker_pid || '—'} · {execution.worker_elapsed_seconds ? `${Number(execution.worker_elapsed_seconds).toFixed(3)} 秒` : '—'}</dd>
           <dt style={detailTermStyle}>紀錄大小</dt><dd style={detailValueStyle}>{Math.max(1, Math.round((selected.audit_size_bytes || 0) / 1024))} KB（不含模型檔）</dd>

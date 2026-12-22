@@ -873,6 +873,12 @@ export async function renderV3Drawing(
     view_alignment_plan?: Record<string, any> | null;
     render_theme?: 'dark' | 'light';
     reference_drawing_file?: string | null;
+    reference_drawing_meta?: {
+      drawing_file?: string;
+      similarity?: number;
+      source?: string;
+      title?: string;
+    } | null;
     general_tolerance_table?: V3GeneralToleranceRow[] | null;
     approved_process_callouts?: Array<{
       text: string;
@@ -931,8 +937,9 @@ export async function pollV3RenderJobById(
       return job.result;
     }
     if (job.status === 'error') {
-      setTimeout(() => emitV3RenderQueueStatus(null), 4000);
-      throw new Error(job.error || job.message || 'V5.7 出圖失敗');
+      const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 4500;
+      setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
+      throw new Error(job.error || job.message || 'V5.8 出圖失敗');
     }
 
     while (true) {
@@ -953,8 +960,9 @@ export async function pollV3RenderJobById(
         return job.result;
       }
       if (job.status === 'error') {
-        setTimeout(() => emitV3RenderQueueStatus(null), 5000);
-        throw new Error(job.error || job.message || 'V5.7 出圖失敗');
+        const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 5000;
+        setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
+        throw new Error(job.error || job.message || 'V5.8 出圖失敗');
       }
     }
   });
@@ -1038,7 +1046,8 @@ export async function pollV3AnalysisJobById<T>(
       return job.result as T;
     }
     if (job.status === 'error') {
-      setTimeout(() => emitV3RenderQueueStatus(null), 3500);
+      const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 3500;
+      setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
       throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
     }
 
@@ -1063,7 +1072,8 @@ export async function pollV3AnalysisJobById<T>(
         return job.result as T;
       }
       if (job.status === 'error') {
-        setTimeout(() => emitV3RenderQueueStatus(null), 4000);
+        const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 4000;
+        setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
         throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
       }
     }

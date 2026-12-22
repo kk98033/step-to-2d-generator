@@ -205,7 +205,15 @@ export default function AdminStressTestPage() {
   const [hostProfile, setHostProfile] = useState<HostProfile | null>(null);
   const [history, setHistory] = useState<StressRun[]>([]);
   const [current, setCurrent] = useState<StressRun | null>(null);
-  const [concurrency, setConcurrency] = useState({ analysis_max_concurrency: 1, annotation_max_concurrency: 1, hard_limit: 8 });
+  const [concurrency, setConcurrency] = useState({
+    analysis_max_concurrency: 1,
+    annotation_max_concurrency: 1,
+    analysis_hard_limit: 1,
+    annotation_hard_limit: 1,
+    hard_limit: 1,
+    has_stress_test: false,
+  });
+  const [activeHeavyJobs, setActiveHeavyJobs] = useState<{ analysis: number; annotation: number }>({ analysis: 0, annotation: 0 });
   const [probeMaxConcurrency, setProbeMaxConcurrency] = useState(32);
   const [fixtureId, setFixtureId] = useState('');
   const [engine, setEngine] = useState<'v3_aag' | 'experimental_v026' | 'legacy_smart'>('v3_aag');
@@ -213,7 +221,6 @@ export default function AdminStressTestPage() {
   const [maxConcurrency, setMaxConcurrency] = useState(8);
   const [rounds, setRounds] = useState(2);
   const [timeoutSeconds, setTimeoutSeconds] = useState(600);
-  const [exclusive, setExclusive] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -231,6 +238,7 @@ export default function AdminStressTestPage() {
     setFixtures(available);
     setHostProfile(profile);
     setConcurrency(configResponse.data.concurrency);
+    setActiveHeavyJobs(configResponse.data.active_heavy_jobs || { analysis: 0, annotation: 0 });
     const probeLimit = configResponse.data.probe_max_concurrency || 32;
     setProbeMaxConcurrency(probeLimit);
     if (profile?.recommended_probe_ceiling) {
@@ -265,6 +273,20 @@ export default function AdminStressTestPage() {
     if (user?.role !== 'ADMIN') return;
     load().catch(reason => setError(apiErrorMessage(reason, '壓力測試設定載入失敗')));
   }, [user?.role]);
+
+  useEffect(() => {
+    if (user?.role !== 'ADMIN') return;
+    if (current && ['starting', 'running', 'stopping'].includes(current.status)) return;
+    const timer = window.setInterval(() => {
+      axios.get(`${API_BASE}/api/admin/stress-tests/config`)
+        .then(res => {
+          setActiveHeavyJobs(res.data.active_heavy_jobs || { analysis: 0, annotation: 0 });
+          if (res.data.concurrency) setConcurrency(res.data.concurrency);
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [user?.role, current?.status]);
 
   useEffect(() => {
     if (!current?.run_id || !['starting', 'running', 'stopping'].includes(current.status)) return;
@@ -316,9 +338,12 @@ export default function AdminStressTestPage() {
 
   const start = async () => {
     if (!fixtureId) return;
-    const warning = exclusive
-      ? '獨占模式會暫停其他使用者送出新的模型分析與智慧標註工作。'
-      : '非獨占模式的結果會受到其他使用者工作影響。';
+    const totalActive = (activeHeavyJobs.analysis || 0) + (activeHeavyJobs.annotation || 0);
+    if (totalActive > 0) {
+      setError(`目前有 ${totalActive} 筆作業執行或排隊中（分析 ${activeHeavyJobs.analysis}、出圖 ${activeHeavyJobs.annotation}），請等待全部使用者作圖完成後再啟動壓力測試。`);
+      return;
+    }
+    const warning = '壓力測試會自動啟用獨占模式（暫停其他工程師提交新重型作圖），並需確保目前無人正在作圖。';
     const scope = testMode === 'auto_dual_capacity' ? '分析池與標註池自動搜尋，並執行混合驗證' : '標註池容量階梯';
     if (!window.confirm(`${warning}\n\n${scope}，探測上限 ${maxConcurrency}。確定開始嗎？`)) return;
     setBusy(true);
@@ -332,7 +357,7 @@ export default function AdminStressTestPage() {
         max_concurrency: maxConcurrency,
         rounds,
         job_timeout_seconds: timeoutSeconds,
-        exclusive,
+        exclusive: true,
       });
       setCurrent(response.data.run);
       await load();
@@ -525,10 +550,19 @@ export default function AdminStressTestPage() {
             </div>
           )}
 
+          {(activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 && !running && (
+            <div style={{ background: '#29200f', border: '1px solid #b45309', borderRadius: 4, padding: '8px 10px', marginBottom: 10, fontSize: 12, color: '#fde68a', display: 'flex', alignItems: 'flex-start', gap: 7 }}>
+              <AlertTriangle size={15} color="#f59e0b" style={{ flexShrink: 0, marginTop: 1 }} />
+              <span>
+                目前有 <strong>{activeHeavyJobs.analysis + activeHeavyJobs.annotation}</strong> 筆使用者作業進行中（分析 {activeHeavyJobs.analysis}、出圖 {activeHeavyJobs.annotation}），必須在無人作圖時才可啟動壓力測試。
+              </span>
+            </div>
+          )}
+
           {!running ? (
             <button
               onClick={startAutoSafe}
-              disabled={busy || (!fixtureId && !hostProfile?.default_fixture_id)}
+              disabled={busy || (!fixtureId && !hostProfile?.default_fixture_id) || (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0}
               style={{
                 ...buttonStyle,
                 width: '100%',
@@ -536,12 +570,14 @@ export default function AdminStressTestPage() {
                 padding: '11px 14px',
                 fontSize: 13,
                 fontWeight: 700,
-                background: '#2563eb',
-                borderColor: '#2563eb',
+                background: (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 ? '#262626' : '#2563eb',
+                borderColor: (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 ? '#404040' : '#2563eb',
+                opacity: (busy || (!fixtureId && !hostProfile?.default_fixture_id) || (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0) ? 0.55 : 1,
+                cursor: (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 ? 'not-allowed' : 'pointer',
               }}
             >
               <Zap size={16} />
-              <span>一鍵自動檢測本機極限與最佳容器設定（V5.8 AAG）</span>
+              <span>{(activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 ? '等待現有使用者作圖完成後方可啟動' : '一鍵自動檢測本機極限與最佳容器設定（V5.8 AAG）'}</span>
             </button>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -624,13 +660,24 @@ export default function AdminStressTestPage() {
                 <input type="number" min={30} max={3600} value={timeoutSeconds} onChange={event => setTimeoutSeconds(Number(event.target.value))} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }} />
               </label>
               <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', color: '#d4d4d4', fontSize: 12, margin: '12px 0' }}>
-                <input type="checkbox" checked={exclusive} onChange={event => setExclusive(event.target.checked)} disabled={running} />
-                <span>獨占重型工作模式<br /><span style={muted}>暫停其他人新增分析與標註，登入與查看結果不受影響。</span></span>
+                <input type="checkbox" checked={true} disabled={true} readOnly />
+                <span>強制獨占保護模式（已鎖定開啟）<br /><span style={muted}>僅允許在目前無人作圖時啟動，測試期間暫停其他人提交重型作圖，確保量測準確並避免影響線上作業。</span></span>
               </label>
               {!running && (
-                <button onClick={start} disabled={busy || !fixtureId} style={{ ...buttonStyle, width: '100%', justifyContent: 'center', background: '#262626', borderColor: '#404040' }}>
+                <button
+                  onClick={start}
+                  disabled={busy || !fixtureId || (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0}
+                  style={{
+                    ...buttonStyle,
+                    width: '100%',
+                    justifyContent: 'center',
+                    background: '#262626',
+                    borderColor: '#404040',
+                    opacity: (busy || !fixtureId || (activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0) ? 0.5 : 1,
+                  }}
+                >
                   <Play size={15} />
-                  <span>以自訂參數執行壓測</span>
+                  <span>{(activeHeavyJobs.analysis + activeHeavyJobs.annotation) > 0 ? '有人正在作圖，暫時鎖定' : '以自訂參數執行壓測'}</span>
                 </button>
               )}
             </div>

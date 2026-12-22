@@ -19,6 +19,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -44,6 +45,37 @@ class IsolatedWorkerCrashError(RuntimeError):
         self.crash_kind = crash_kind
         self.exit_code = exit_code
         self.stderr_tail = stderr_tail
+
+
+class IsolatedWorkerCancelledError(RuntimeError):
+    """Raised when a queued or running isolated worker is explicitly cancelled or watchdog-released."""
+
+
+_ACTIVE_PROCS_LOCK = threading.RLock()
+_ACTIVE_PROCS: Dict[str, subprocess.Popen] = {}
+
+
+def terminate_isolated_job(job_id: str) -> bool:
+    """Force-terminate an active isolated subprocess by job_id (if running)."""
+    with _ACTIVE_PROCS_LOCK:
+        proc = _ACTIVE_PROCS.get(str(job_id))
+    if proc is None:
+        return False
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=3.0)
+        return True
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return True
 
 
 def is_subprocess_isolation_enabled() -> bool:
@@ -125,8 +157,12 @@ def run_isolated_v3_job(
     personal_db_path: Path,
     historical_db_path: Optional[Path],
     timeout_seconds: Optional[int] = None,
+    job_id: Optional[str] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Dict[str, Any]:
     """Execute ``action`` inside an isolated child OS process and return its JSON output."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise IsolatedWorkerCancelledError("背景任務在啟動前已取消並釋放資源。")
     eff_timeout = int(timeout_seconds or _default_timeout_seconds(action))
     with tempfile.TemporaryDirectory(prefix=f"v3_iso_{action}_") as tmp_str:
         tdir = Path(tmp_str)
@@ -168,19 +204,44 @@ def run_isolated_v3_job(
                 stdout=log_fh,
                 stderr=subprocess.STDOUT,
             )
+            if job_id:
+                with _ACTIVE_PROCS_LOCK:
+                    _ACTIVE_PROCS[str(job_id)] = proc
+            started_mono = time.monotonic()
+            exit_code: Optional[int] = None
             try:
-                exit_code = proc.wait(timeout=eff_timeout)
-            except subprocess.TimeoutExpired:
-                try:
-                    proc.kill()
-                    proc.wait(timeout=5)
-                except Exception:
-                    pass
-                raise IsolatedWorkerCrashError(
-                    f"此模型運算超過單任務上限（{eff_timeout} 秒），系統已自動安全終止並釋放排隊資源。",
-                    crash_kind="TIMEOUT",
-                    exit_code=-1,
-                )
+                while True:
+                    rc = proc.poll()
+                    if rc is not None:
+                        exit_code = int(rc)
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        try:
+                            proc.terminate()
+                            proc.wait(timeout=2.0)
+                        except Exception:
+                            try:
+                                proc.kill()
+                                proc.wait(timeout=3.0)
+                            except Exception:
+                                pass
+                        raise IsolatedWorkerCancelledError("背景 CAD 任務已終止並釋放伺服器算力。")
+                    if time.monotonic() - started_mono > eff_timeout:
+                        try:
+                            proc.kill()
+                            proc.wait(timeout=5)
+                        except Exception:
+                            pass
+                        raise IsolatedWorkerCrashError(
+                            f"此模型運算超過單任務上限（{eff_timeout} 秒），系統已自動安全終止並釋放排隊資源。",
+                            crash_kind="TIMEOUT",
+                            exit_code=-1,
+                        )
+                    time.sleep(0.2)
+            finally:
+                if job_id:
+                    with _ACTIVE_PROCS_LOCK:
+                        _ACTIVE_PROCS.pop(str(job_id), None)
 
         stderr_tail = ""
         try:
