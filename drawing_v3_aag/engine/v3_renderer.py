@@ -5505,6 +5505,30 @@ def _draw_linear_dimension_outside(
         )
     )
     if _use_thin_v_comb:
+        # Gate-10 universal grounding guard: ONLY place a local comb dim at raw (p1, p2) when BOTH
+        # endpoints lie within <= 1.2 mm of actual visible geometry (prevents mid-air comb arrows over
+        # central cutouts/lugs when the wall only exists on outer flanges!).
+        _comb_vis_segs = list(((section_core_geom or {}).get("segments") if isinstance(section_core_geom, Mapping) else ()) or ())
+        if not _comb_vis_segs and isinstance(silhouette_pts, Mapping):
+            _comb_vis_segs = list(silhouette_pts.get("segments") or ())
+        if _comb_vis_segs:
+            def _comb_pt_grounded(q_pt: tuple[float, float]) -> bool:
+                qx_g, qy_g = q_pt
+                for sa_g, sb_g in _comb_vis_segs:
+                    dx_g, dy_g = sb_g[0] - sa_g[0], sb_g[1] - sa_g[1]
+                    l2_g = dx_g * dx_g + dy_g * dy_g
+                    if l2_g < 1e-10:
+                        dg = math.hypot(qx_g - sa_g[0], qy_g - sa_g[1])
+                    else:
+                        tg = max(0.0, min(1.0, ((qx_g - sa_g[0]) * dx_g + (qy_g - sa_g[1]) * dy_g) / l2_g))
+                        dg = math.hypot(qx_g - (sa_g[0] + tg * dx_g), qy_g - (sa_g[1] + tg * dy_g))
+                    if dg <= 1.20:
+                        return True
+                return False
+            if not (_comb_pt_grounded(p1) and _comb_pt_grounded(p2)):
+                _use_thin_v_comb = False
+
+    if _use_thin_v_comb:
         from .quality_audit import _segments_intersect_box
         _comb_pref_y = side_u if side_u in ("TOP", "BOTTOM") else ("BOTTOM" if (_anchor_ym - y0) <= (y1 - _anchor_ym) else "TOP")
         _comb_y_order = [_comb_pref_y, "TOP" if _comb_pref_y == "BOTTOM" else "BOTTOM"]
@@ -10392,29 +10416,8 @@ def render_v3_drawing(
                 view_entity_lists[v_cl],
             )
 
-        # GAP-11 + Phase G3 Task 6 + R2-3 + V5 Round-2: Draw approved local process callouts AFTER linear/diameter dims!
-        if approved_process_callouts:
-            callout_cjk_style = ensure_cjk_note_style(doc)
-            _draw_approved_process_callouts(
-                msp,
-                approved_process_callouts,
-                view_order,
-                view_part_bboxes,
-                view_occupied_boxes,
-                view_occupied_segs,
-                view_entity_lists,
-                paper_scale=paper_scale,
-                cjk_style=callout_cjk_style,
-                max_callouts=10,
-                view_silhouette_geom=view_silhouette_geom,
-                cylinders=cylinders,
-                canonical_frame=active_frame,
-                view_offsets=view_offsets,
-                aag=aag,
-                typo_scale=sheet_typo_scale,
-            )
-
         # V5.2 Sprint C3: Render bent heatpipe 3D red centerline spine & thermal test-zone overlays
+        # BEFORE process callouts so callouts (e.g. 缺口方向) strictly clear overlay dimensions like 12.00MAX!
         if part_family.upper() == "HEATPIPE_TUBE" and isinstance(analysis.get("tube_spine"), Mapping):
             hp_cjk_style = ensure_cjk_note_style(doc)
             hp_zones_data = analysis.get("heatpipe_thermal_zones")
@@ -10438,6 +10441,28 @@ def render_v3_drawing(
                     cjk_style=hp_cjk_style,
                 )
                 view_entity_lists[v_hp].extend(list(msp)[before_hp:])
+
+        # GAP-11 + Phase G3 Task 6 + R2-3 + V5 Round-2: Draw approved local process callouts AFTER linear/diameter/overlay dims!
+        if approved_process_callouts:
+            callout_cjk_style = ensure_cjk_note_style(doc)
+            _draw_approved_process_callouts(
+                msp,
+                approved_process_callouts,
+                view_order,
+                view_part_bboxes,
+                view_occupied_boxes,
+                view_occupied_segs,
+                view_entity_lists,
+                paper_scale=paper_scale,
+                cjk_style=callout_cjk_style,
+                max_callouts=10,
+                view_silhouette_geom=view_silhouette_geom,
+                cylinders=cylinders,
+                canonical_frame=active_frame,
+                view_offsets=view_offsets,
+                aag=aag,
+                typo_scale=sheet_typo_scale,
+            )
 
         # R2-2: Compute TRUE Model Space extents per view = union(part_bbox, entity_extents, occupied_boxes, occupied_segs) + 4.0mm paper margin!
         sec_title_lbl = (
