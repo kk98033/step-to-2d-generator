@@ -38,6 +38,11 @@ from drawing_v3_aag import (
 )
 from web_app.backend.account_api import require_user
 from web_app.backend.identity_store import CurrentUser
+from web_app.backend.v3_isolated_worker import (
+    IsolatedWorkerCrashError,
+    is_subprocess_isolation_enabled,
+    run_isolated_v3_job,
+)
 
 router = APIRouter(prefix="/api/v3", tags=["v3-aag"])
 
@@ -290,6 +295,7 @@ def get_v3_stats(current_user: CurrentUser = Depends(require_user)):
     return {
         "engine_id": ENGINE_ID,
         "engine_version": ENGINE_VERSION,
+        "subprocess_isolation_enabled": is_subprocess_isolation_enabled(),
         "historical_db": hist_stats,
         "personal_learning": {
             "profile_id": current_user.id,
@@ -841,6 +847,23 @@ def _run_async_v3_analysis_job(
         _prune_terminal_v3_analysis_jobs()
 
 
+def _run_v3_isolated_or_direct(
+    svc: V3EngineService,
+    action: str,
+    payload: Dict[str, Any],
+    fallback_fn: Callable[[], Dict[str, Any]],
+) -> Dict[str, Any]:
+    if not is_subprocess_isolation_enabled():
+        return fallback_fn()
+    return run_isolated_v3_job(
+        action,
+        payload,
+        runs_dir=svc.runs_dir,
+        personal_db_path=svc.personal_db_path,
+        historical_db_path=svc.historical_db_path,
+    )
+
+
 def _sanitize_analysis_for_role(result: Dict[str, Any], is_admin: bool) -> Dict[str, Any]:
     """Strip personal drafter names (`drawn_by`) from non-admin API responses."""
     if is_admin or not isinstance(result, dict):
@@ -871,14 +894,34 @@ def submit_v3_analyse_job(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
 
-    def _build_payload() -> Dict[str, Any]:
-        result = svc.load_and_analyse(
-            stp_path,
-            profile_id=current_user.id,
-            customer_id=customer_id,
-            reference_source_mode=ref_source_mode,
-            force_refresh=force_refresh,
-        )
+    def _build_payload(*, use_isolation: bool = False) -> Dict[str, Any]:
+        if use_isolation:
+            result = _run_v3_isolated_or_direct(
+                svc,
+                "v3_prod_analyse",
+                {
+                    "stp_path": str(stp_path),
+                    "profile_id": str(current_user.id),
+                    "customer_id": customer_id,
+                    "reference_source_mode": ref_source_mode,
+                    "force_refresh": force_refresh,
+                },
+                lambda: svc.load_and_analyse(
+                    stp_path,
+                    profile_id=current_user.id,
+                    customer_id=customer_id,
+                    reference_source_mode=ref_source_mode,
+                    force_refresh=force_refresh,
+                ),
+            )
+        else:
+            result = svc.load_and_analyse(
+                stp_path,
+                profile_id=current_user.id,
+                customer_id=customer_id,
+                reference_source_mode=ref_source_mode,
+                force_refresh=force_refresh,
+            )
         assembly_hint = _compute_assembly_hint(result, part_id, svc)
         safe_result = _sanitize_analysis_for_role(result, bool(getattr(current_user, "is_admin", False)))
         profile = svc.store.get_profile(current_user.id)
@@ -971,7 +1014,13 @@ def submit_v3_analyse_job(
         }
         snap_payload = _v3_analysis_job_payload(job_id, job_rec)
 
-    _v3_analysis_executor.submit(_run_async_v3_analysis_job, job_id, bridge, "v3_analyse", _build_payload)
+    _v3_analysis_executor.submit(
+        _run_async_v3_analysis_job,
+        job_id,
+        bridge,
+        "v3_analyse",
+        lambda: _build_payload(use_isolation=True),
+    )
     return snap_payload
 
 
@@ -993,7 +1042,25 @@ def submit_v3_apply_company_job(
     stp_path = _resolve_model_step(current_user, model_id, part_id)
     svc = get_v3_service()
 
-    def _work() -> Dict[str, Any]:
+    def _work(*, use_isolation: bool = False) -> Dict[str, Any]:
+        if use_isolation:
+            return _run_v3_isolated_or_direct(
+                svc,
+                "v3_prod_apply_company_drawing",
+                {
+                    "stp_path": str(stp_path),
+                    "drawing_file": drawing_ref,
+                    "profile_id": str(current_user.id),
+                    "customer_id": customer_id,
+                },
+                lambda: svc.map_company_drawing_rules(
+                    stp_path,
+                    drawing_ref,
+                    profile_id=current_user.id,
+                    customer_id=customer_id,
+                    force_refresh=force_refresh,
+                ),
+            )
         return svc.map_company_drawing_rules(
             stp_path,
             drawing_ref,
@@ -1079,7 +1146,13 @@ def submit_v3_apply_company_job(
         }
         snap_payload = _v3_analysis_job_payload(job_id, job_rec)
 
-    _v3_analysis_executor.submit(_run_async_v3_analysis_job, job_id, bridge, "v3_apply_company_drawing", _work)
+    _v3_analysis_executor.submit(
+        _run_async_v3_analysis_job,
+        job_id,
+        bridge,
+        "v3_apply_company_drawing",
+        lambda: _work(use_isolation=True),
+    )
     return snap_payload
 
 
@@ -1448,28 +1521,55 @@ def _execute_v3_render_payload(
     out_dir = bridge.output_root / model_id / "_users" / current_user.id / "_v3_renders" / render_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    res = svc.render_and_optionally_archive(
-        params["stp_path"],
-        params["selections"],
-        out_dir,
-        part_name=params["part_name"],
-        profile_id=current_user.id,
-        customer_id=params["customer_id"],
-        material_process=params["material_process"],
-        drawing_notes=tuple(params["drawing_notes"]),
-        include_section=params["include_section"],
-        simplified_views=params["simplified_views"],
-        archive_to_personal=params["archive_to_personal"],
-        enabled_views=params["enabled_views"],
-        render_theme=params["render_theme"],
-        reference_drawing_file=params["reference_drawing_file"],
-        general_tolerance_table=params["general_tolerance_table"],
-        approved_process_callouts=params["approved_process_callouts"],
-        view_alignment_plan=params["view_alignment_plan"],
-        surface_zone_overrides=params.get("surface_zone_overrides"),
-        thermal_zone_override=params.get("thermal_zone_override"),
-        show_datum_symbols=bool(params.get("show_datum_symbols", True)),
-        show_overlay_circles=bool(params.get("show_overlay_circles", True)),
+    res = _run_v3_isolated_or_direct(
+        svc,
+        "v3_prod_render",
+        {
+            "stp_path": str(params["stp_path"]),
+            "selections": params["selections"],
+            "out_dir": str(out_dir),
+            "part_name": params["part_name"],
+            "profile_id": str(current_user.id),
+            "customer_id": params["customer_id"],
+            "material_process": params["material_process"],
+            "drawing_notes": list(params["drawing_notes"]),
+            "include_section": params["include_section"],
+            "simplified_views": params["simplified_views"],
+            "archive_to_personal": params["archive_to_personal"],
+            "enabled_views": params["enabled_views"],
+            "render_theme": params["render_theme"],
+            "reference_drawing_file": params["reference_drawing_file"],
+            "general_tolerance_table": params["general_tolerance_table"],
+            "approved_process_callouts": params["approved_process_callouts"],
+            "view_alignment_plan": params["view_alignment_plan"],
+            "surface_zone_overrides": params.get("surface_zone_overrides"),
+            "thermal_zone_override": params.get("thermal_zone_override"),
+            "show_datum_symbols": bool(params.get("show_datum_symbols", True)),
+            "show_overlay_circles": bool(params.get("show_overlay_circles", True)),
+        },
+        lambda: svc.render_and_optionally_archive(
+            params["stp_path"],
+            params["selections"],
+            out_dir,
+            part_name=params["part_name"],
+            profile_id=current_user.id,
+            customer_id=params["customer_id"],
+            material_process=params["material_process"],
+            drawing_notes=tuple(params["drawing_notes"]),
+            include_section=params["include_section"],
+            simplified_views=params["simplified_views"],
+            archive_to_personal=params["archive_to_personal"],
+            enabled_views=params["enabled_views"],
+            render_theme=params["render_theme"],
+            reference_drawing_file=params["reference_drawing_file"],
+            general_tolerance_table=params["general_tolerance_table"],
+            approved_process_callouts=params["approved_process_callouts"],
+            view_alignment_plan=params["view_alignment_plan"],
+            surface_zone_overrides=params.get("surface_zone_overrides"),
+            thermal_zone_override=params.get("thermal_zone_override"),
+            show_datum_symbols=bool(params.get("show_datum_symbols", True)),
+            show_overlay_circles=bool(params.get("show_overlay_circles", True)),
+        ),
     )
 
     files_urls: Dict[str, str] = {}
@@ -1652,7 +1752,7 @@ def _run_async_v3_render_job(
                     status="processing",
                     stage="rendering",
                     progress=0.35,
-                    message="已取得伺服器算力，V5.7 正在計算多視圖投影與尺寸排版（複雜組件請稍候）...",
+                    message="已取得伺服器算力，V5.8 獨立子行程正在計算多視圖投影與尺寸排版（單任務崩潰隔離中）...",
                     started_at=now,
                 )
             if job_id in _v3_active_jobs:
@@ -1666,7 +1766,7 @@ def _run_async_v3_render_job(
                     status="completed",
                     stage="completed",
                     progress=1.0,
-                    message="V5.7 工程圖已完成並自動保存至歷史紀錄",
+                    message="V5.8 工程圖已完成並自動保存至歷史紀錄",
                     result=payload,
                     completed_at=done_at,
                 )

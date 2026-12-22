@@ -223,11 +223,11 @@ class StressTestService:
             mem_percent = float(sample.get("memory_percent") or 0.0)
         except Exception:
             pass
-        # Smart ceiling: scales naturally with CPU & RAM without wasting time probing 32 workers on a laptop
+        # Smart ceiling: scales naturally with host CPU & RAM up to server-grade limits
         ram_gb = mem_total / (1024 ** 3) if mem_total > 0 else 16.0
-        ram_based_cap = max(2, int(ram_gb // 2))
-        cpu_based_cap = max(2, min(cpu_count, 16))
-        recommended_probe_ceiling = max(2, min(int(probe_limit), cpu_based_cap, ram_based_cap, 12))
+        ram_based_cap = max(2, int(ram_gb // 1.5))
+        cpu_based_cap = max(2, min(cpu_count, 24))
+        recommended_probe_ceiling = max(2, min(int(probe_limit), cpu_based_cap, ram_based_cap, 24))
         default_fix = self.pick_default_fixture()
         return {
             "cpu_count": cpu_count,

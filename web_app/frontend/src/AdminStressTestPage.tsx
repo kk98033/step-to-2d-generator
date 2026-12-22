@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import axios from 'axios';
 import {
-  Activity, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Cpu, Database,
-  Download, Gauge, History, MemoryStick, Play, RefreshCw, RotateCcw,
+  Activity, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, Copy, Cpu, Database,
+  Download, Gauge, History, MemoryStick, Play, RefreshCw, RotateCcw, Server,
   ShieldCheck, Sliders, Square, Trash2, Users, Zap,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
@@ -179,7 +179,7 @@ type HostProfile = {
 };
 
 function engineDisplayName(engine?: string): string {
-  if (engine === 'v3_aag') return 'V5.5 AAG 引擎（最新版）';
+  if (engine === 'v3_aag') return 'V5.8 AAG 引擎（子行程崩潰隔離・最新版）';
   if (engine === 'experimental_v026') return 'V2 實驗引擎 [Archive]';
   if (engine === 'legacy_smart') return 'V1 舊版引擎 [Archive]';
   return engine || '—';
@@ -218,6 +218,8 @@ export default function AdminStressTestPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [samples, setSamples] = useState<LiveSample[]>([]);
+  const [customBurstUsers, setCustomBurstUsers] = useState<number>(30);
+  const [copiedCompose, setCopiedCompose] = useState(false);
 
   const load = async () => {
     const [configResponse, runsResponse] = await Promise.all([
@@ -411,6 +413,7 @@ export default function AdminStressTestPage() {
   const recommendation = report?.recommendation || current?.recommendation || null;
   const application = current?.capacity_application;
   const capacityPlanning = report?.capacity_planning || null;
+  const containerRec = capacityPlanning?.container_recommendation || null;
   const assessments: any[] = recommendation?.level_assessments || [];
   const reportResults: any[] = report?.results || [];
   const reportWorkers = reportResults.flatMap(result => result.workers || []);
@@ -430,6 +433,8 @@ export default function AdminStressTestPage() {
         slots: Number(pool.recommended_active_slots || 0),
         verifiedCeiling: Number(pool.verified_individual_ceiling || 0),
         averageSeconds: Number(pool.measured_average_job_seconds || 0),
+        p95Seconds: Number(pool.measured_p95_job_seconds || 0),
+        serverLimits: pool.server_limits || null,
         scenarios: pool.queue_scenarios || [],
       }));
     }
@@ -536,7 +541,7 @@ export default function AdminStressTestPage() {
               }}
             >
               <Zap size={16} />
-              <span>一鍵自動檢測本機安全容量（V3 AAG）</span>
+              <span>一鍵自動檢測本機極限與最佳容器設定（V5.8 AAG）</span>
             </button>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -595,7 +600,7 @@ export default function AdminStressTestPage() {
               {selectedFixture && <div style={{ ...muted, marginTop: -4, marginBottom: 12, wordBreak: 'break-all' }}>{selectedFixture.relative_path}</div>}
               <label style={labelStyle}>繪圖引擎
                 <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-                  <option value="v3_aag">V5.5 AAG 引擎（最新版 · 建議）</option>
+                  <option value="v3_aag">V5.8 AAG 引擎（子行程崩潰隔離・建議）</option>
                   <option value="experimental_v026">V2 實驗繪圖引擎 [Archive]</option>
                   <option value="legacy_smart">V1 舊版繪圖引擎 [Archive]</option>
                 </select>
@@ -776,27 +781,123 @@ export default function AdminStressTestPage() {
             <ReportField label="最低 API 可用率" value={`${reportMinAvailability.toFixed(1)}%`} warn={reportMinAvailability < 99.5} />
             <ReportField label="Worker 失敗" value={`${reportFailures.length} 個`} warn={reportFailures.length > 0} />
           </div>
+          {containerRec && (
+            <div style={{ border: '1px solid #166534', background: '#0e1f16', borderRadius: 6, padding: 14, marginBottom: 16 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, color: '#86efac', fontSize: 14, fontWeight: 700 }}>
+                  <Server size={16} />
+                  <span>本機最佳容器設定建議與極限總結</span>
+                </div>
+                <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 3, background: '#14291f', border: '1px solid #15803d', color: '#86efac', fontWeight: 600 }}>
+                  單任務獨立子行程隔離（與正式線 V5.8 一致）
+                </span>
+              </div>
+              {containerRec.executive_summary_zh && (
+                <p style={{ margin: '0 0 12px', fontSize: 13, color: '#dcfce7', lineHeight: 1.65 }}>
+                  {containerRec.executive_summary_zh}
+                </p>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginBottom: 12 }}>
+                <ReportField label="建議容器 CPU" value={`${containerRec.recommended_container_cpus} / ${containerRec.host_cpu_count} 核`} />
+                <ReportField label="建議容器記憶體" value={`${containerRec.recommended_container_mem_limit_gb} GB`} />
+                <ReportField label="建議 SHM 共享記憶體" value={`${containerRec.recommended_shm_size_mb} MB`} />
+                <ReportField label="單子行程峰值記憶體" value={`${Math.round(Number(containerRec.measured_per_worker_peak_mb || 0))} MB`} />
+                <ReportField label="總免排隊重型上限" value={`${containerRec.recommended_total_heavy_slots} 人`} />
+              </div>
+              {containerRec.docker_compose_snippet && (
+                <div style={{ background: '#111111', border: '1px solid #2e2e2e', borderRadius: 4, padding: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, color: '#a3a3a3', fontWeight: 600 }}>建議 docker-compose.yml 資源與併發設定</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(String(containerRec.docker_compose_snippet)).catch(() => {});
+                        setCopiedCompose(true);
+                        window.setTimeout(() => setCopiedCompose(false), 2000);
+                      }}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 8px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: '#e5e5e5', fontSize: 11, cursor: 'pointer' }}
+                    >
+                      {copiedCompose ? <><Check size={12} color="#4ade80" />已複製</> : <><Copy size={12} />複製 YAML</>}
+                    </button>
+                  </div>
+                  <pre style={{ margin: 0, fontSize: 11, color: '#cbd5e1', overflowX: 'auto', lineHeight: 1.5, fontFamily: 'monospace' }}>
+                    {containerRec.docker_compose_snippet}
+                  </pre>
+                </div>
+              )}
+            </div>
+          )}
+
           <div style={{ border: '1px solid #1e3a5f', background: '#101923', padding: 13, marginBottom: 16 }}>
-            <strong style={{ color: '#bfdbfe', fontSize: 13 }}>容量數字的正確解讀</strong>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <strong style={{ color: '#bfdbfe', fontSize: 13 }}>伺服器動態極限與排隊等待報告</strong>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#cbd5e1' }}>
+                <span>自訂試算同時湧入人數：</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={2000}
+                  value={customBurstUsers}
+                  onChange={(e) => setCustomBurstUsers(Math.max(1, Math.min(2000, Number(e.target.value) || 1)))}
+                  style={{ ...fieldStyle, width: 84, padding: '4px 8px', fontSize: 12 }}
+                />
+                <span>人</span>
+              </label>
+            </div>
             <p style={{ ...muted, margin: '8px 0 10px', lineHeight: 1.6 }}>
-              這份報告測量的是「這台主機、這個 STEP 模型、這個引擎」可同時執行的真實 CAD Worker，不是登入網站的總人數。瀏覽、查詢結果與閒置使用者不會占用這個容量；提交模型分析或標註時才會進入對應工作池。
+              以下階梯會依<strong>本台伺服器實測效能動態推算極限</strong>（免排隊極限、開始排隊門檻、平均等 1 分鐘／3 分鐘、5 分鐘／10 分鐘整批清空極限），亦可於上方直接輸入任意人數即時試算。瀏覽與快取檢視不佔用算力名額。
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
-              <ReportField label="本機建議同時重型 CAD 使用者" value={`${Number(capacityPlanning?.recommended_simultaneous_heavy_users || capacityRows.reduce((sum: number, row: any) => sum + row.slots, 0))} 人`} />
+              <ReportField label="本機建議同時免排隊重型上限" value={`${Number(capacityPlanning?.recommended_simultaneous_heavy_users || capacityRows.reduce((sum: number, row: any) => sum + row.slots, 0))} 人`} />
               <ReportField label="個別工作池已驗證上限合計" value={`${Number(capacityPlanning?.verified_individual_pool_ceiling_total || recommendation?.verified_active_heavy_user_ceiling || 0)} 人`} warn />
             </div>
-            {capacityRows.map((row: any) => <div key={row.workload} style={{ marginTop: 10 }}>
-              <div style={{ color: '#e5e5e5', fontSize: 12, marginBottom: 6 }}><strong>{row.label}</strong>：建議同時 {row.slots} 個重型作業{row.verifiedCeiling ? `，個別驗證上限 ${row.verifiedCeiling}` : ''}，實測單件平均 {row.averageSeconds ? formatDuration(row.averageSeconds) : '無法估計'}。</div>
-              <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
-                <thead><tr>{['同時送件', '立即執行', '初始排隊', '平均等待', 'P95 等待', '最後一人開始', '整批清空'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
-                <tbody>{row.scenarios.map((scenario: any) => <tr key={scenario.submitted_users}>
-                  <td style={tdStyle}>{scenario.submitted_users} 人</td><td style={tdStyle}>{scenario.active_immediately}</td><td style={tdStyle}>{scenario.queued_initially}</td>
-                  <td style={tdStyle}>{formatDuration(scenario.average_wait_seconds)}</td><td style={tdStyle}>{formatDuration(scenario.p95_wait_seconds)}</td>
-                  <td style={tdStyle}>{formatDuration(scenario.last_user_starts_after_seconds)}</td><td style={tdStyle}>{formatDuration(scenario.estimated_queue_drain_seconds)}</td>
-                </tr>)}</tbody>
-              </table></div>
-            </div>)}
-            <div style={{ ...muted, marginTop: 10 }}>排隊時間是以本次同模型輪次耗時估算；不同模型複雜度、網路與其他主機負載會改變實際等待時間。</div>
+            {capacityRows.map((row: any) => {
+              const simN = Math.max(1, Math.min(2000, customBurstUsers || 1));
+              const simSlots = Math.max(1, Number(row.slots || 1));
+              const simAvgJob = Math.max(0, Number(row.averageSeconds || 0));
+              const simWaits = Array.from({ length: simN }, (_, idx) => Math.floor(idx / simSlots) * simAvgJob);
+              const simSorted = [...simWaits].sort((a, b) => a - b);
+              const simAvgWait = simWaits.reduce((acc, v) => acc + v, 0) / simN;
+              const simP95Wait = simSorted[Math.max(0, Math.ceil(simN * 0.95) - 1)] || 0;
+              const simLastStart = Math.max(...simWaits, 0);
+              const simDrain = simLastStart + simAvgJob;
+              return (
+                <div key={row.workload} style={{ marginTop: 12 }}>
+                  <div style={{ color: '#e5e5e5', fontSize: 12, marginBottom: 6 }}>
+                    <strong>{row.label}</strong>：最多同時 <strong>{row.slots} 人</strong>免排隊
+                    {row.verifiedCeiling ? `（個別驗證上限 ${row.verifiedCeiling} 人）` : ''}，超過 {row.slots} 人開始排隊，實測單件平均 <strong>{row.averageSeconds ? formatDuration(row.averageSeconds) : '無法估計'}</strong>。
+                  </div>
+                  <div style={{ overflowX: 'auto' }}><table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11 }}>
+                    <thead><tr>{['伺服器極限階梯', '同時送件', '立即執行', '初始排隊', '平均等待', 'P95 等待', '最後一人開始', '整批清空'].map(label => <th key={label} style={thStyle}>{label}</th>)}</tr></thead>
+                    <tbody>
+                      {row.scenarios.map((scenario: any) => (
+                        <tr key={scenario.submitted_users}>
+                          <td style={{ ...tdStyle, color: '#93c5fd', fontWeight: 500 }}>{scenario.scenario_label || `${scenario.submitted_users} 人情境`}</td>
+                          <td style={tdStyle}>{scenario.submitted_users} 人</td>
+                          <td style={tdStyle}>{scenario.active_immediately}</td>
+                          <td style={tdStyle}>{scenario.queued_initially}</td>
+                          <td style={tdStyle}>{formatDuration(scenario.average_wait_seconds)}</td>
+                          <td style={tdStyle}>{formatDuration(scenario.p95_wait_seconds)}</td>
+                          <td style={tdStyle}>{formatDuration(scenario.last_user_starts_after_seconds)}</td>
+                          <td style={tdStyle}>{formatDuration(scenario.estimated_queue_drain_seconds)}</td>
+                        </tr>
+                      ))}
+                      <tr style={{ background: '#172554' }}>
+                        <td style={{ ...tdStyle, color: '#fde68a', fontWeight: 700 }}>自訂試算（{simN} 人同時送件）</td>
+                        <td style={{ ...tdStyle, color: '#ffffff', fontWeight: 700 }}>{simN} 人</td>
+                        <td style={{ ...tdStyle, color: '#ffffff' }}>{Math.min(simN, simSlots)}</td>
+                        <td style={{ ...tdStyle, color: '#ffffff' }}>{Math.max(0, simN - simSlots)}</td>
+                        <td style={{ ...tdStyle, color: '#86efac', fontWeight: 700 }}>{formatDuration(simAvgWait)}</td>
+                        <td style={{ ...tdStyle, color: '#ffffff' }}>{formatDuration(simP95Wait)}</td>
+                        <td style={{ ...tdStyle, color: '#ffffff' }}>{formatDuration(simLastStart)}</td>
+                        <td style={{ ...tdStyle, color: '#fde68a', fontWeight: 700 }}>{formatDuration(simDrain)}</td>
+                      </tr>
+                    </tbody>
+                  </table></div>
+                </div>
+              );
+            })}
+            <div style={{ ...muted, marginTop: 10 }}>排隊時間是以本次同模型實測子行程耗時估算；不同模型複雜度、網路與其他主機負載會改變實際等待時間。</div>
           </div>
           <CapacityCharts assessments={assessments} />
           {reportResults.length > 0 && <div style={{ overflowX: 'auto' }}>

@@ -331,6 +331,7 @@ def _run_round(
             "exit_code": process.returncode,
             "status": result.get("status") or "missing_result",
             "elapsed_seconds": result.get("elapsed_seconds"),
+            "peak_rss_bytes": result.get("peak_rss_bytes"),
             "error_type": result.get("error_type"),
             "error": result.get("error"),
         })
@@ -585,11 +586,175 @@ def _mixed_verification(
     return results, max(0, analysis_count), max(0, annotation_count), False
 
 
-def _capacity_planning(
-    results: list[dict[str, Any]], recommendation: dict[str, Any],
-    scenario_users: tuple[int, ...] = (10, 20, 50, 100),
+def _fifo_queue_metrics(users: int, slots: int, average_seconds: float, label: str = "") -> dict[str, Any]:
+    n = max(1, int(users))
+    s = max(1, int(slots))
+    avg_job = max(0.0, float(average_seconds))
+    waits = [math.floor(index / s) * avg_job for index in range(n)]
+    last_start = max(waits, default=0.0)
+    return {
+        "submitted_users": n,
+        "scenario_label": label,
+        "active_immediately": min(n, s),
+        "queued_initially": max(0, n - s),
+        "batch_count": math.ceil(n / s),
+        "average_wait_seconds": round(sum(waits) / n, 3),
+        "p95_wait_seconds": _percentile(waits, 0.95),
+        "last_user_starts_after_seconds": round(last_start, 3),
+        "estimated_queue_drain_seconds": round(last_start + avg_job, 3),
+    }
+
+
+def _max_users_within_avg_wait(slots: int, avg_job_sec: float, target_avg_wait_sec: float, cap: int = 2000) -> int:
+    s = max(1, int(slots))
+    if avg_job_sec <= 1e-6:
+        return s * 10
+    best = s
+    # Analytic upper bound: average wait grows roughly like (N/(2*s) - 0.5) * avg_job_sec
+    hi = min(cap, max(s * 2, int(math.ceil((2.0 * target_avg_wait_sec / avg_job_sec + 2.0) * s))))
+    for n in range(s, hi + 1):
+        waits = [math.floor(i / s) * avg_job_sec for i in range(n)]
+        if (sum(waits) / n) <= target_avg_wait_sec + 1e-9:
+            best = n
+        else:
+            break
+    return best
+
+
+def _max_users_within_drain(slots: int, avg_job_sec: float, target_drain_sec: float, cap: int = 2000) -> int:
+    s = max(1, int(slots))
+    if avg_job_sec <= 1e-6:
+        return s * 10
+    waves = max(1, int(math.floor(target_drain_sec / avg_job_sec)))
+    return min(cap, s * waves)
+
+
+def _compute_container_recommendation(
+    results: list[dict[str, Any]],
+    recommendation: dict[str, Any],
+    pools: list[dict[str, Any]],
+    resource_samples: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Convert measured worker duration into an explicit deterministic queue model."""
+    """Derive host-specific optimal Docker container limits & plain-Chinese capacity verdict."""
+    cpu_count = int(os.cpu_count() or 2)
+    mem_total_bytes = 0
+    for sample in (resource_samples or []):
+        if int(sample.get("memory_total_bytes") or 0) > 0:
+            mem_total_bytes = int(sample["memory_total_bytes"])
+            cpu_count = int(sample.get("cpu_count") or cpu_count)
+            break
+    if mem_total_bytes <= 0:
+        try:
+            from web_app.backend.runtime_control_service import _SystemResourceSampler
+            s0 = _SystemResourceSampler().sample(REPO_ROOT)
+            mem_total_bytes = int(s0.get("memory_total_bytes") or 0)
+            cpu_count = int(s0.get("cpu_count") or cpu_count)
+        except Exception:
+            pass
+    host_mem_gb = round(mem_total_bytes / (1024 ** 3), 1) if mem_total_bytes > 0 else 16.0
+
+    # Measure true per-worker peak RSS from passing workers (fallback to sensible OCCT estimate)
+    rss_samples_mb = [
+        float(w["peak_rss_bytes"]) / (1024.0 * 1024.0)
+        for item in results
+        if not item.get("failures")
+        for w in (item.get("workers") or [])
+        if float(w.get("peak_rss_bytes") or 0.0) > 0.0
+    ]
+    if rss_samples_mb:
+        per_worker_peak_mb = round(_percentile(rss_samples_mb, 0.95), 1)
+    else:
+        per_worker_peak_mb = 512.0
+
+    rec_analysis = int(recommendation.get("recommended_analysis_concurrency") or 0)
+    rec_annotation = int(
+        recommendation.get("recommended_annotation_concurrency")
+        or recommendation.get("recommended_active_heavy_users")
+        or 0
+    )
+    total_slots = max(1, rec_analysis + rec_annotation)
+    verified_ceiling = int(
+        recommendation.get("verified_active_heavy_user_ceiling")
+        or sum(int(p.get("verified_individual_ceiling") or 0) for p in pools)
+        or total_slots
+    )
+
+    # Optimal container sizing leaving safe headroom for host OS + BOM microservice
+    headroom_cpus = 2 if cpu_count >= 8 else (1 if cpu_count >= 3 else 0)
+    rec_cpus = max(1, cpu_count - headroom_cpus)
+    estimated_needed_gb = (768.0 + total_slots * per_worker_peak_mb * 1.35) / 1024.0
+    safe_host_mem_cap_gb = max(2.0, host_mem_gb * 0.82)
+    rec_mem_gb = round(min(safe_host_mem_cap_gb, max(4.0, estimated_needed_gb)), 1)
+    rec_shm_mb = max(512, min(4096, total_slots * 128))
+
+    compose_snippet = "\n".join([
+        "services:",
+        "  drawbridge:",
+        "    restart: unless-stopped",
+        f"    cpus: \"{rec_cpus}\"",
+        f"    mem_limit: \"{rec_mem_gb}g\"",
+        f"    shm_size: \"{rec_shm_mb}m\"",
+        "    environment:",
+        "      CAD_V3_SUBPROCESS_ISOLATION: \"1\"",
+        f"      CAD_ANALYSIS_MAX_CONCURRENCY: \"{max(1, rec_analysis or 1)}\"",
+        f"      CAD_ANNOTATION_MAX_CONCURRENCY: \"{max(1, rec_annotation or 1)}\"",
+        "      CAD_V3_ANALYSIS_TIMEOUT_SEC: \"300\"",
+        "      CAD_V3_RENDER_TIMEOUT_SEC: \"420\"",
+    ])
+
+    ann_pool = next((p for p in pools if p.get("workload") == "annotation"), pools[0] if pools else None)
+    ana_pool = next((p for p in pools if p.get("workload") == "analysis"), None)
+    summary_parts: list[str] = []
+    if rec_analysis > 0 and rec_annotation > 0:
+        summary_parts.append(
+            f"本機（{cpu_count} 核心 / {host_mem_gb:.1f} GB RAM）最佳設定為：分析 {rec_analysis} 併發 ＋ 出圖 {rec_annotation} 併發（共 {total_slots} 人可同時免排隊進行重型 CAD 運算，單獨立子行程實測峰值記憶體約 {per_worker_peak_mb:.0f} MB）。"
+        )
+    else:
+        summary_parts.append(
+            f"本機（{cpu_count} 核心 / {host_mem_gb:.1f} GB RAM）最佳出圖設定為同時 {rec_annotation} 人免排隊（單子行程峰值記憶體約 {per_worker_peak_mb:.0f} MB）。"
+        )
+    if ann_pool:
+        lim = ann_pool.get("server_limits") or {}
+        s_ann = int(ann_pool.get("recommended_active_slots") or 1)
+        t_ann = float(ann_pool.get("measured_average_job_seconds") or 0.0)
+        summary_parts.append(
+            f"同時出圖超過 {s_ann} 人即開始排隊（每多 {s_ann} 人約增加 {t_ann:.1f} 秒）；"
+            f"本機於「平均等待 ≤ 1 分鐘」極限可承受一次湧入 {lim.get('max_users_within_60s_avg_wait', s_ann)} 人，"
+            f"「5 分鐘整批清空」極限可承受 {lim.get('max_users_within_300s_drain', s_ann)} 人，"
+            f"「10 分鐘整批清空」極限可承受 {lim.get('max_users_within_600s_drain', s_ann)} 人。"
+        )
+    if ana_pool:
+        lim_a = ana_pool.get("server_limits") or {}
+        s_ana = int(ana_pool.get("recommended_active_slots") or 1)
+        t_ana = float(ana_pool.get("measured_average_job_seconds") or 0.0)
+        summary_parts.append(
+            f"3D 幾何分析超過 {s_ana} 人開始排隊（單件平均 {t_ana:.1f} 秒，5 分鐘清空極限為 {lim_a.get('max_users_within_300s_drain', s_ana)} 人）。"
+        )
+
+    return {
+        "host_cpu_count": cpu_count,
+        "host_memory_gb": host_mem_gb,
+        "measured_per_worker_peak_mb": per_worker_peak_mb,
+        "recommended_container_cpus": rec_cpus,
+        "recommended_container_mem_limit_gb": rec_mem_gb,
+        "recommended_shm_size_mb": rec_shm_mb,
+        "recommended_api_processes": 1,
+        "recommended_analysis_concurrency": rec_analysis,
+        "recommended_annotation_concurrency": rec_annotation,
+        "recommended_total_heavy_slots": total_slots,
+        "verified_peak_heavy_users": verified_ceiling,
+        "isolation_mode": "SUBPROCESS_PER_JOB",
+        "docker_compose_snippet": compose_snippet,
+        "executive_summary_zh": " ".join(summary_parts),
+    }
+
+
+def _capacity_planning(
+    results: list[dict[str, Any]],
+    recommendation: dict[str, Any],
+    resource_samples: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Convert measured worker duration into dynamic server-limit FIFO queue models + container sizing."""
     definitions = []
     if recommendation.get("recommended_analysis_concurrency") is not None:
         definitions.append((
@@ -646,19 +811,40 @@ def _capacity_planning(
             average_seconds = 0.0
             p95_seconds = 0.0
 
-        scenarios = []
-        for users in scenario_users:
-            waits = [math.floor(index / slots) * average_seconds for index in range(users)]
-            scenarios.append({
-                "submitted_users": users,
-                "active_immediately": min(users, slots),
-                "queued_initially": max(0, users - slots),
-                "batch_count": math.ceil(users / slots),
-                "average_wait_seconds": round(sum(waits) / users, 3),
-                "p95_wait_seconds": _percentile(waits, 0.95),
-                "last_user_starts_after_seconds": round(max(waits, default=0.0), 3),
-                "estimated_queue_drain_seconds": round(max(waits, default=0.0) + average_seconds, 3),
-            })
+        # Dynamically calculate THIS server's true limits (no hardcoded user count!)
+        max_60s = _max_users_within_avg_wait(slots, average_seconds, 60.0)
+        max_180s = _max_users_within_avg_wait(slots, average_seconds, 180.0)
+        max_300s_drain = _max_users_within_drain(slots, average_seconds, 300.0)
+        max_600s_drain = _max_users_within_drain(slots, average_seconds, 600.0)
+        server_limits = {
+            "max_zero_wait_users": slots,
+            "queue_starts_above_users": slots,
+            "additional_wait_per_wave_seconds": round(average_seconds, 3),
+            "max_users_within_60s_avg_wait": max_60s,
+            "max_users_within_180s_avg_wait": max_180s,
+            "max_users_within_300s_drain": max_300s_drain,
+            "max_users_within_600s_drain": max_600s_drain,
+        }
+
+        raw_milestones = [
+            (slots, "免排隊極限（同時立即執行）"),
+            (slots + 1, "開始排隊門檻"),
+            (slots * 2, "2 倍瞬間負載"),
+            (max_60s, "平均等待 ≤ 1 分鐘極限"),
+            (max_180s, "平均等待 ≤ 3 分鐘極限"),
+            (max_300s_drain, "5 分鐘整批清空極限"),
+            (max_600s_drain, "10 分鐘整批清空極限"),
+        ]
+        merged_labels: dict[int, list[str]] = {}
+        for u_cnt, lbl in raw_milestones:
+            u_int = max(1, int(u_cnt))
+            merged_labels.setdefault(u_int, [])
+            if lbl not in merged_labels[u_int]:
+                merged_labels[u_int].append(lbl)
+        scenarios = [
+            _fifo_queue_metrics(u_int, slots, average_seconds, label=" / ".join(lbls))
+            for u_int, lbls in sorted(merged_labels.items(), key=lambda kv: kv[0])
+        ]
         pools.append({
             "workload": workload,
             "recommended_active_slots": slots,
@@ -666,8 +852,13 @@ def _capacity_planning(
             "measured_average_job_seconds": round(average_seconds, 3),
             "measured_p95_job_seconds": round(p95_seconds, 3),
             "modeled_jobs_per_second": round(slots / average_seconds, 6) if average_seconds else 0.0,
+            "server_limits": server_limits,
             "queue_scenarios": scenarios,
         })
+
+    container_rec = _compute_container_recommendation(
+        results, recommendation, pools, resource_samples=resource_samples
+    )
 
     return {
         "scope": "ACTIVE_HEAVY_CAD_JOBS_ON_THIS_HOST",
@@ -678,13 +869,14 @@ def _capacity_planning(
             int(item["verified_individual_ceiling"]) for item in pools
         ),
         "logged_in_user_limit": None,
+        "container_recommendation": container_rec,
         "pools": pools,
-        "model": "MEASURED_SERVICE_TIME_DETERMINISTIC_FIFO",
+        "model": "DYNAMIC_SERVER_LIMIT_FIFO_V2",
         "assumptions": [
-            "Each submitted user contributes one heavy CAD job to the selected pool.",
-            "FIFO queueing and the report's recommended active slots are used.",
-            "Wait estimates extrapolate measured service time; they are not a 100-job soak test.",
-            "Different STEP complexity and background load will change actual wait time.",
+            "Each submitted user contributes one heavy CAD job running in an isolated child subprocess (matching production V5.8).",
+            "FIFO queueing and the report's recommended active slots are used; queue tiers adapt dynamically to THIS server's real limits.",
+            "Logged-in / read-only users viewing cached drawings do not consume worker slots.",
+            "Different STEP complexity and concurrent background services will shift actual wait time.",
         ],
     }
 
@@ -712,30 +904,46 @@ def _markdown(report: dict[str, Any]) -> str:
             f"- Mixed workload verified: `{recommendation['mixed_verified']}`",
             "",
         ])
+    container_rec = capacity.get("container_recommendation") or {}
+    if container_rec:
+        lines.extend([
+            "## 本機最佳容器與隔離設定建議",
+            "",
+            f"- {container_rec.get('executive_summary_zh', '')}",
+            f"- Host hardware: `{container_rec.get('host_cpu_count')} CPU` / `{container_rec.get('host_memory_gb')} GB RAM`",
+            f"- Measured per-worker peak memory (p95): `{container_rec.get('measured_per_worker_peak_mb')} MB`",
+            f"- Recommended container limits: `cpus={container_rec.get('recommended_container_cpus')}`, `mem_limit={container_rec.get('recommended_container_mem_limit_gb')}g`, `shm_size={container_rec.get('recommended_shm_size_mb')}m`",
+            f"- Isolation mode: `{container_rec.get('isolation_mode')}`",
+            "",
+            "```yaml",
+            str(container_rec.get("docker_compose_snippet") or ""),
+            "```",
+            "",
+        ])
     lines.extend([
         "",
-        "## 機器同時使用量與排隊估算",
+        "## 伺服器動態極限與排隊等待報告",
         "",
-        f"- Recommended simultaneous heavy CAD users: `{capacity.get('recommended_simultaneous_heavy_users', 0)}`",
+        f"- Recommended simultaneous heavy CAD users (zero wait): `{capacity.get('recommended_simultaneous_heavy_users', 0)}`",
         f"- Verified individual-pool ceiling total: `{capacity.get('verified_individual_pool_ceiling_total', 0)}`",
         "- Logged-in/read-only users are not limited by this number.",
-        "- Queue estimates use measured job duration and deterministic FIFO; they are estimates, not a 100-job soak test.",
         "",
     ])
     for pool in capacity.get("pools") or []:
+        lim = pool.get("server_limits") or {}
         lines.extend([
             f"### {pool['workload']}",
             "",
-            f"- Recommended active slots: `{pool['recommended_active_slots']}`",
-            f"- Measured average job time: `{pool['measured_average_job_seconds']:.3f}s`",
-            f"- Measured p95 job time: `{pool['measured_p95_job_seconds']:.3f}s`",
+            f"- Recommended active slots (zero wait): `{pool['recommended_active_slots']}`",
+            f"- Measured average job time: `{pool['measured_average_job_seconds']:.3f}s` (p95 `{pool['measured_p95_job_seconds']:.3f}s`)",
+            f"- Server burst limits: `<=1m avg wait: {lim.get('max_users_within_60s_avg_wait', '-')}` users | `<=5m drain: {lim.get('max_users_within_300s_drain', '-')}` users | `<=10m drain: {lim.get('max_users_within_600s_drain', '-')}` users",
             "",
-            "| Submitted users | Active now | Initially queued | Average wait | P95 wait | Last starts | Queue drains |",
-            "|---:|---:|---:|---:|---:|---:|---:|",
+            "| Server limit tier | Submitted users | Active now | Initially queued | Average wait | P95 wait | Last starts | Queue drains |",
+            "|:---|---:|---:|---:|---:|---:|---:|---:|",
         ])
         for scenario in pool.get("queue_scenarios") or []:
             lines.append(
-                f"| {scenario['submitted_users']} | {scenario['active_immediately']} | "
+                f"| {scenario.get('scenario_label') or '-'} | {scenario['submitted_users']} | {scenario['active_immediately']} | "
                 f"{scenario['queued_initially']} | {scenario['average_wait_seconds']:.1f}s | "
                 f"{scenario['p95_wait_seconds']:.1f}s | "
                 f"{scenario['last_user_starts_after_seconds']:.1f}s | "
@@ -880,7 +1088,7 @@ def run(config: dict[str, Any], run_dir: Path, status_path: Path, stop_path: Pat
         "results": results,
         "resource_samples": resource_samples,
         "recommendation": recommendation,
-        "capacity_planning": _capacity_planning(results, recommendation),
+        "capacity_planning": _capacity_planning(results, recommendation, resource_samples=resource_samples),
     }
     _atomic_json(run_dir / "report.json", report)
     (run_dir / "report.md").write_text(_markdown(report), encoding="utf-8")

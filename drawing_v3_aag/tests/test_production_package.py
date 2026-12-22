@@ -22,7 +22,7 @@ from drawing_v3_aag import (
 class TestProductionDrawingV3Package(unittest.TestCase):
     def test_zero_experimental_lab_dependency_and_prod_db_mount(self):
         self.assertEqual(ENGINE_ID, "v3_aag")
-        self.assertEqual(ENGINE_VERSION, "5.8.1")
+        self.assertEqual(ENGINE_VERSION, "5.8.2")
         leaked = [m for m in sys.modules if "experimental_lab" in m]
         self.assertEqual(leaked, [], f"Production package must never import experimental_lab: {leaked}")
         self.assertTrue(DEFAULT_V3_HIST_DB.is_file(), f"Mounted historical DB missing: {DEFAULT_V3_HIST_DB}")

@@ -2561,6 +2561,8 @@ class V3EngineService:
         self.runs_dir.mkdir(parents=True, exist_ok=True)
         p_db = Path(personal_db_path) if personal_db_path else (self.runs_dir / "v3_personal.db")
         p_db.parent.mkdir(parents=True, exist_ok=True)
+        self.personal_db_path = p_db
+        self.historical_db_path = Path(historical_db_path) if historical_db_path else None
         self.store = V3PersonalizationStore(p_db)
         self.tolerance = V3ToleranceEngine(
             self.store,

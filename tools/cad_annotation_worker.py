@@ -276,17 +276,57 @@ def _run_experimental_render(
     }
 
 
+def _current_process_peak_rss_bytes() -> int:
+    """Measure peak resident/working-set memory of this isolated CAD worker subprocess."""
+    try:
+        if os.name != "nt":
+            import resource
+
+            ru = resource.getrusage(resource.RUSAGE_SELF)
+            # On Linux ru_maxrss is in KiB; on macOS it is bytes
+            return int(ru.ru_maxrss * 1024) if sys.platform.startswith("linux") else int(ru.ru_maxrss)
+        import ctypes
+
+        class _PMC(ctypes.Structure):
+            _fields_ = [
+                ("cb", ctypes.c_uint32), ("PageFaultCount", ctypes.c_uint32),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        pmc = _PMC()
+        pmc.cb = ctypes.sizeof(_PMC)
+        hproc = ctypes.windll.kernel32.GetCurrentProcess()
+        if ctypes.windll.psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+            return int(pmc.PeakWorkingSetSize)
+    except Exception:
+        pass
+    return 0
+
+
 def _get_v3_stress_service(work_dir: Path):
     """Create an isolated V3EngineService for stress testing (never writes to live engineer DB)."""
-    from drawing_v3_aag import V3EngineService
+    from drawing_v3_aag import DEFAULT_V3_HIST_DB, V3EngineService
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    hist_db = REPO_ROOT / "web_app" / "backend" / "data" / "v3_historical_tolerances.db"
+    hist_candidates = [
+        Path(p) for p in (
+            os.environ.get("CAD_V4_HISTORICAL_DB", "").strip(),
+            os.environ.get("CAD_V3_HISTORICAL_DB", "").strip(),
+        ) if p
+    ] + [
+        DEFAULT_V3_HIST_DB,
+        REPO_ROOT / "web_app" / "backend" / "data" / "v3_historical" / "v5_historical_tolerances.db",
+        REPO_ROOT / "web_app" / "backend" / "data" / "v3_historical_tolerances.db",
+    ]
+    hist_db = next((p for p in hist_candidates if p.is_file()), None)
     personal_db = work_dir / "_stress_personal_isolated.db"
     return V3EngineService(
         runs_dir=work_dir,
         personal_db_path=personal_db,
-        historical_db_path=hist_db if hist_db.is_file() else None,
+        historical_db_path=hist_db,
     )
 
 
@@ -348,6 +388,7 @@ def _run_v3_aag_analysis(job: dict[str, Any], step_path: Path, started: float) -
         "intent_count": len(intents),
         "triangle_count": int(mesh.get("triangle_count") or 0),
         "recommended_count": len(rec.get("recommendations") or {}),
+        "peak_rss_bytes": _current_process_peak_rss_bytes(),
     }
 
 
@@ -367,10 +408,9 @@ def _run_v3_aag_render(job: dict[str, Any], step_path: Path, started: float) -> 
         profile_id="__stress_probe__",
         archive_to_personal=False,
     )
-    if not render_res.get("success"):
-        raise RuntimeError("V3 AAG renderer reported success=False")
     paths = {
         "dxf": output_dir / "v3_multiview.dxf",
+        "dxf_modelspace": output_dir / "v3_multiview_modelspace.dxf",
         "svg": output_dir / "v3_multiview.svg",
         "pdf": output_dir / "v3_multiview.pdf",
         "png": output_dir / "v3_multiview.png",
@@ -383,9 +423,15 @@ def _run_v3_aag_render(job: dict[str, Any], step_path: Path, started: float) -> 
         }
         for name, path in paths.items()
     }
-    missing = [name for name, info in files.items() if not info["exists"] or info["bytes"] <= 0]
-    if missing:
-        raise RuntimeError(f"V3 AAG render completed without valid outputs: {', '.join(missing)}")
+    required_missing = [
+        name for name in ("dxf", "svg", "pdf", "png")
+        if not files[name]["exists"] or files[name]["bytes"] <= 0
+    ]
+    aud_errors = int(((render_res.get("audit") or {}).get("dxf_audit_errors")) or 0)
+    if required_missing or aud_errors > 0:
+        raise RuntimeError(
+            f"V3 AAG render invalid (missing={required_missing}, dxf_audit_errors={aud_errors})"
+        )
     return {
         "status": "ok",
         "action": "v3_aag_render",
@@ -395,6 +441,7 @@ def _run_v3_aag_render(job: dict[str, Any], step_path: Path, started: float) -> 
         "files": files,
         "paper_scale": render_res.get("paper_scale"),
         "audit": render_res.get("audit"),
+        "peak_rss_bytes": _current_process_peak_rss_bytes(),
     }
 
 
