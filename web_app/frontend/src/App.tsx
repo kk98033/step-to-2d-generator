@@ -4,7 +4,7 @@ import {
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
   Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw, RefreshCw,
-  Cpu, Database, ExternalLink, FlaskConical, Activity, X, UserRound, ShieldCheck
+  Cpu, Database, ExternalLink, FlaskConical, Activity, Upload, X, UserRound, ShieldCheck
 } from 'lucide-react';
 import axios from 'axios';
 import { AnalysisCache } from './analysisCache';
@@ -16,6 +16,7 @@ import RecommendationScopePanel from './RecommendationScopePanel';
 import { readRecommendationScope, saveRecommendationScope } from './recommendationScopeStorage';
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import { ForceconMark } from './BrandLogo';
+import { KbUploadModal } from './KbUploadModal';
 import SystemStatus from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
 import { ModelDiffWorkbench } from './ModelDiffWorkbench';
@@ -782,6 +783,7 @@ function WorkspaceApp({
   const [annotationQueuePosition, setAnnotationQueuePosition] = useState(0);
   const [annotationWorkerLimit, setAnnotationWorkerLimit] = useState(1);
   const [v3QueueJob, setV3QueueJob] = useState<V3RenderJobStatus | null>(null);
+  const [kbUploadOpen, setKbUploadOpen] = useState(false);
 
   useEffect(() => {
     const onQueueUpdate = (evt: Event) => {
@@ -2198,12 +2200,20 @@ function WorkspaceApp({
             href="/bom/"
             target="_blank"
             rel="noopener"
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', boxSizing: 'border-box', margin: '16px 0 20px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#dbeafe', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', boxSizing: 'border-box', margin: '16px 0 10px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#dbeafe', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
           >
             <Database size={17} />
             <span>BOM 表</span>
             <ExternalLink size={14} />
           </a>
+          <button
+            type="button"
+            onClick={() => setKbUploadOpen(true)}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', boxSizing: 'border-box', margin: '0 0 20px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#e5e5e5', fontSize: 14, fontWeight: 600, cursor: 'pointer' }}
+          >
+            <Upload size={16} color="#60a5fa" />
+            <span>上傳公司參考資料（圖庫投稿）</span>
+          </button>
           {/* Mode Toggle */}
           <div style={{ display: 'flex', background: '#222', borderRadius: 8, padding: 4, marginBottom: 24 }}>
             <button onClick={() => setUploadMode('single')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'single' ? '#3B82F6' : 'transparent', color: uploadMode === 'single' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>單一模型轉換</button>
@@ -4709,6 +4719,7 @@ function WorkspaceApp({
       <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />舊版推薦案例庫 [Archive]</button>
     )}
     {user.role === 'ADMIN' && caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
+    {kbUploadOpen && <KbUploadModal isAdmin={user.role === 'ADMIN'} onClose={() => setKbUploadOpen(false)} />}
     {v3QueueJob && !(annotationJobId || annotationTask) && (() => {
       const isTerm = v3QueueJob.status === 'completed' || v3QueueJob.status === 'error';
       const isQueued = v3QueueJob.status === 'queued' && (v3QueueJob.queue_position || 0) > 0;

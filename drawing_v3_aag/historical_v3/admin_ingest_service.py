@@ -20,8 +20,9 @@ import tempfile
 import threading
 import time
 import uuid
+import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional
 
 from .dxf_parser_v3 import (
@@ -36,6 +37,13 @@ from .schema_store import HistoricalToleranceStoreV3
 
 CODE_RE = re.compile(r"([0-9][A-Z0-9]{6,11}(?:-[A-Z0-9]{2,4})?)")
 MAX_SCAN_PREVIEW = 120
+
+KB_ALLOWED_UPLOAD_EXTS = frozenset({".dxf", ".dwg", ".stp", ".step", ".xlsx", ".xls", ".zip"})
+KB_ALLOWED_INNER_EXTS = frozenset({".dxf", ".dwg", ".stp", ".step", ".xlsx", ".xls"})
+KB_MAX_SINGLE_FILE_BYTES = 200 * 1024 * 1024
+KB_MAX_SUBMISSION_BYTES = 500 * 1024 * 1024
+KB_MAX_SUBMISSION_FILES = 300
+_SAFE_SUBMISSION_ID_RE = re.compile(r"^sub_[A-Za-z0-9_-]{6,64}$")
 
 
 def _utc_iso() -> str:
@@ -231,11 +239,16 @@ class V3KnowledgeBaseAdminService:
     def _discover_files(self, folder: Path) -> Dict[str, Any]:
         dxf_files: List[Path] = []
         dwg_files: List[Path] = []
+        step_files: List[Path] = []
+        bom_files: List[Path] = []
         step_by_stem: Dict[str, Path] = {}
         for fp in sorted(folder.rglob("*")):
             if not fp.is_file():
                 continue
-            if any(part.startswith(".") or part == "__pycache__" for part in fp.relative_to(folder).parts):
+            if any(
+                part.startswith(".") or part.startswith("~$") or part in ("__pycache__", "__MACOSX")
+                for part in fp.relative_to(folder).parts
+            ):
                 continue
             ext = fp.suffix.lower()
             if ext == ".dxf":
@@ -243,11 +256,20 @@ class V3KnowledgeBaseAdminService:
             elif ext == ".dwg":
                 dwg_files.append(fp)
             elif ext in (".stp", ".step"):
+                step_files.append(fp)
                 step_by_stem.setdefault(fp.stem.lower(), fp)
                 m = CODE_RE.search(fp.stem.upper())
                 if m:
                     step_by_stem.setdefault(m.group(1).lower(), fp)
-        return {"dxf": dxf_files, "dwg": dwg_files, "steps": step_by_stem}
+            elif ext in (".xlsx", ".xls"):
+                bom_files.append(fp)
+        return {
+            "dxf": dxf_files,
+            "dwg": dwg_files,
+            "steps": step_by_stem,
+            "step_files": step_files,
+            "bom_files": bom_files,
+        }
 
     @staticmethod
     def _derive_code(fp: Path, root: Path) -> tuple[str, str, str]:
@@ -277,8 +299,12 @@ class V3KnowledgeBaseAdminService:
                 "new_dwg_count": 0,
                 "already_ingested_count": 0,
                 "paired_step_count": 0,
+                "step_count": 0,
+                "bom_count": 0,
                 "total_cad_files": 0,
                 "files": [],
+                "step_files": [],
+                "bom_files": [],
                 "message": f"目錄不存在：{target}（可先按「儲存設定」自動建立，或確認伺服器路徑）",
             }
         if not target.is_dir():
@@ -331,6 +357,22 @@ class V3KnowledgeBaseAdminService:
                         }
                     )
 
+        step_preview = [
+            {
+                "relative_path": sp.relative_to(target).as_posix(),
+                "filename": sp.name,
+                "bytes": sp.stat().st_size,
+            }
+            for sp in disc["step_files"][:MAX_SCAN_PREVIEW]
+        ]
+        bom_preview = [
+            {
+                "relative_path": bp.relative_to(target).as_posix(),
+                "filename": bp.name,
+                "bytes": bp.stat().st_size,
+            }
+            for bp in disc["bom_files"][:MAX_SCAN_PREVIEW]
+        ]
         return {
             "folder": str(target.resolve()),
             "exists": True,
@@ -339,8 +381,12 @@ class V3KnowledgeBaseAdminService:
             "new_dwg_count": new_dwg,
             "already_ingested_count": already,
             "paired_step_count": paired_steps,
+            "step_count": len(disc["step_files"]),
+            "bom_count": len(disc["bom_files"]),
             "total_cad_files": len(disc["dxf"]) + len(disc["dwg"]),
             "files": preview,
+            "step_files": step_preview,
+            "bom_files": bom_preview,
             "preview_truncated": (len(disc["dxf"]) + len(disc["dwg"])) > MAX_SCAN_PREVIEW,
         }
 
@@ -365,6 +411,7 @@ class V3KnowledgeBaseAdminService:
         skip_duplicates: bool = True,
         notes: str = "",
         imported_by: str = "admin",
+        on_job_finished: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> Dict[str, Any]:
         cfg = self.get_config()
         target = Path((folder_path or cfg["inbox_folder"]).strip()).expanduser()
@@ -398,6 +445,7 @@ class V3KnowledgeBaseAdminService:
                 "skip_duplicates": bool(skip_duplicates),
                 "notes": notes,
                 "imported_by": imported_by,
+                "on_job_finished": on_job_finished,
             },
             daemon=True,
             name=f"v3-kb-ingest-{job_id}",
@@ -457,6 +505,7 @@ class V3KnowledgeBaseAdminService:
         skip_duplicates: bool,
         notes: str,
         imported_by: str,
+        on_job_finished: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     ) -> None:
         batch_id: Optional[str] = None
         try:
@@ -464,6 +513,22 @@ class V3KnowledgeBaseAdminService:
             disc = self._discover_files(target)
             existing_keys, existing_hashes = self.store.existing_drawing_keys()
             oda_ok = bool(oda_status.get("available"))
+
+            # Archive uploaded 3D STEP reference models permanently alongside dxf_reference
+            step_archive_dir = dxf_archive_dir.parent / "step_reference"
+            archived_steps_map: Dict[str, Path] = {}
+            archived_step_count = 0
+            if disc["step_files"]:
+                step_archive_dir.mkdir(parents=True, exist_ok=True)
+                for sp in disc["step_files"]:
+                    try:
+                        dst_sp = step_archive_dir / sp.name
+                        if dst_sp.resolve() != sp.resolve():
+                            shutil.copy2(sp, dst_sp)
+                        archived_steps_map[str(sp.resolve())] = dst_sp.resolve()
+                        archived_step_count += 1
+                    except OSError:
+                        pass
 
             dxf_queue: List[Dict[str, Any]] = []
             dwg_queue: List[Dict[str, Any]] = []
@@ -557,7 +622,13 @@ class V3KnowledgeBaseAdminService:
                         if archived_dxf.resolve() != dxf_ready.resolve():
                             shutil.copy2(dxf_ready, archived_dxf)
 
-                        doc, ctx, dims = parser.parse_file(str(archived_dxf), step_path=item["step_path"])
+                        step_path_str = str(item.get("step_path") or "")
+                        if step_path_str:
+                            resolved_sp = str(Path(step_path_str).resolve())
+                            if resolved_sp in archived_steps_map:
+                                step_path_str = str(archived_steps_map[resolved_sp])
+
+                        doc, ctx, dims = parser.parse_file(str(archived_dxf), step_path=step_path_str)
                         _apply_filename_domain_guard(ctx, item["orig_stem"], item["base"])
                         msp = doc.modelspace()
                         infer2d = Geometry2DInferV3(msp, ctx, dims=dims)
@@ -633,7 +704,7 @@ class V3KnowledgeBaseAdminService:
                             {
                                 "drawing_file": clean_bn,
                                 "dxf_path": str(archived_dxf.resolve()),
-                                "step_path": item["step_path"],
+                                "step_path": step_path_str,
                                 "svg_path": "",
                                 "part_number": ctx.part_number or item["code"],
                                 "title_raw": ctx.title_raw,
@@ -683,6 +754,7 @@ class V3KnowledgeBaseAdminService:
                 "skipped_duplicates": skipped_dup,
                 "skipped_without_oda": skipped_no_oda,
                 "failed_files": failed_cnt,
+                "archived_steps": archived_step_count,
                 "total_cases": total_cases,
                 "eligible_cases": eligible_cases,
                 "errors": errors[:30],
@@ -705,12 +777,18 @@ class V3KnowledgeBaseAdminService:
                 except Exception:
                     pass
             self._log(
-                f"批次匯入完成：成功 {ingested_ok} 張（核心 {core_cnt} / 隔離 {quarantined_cnt}），新增 {eligible_cases} 筆可推薦顯式公差。",
+                f"批次匯入完成：成功 {ingested_ok} 張（核心 {core_cnt} / 隔離 {quarantined_cnt}），"
+                f"封存 3D STEP {archived_step_count} 份，新增 {eligible_cases} 筆可推薦顯式公差。",
                 status="completed",
                 stage="DONE",
                 current=total_work,
                 result=summary,
             )
+            if on_job_finished:
+                try:
+                    on_job_finished("completed", summary)
+                except Exception:
+                    pass
         except Exception as exc:
             if batch_id:
                 try:
@@ -718,3 +796,293 @@ class V3KnowledgeBaseAdminService:
                 except Exception:
                     pass
             self._log(f"批次匯入發生異常：{type(exc).__name__}: {exc}", status="error", stage="FAILED")
+            if on_job_finished:
+                try:
+                    on_job_finished("error", {"error": str(exc), "batch_id": batch_id})
+                except Exception:
+                    pass
+
+
+def _sanitize_rel_path(raw_name: str) -> str:
+    """Return a safe relative POSIX path with no traversal, drive prefix, or control chars."""
+    cleaned = str(raw_name or "").replace("\\", "/").strip()
+    parts: List[str] = []
+    for part in PurePosixPath(cleaned).parts:
+        if part in ("", "/", ".", ".."):
+            continue
+        if ":" in part:
+            part = part.split(":")[-1]
+        safe = re.sub(r"[\x00-\x1f<>:\"|?*]+", "_", part).strip()
+        if safe and safe not in (".", ".."):
+            parts.append(safe)
+    if not parts:
+        return f"upload_{uuid.uuid4().hex[:8]}"
+    return "/".join(parts)
+
+
+class KbStagingManager:
+    """Thread-safe staged web-upload queue for company 2D drawings, 3D STEP models, and BOMs.
+
+    Stores each submission under `<staging_root>/<submission_id>/files/` plus `manifest.json`.
+    Engineers can upload freely into staging without risking corruption of `v5_historical_tolerances.db`;
+    Admins review pre-flight scan reports and approve 1-click ingest (with full batch rollback support).
+    """
+
+    def __init__(self, staging_root: Path) -> None:
+        self.staging_root = Path(staging_root)
+        self.staging_root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    def _sub_dir(self, submission_id: str) -> Path:
+        sid = str(submission_id or "").strip()
+        if not _SAFE_SUBMISSION_ID_RE.match(sid):
+            raise ValueError(f"無效的投稿編號：{sid}")
+        target = (self.staging_root / sid).resolve()
+        root_res = self.staging_root.resolve()
+        if root_res not in target.parents:
+            raise ValueError("非法投稿路徑")
+        return target
+
+    def _read_manifest(self, sub_dir: Path) -> Optional[Dict[str, Any]]:
+        mf = sub_dir / "manifest.json"
+        if not mf.is_file():
+            return None
+        try:
+            data = json.loads(mf.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _write_manifest(self, sub_dir: Path, data: Dict[str, Any]) -> None:
+        mf = sub_dir / "manifest.json"
+        tmp = mf.with_suffix(f".{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(mf))
+
+    def _build_scan_summary(self, files_dir: Path, kb_service: V3KnowledgeBaseAdminService) -> Dict[str, Any]:
+        scan = kb_service.scan_folder(folder_path=str(files_dir))
+        return {
+            "new_dxf_count": int(scan.get("new_dxf_count") or 0),
+            "new_dwg_count": int(scan.get("new_dwg_count") or 0),
+            "already_ingested_count": int(scan.get("already_ingested_count") or 0),
+            "paired_step_count": int(scan.get("paired_step_count") or 0),
+            "step_count": int(scan.get("step_count") or 0),
+            "bom_count": int(scan.get("bom_count") or 0),
+            "total_cad_files": int(scan.get("total_cad_files") or 0),
+            "oda_available": bool((scan.get("oda_status") or {}).get("available")),
+            "oda_message": str((scan.get("oda_status") or {}).get("message") or ""),
+            "files": list(scan.get("files") or []),
+            "step_files": list(scan.get("step_files") or []),
+            "bom_files": list(scan.get("bom_files") or []),
+            "preview_truncated": bool(scan.get("preview_truncated", False)),
+        }
+
+    def create_submission_from_uploads(
+        self,
+        uploaded_items: List[tuple[str, bytes]],
+        *,
+        title: str,
+        notes: str,
+        submitted_by_id: str,
+        submitted_by_email: str,
+        submitted_by_name: str,
+        submitted_by_role: str,
+        kb_service: V3KnowledgeBaseAdminService,
+    ) -> Dict[str, Any]:
+        if not uploaded_items:
+            raise ValueError("請至少上傳 1 個檔案（支援 .dxf / .dwg / .stp / .step / .xlsx / .xls / .zip）")
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        sub_id = f"sub_{stamp}_{uuid.uuid4().hex[:6]}"
+        sub_dir = self.staging_root / sub_id
+        files_dir = sub_dir / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+
+        total_bytes = 0
+        saved_count = 0
+        ignored_files: List[str] = []
+        zip_count = 0
+
+        try:
+            files_root_res = files_dir.resolve()
+            for raw_name, payload in uploaded_items:
+                if len(payload) > KB_MAX_SINGLE_FILE_BYTES:
+                    raise ValueError(f"檔案過大（上限 {KB_MAX_SINGLE_FILE_BYTES // (1024 * 1024)} MB）：{raw_name}")
+                safe_rel = _sanitize_rel_path(raw_name)
+                ext = Path(safe_rel).suffix.lower()
+                if ext not in KB_ALLOWED_UPLOAD_EXTS:
+                    ignored_files.append(f"{Path(safe_rel).name}（不支援的副檔名）")
+                    continue
+
+                if ext == ".zip":
+                    zip_count += 1
+                    tmp_zip = sub_dir / f"_in_{zip_count}.zip"
+                    tmp_zip.write_bytes(payload)
+                    try:
+                        with zipfile.ZipFile(tmp_zip, "r") as zf:
+                            for info in zf.infolist():
+                                if info.is_dir():
+                                    continue
+                                member_name = info.filename
+                                if (
+                                    "__MACOSX" in member_name
+                                    or Path(member_name).name.startswith(".")
+                                    or Path(member_name).name.startswith("~$")
+                                ):
+                                    continue
+                                inner_rel = _sanitize_rel_path(member_name)
+                                inner_ext = Path(inner_rel).suffix.lower()
+                                if inner_ext not in KB_ALLOWED_INNER_EXTS:
+                                    ignored_files.append(f"{Path(inner_rel).name}（ZIP 內略過）")
+                                    continue
+                                if saved_count >= KB_MAX_SUBMISSION_FILES:
+                                    raise ValueError(f"單次投稿最多支援 {KB_MAX_SUBMISSION_FILES} 個檔案")
+                                if info.file_size > KB_MAX_SINGLE_FILE_BYTES:
+                                    raise ValueError(f"ZIP 內單一檔案過大：{Path(inner_rel).name}")
+                                dst = (files_dir / inner_rel).resolve()
+                                if files_root_res not in dst.parents:
+                                    raise ValueError(f"偵測到非法 ZIP 路徑：{member_name}")
+                                dst.parent.mkdir(parents=True, exist_ok=True)
+                                with zf.open(info, "r") as src_f, dst.open("wb") as out_f:
+                                    while True:
+                                        chunk = src_f.read(262144)
+                                        if not chunk:
+                                            break
+                                        total_bytes += len(chunk)
+                                        if total_bytes > KB_MAX_SUBMISSION_BYTES:
+                                            raise ValueError(
+                                                f"單次投稿總容量超過上限（{KB_MAX_SUBMISSION_BYTES // (1024 * 1024)} MB）"
+                                            )
+                                        out_f.write(chunk)
+                                saved_count += 1
+                    except zipfile.BadZipFile as exc:
+                        raise ValueError(f"ZIP 壓縮檔損毀或格式錯誤：{Path(safe_rel).name}") from exc
+                    finally:
+                        tmp_zip.unlink(missing_ok=True)
+                else:
+                    if saved_count >= KB_MAX_SUBMISSION_FILES:
+                        raise ValueError(f"單次投稿最多支援 {KB_MAX_SUBMISSION_FILES} 個檔案")
+                    total_bytes += len(payload)
+                    if total_bytes > KB_MAX_SUBMISSION_BYTES:
+                        raise ValueError(
+                            f"單次投稿總容量超過上限（{KB_MAX_SUBMISSION_BYTES // (1024 * 1024)} MB）"
+                        )
+                    dst = (files_dir / safe_rel).resolve()
+                    if files_root_res not in dst.parents:
+                        raise ValueError(f"非法檔名路徑：{raw_name}")
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(payload)
+                    saved_count += 1
+
+            if saved_count == 0:
+                raise ValueError(
+                    "沒有找到任何可入庫的支援檔案（請上傳 .dxf / .dwg / .stp / .step / .xlsx / .xls 或包含上述檔案的 .zip）"
+                )
+
+            scan_summary = self._build_scan_summary(files_dir, kb_service)
+            clean_title = title.strip() or f"公司參考資料投稿_{datetime.now().strftime('%Y%m%d_%H%M')}"
+            manifest: Dict[str, Any] = {
+                "submission_id": sub_id,
+                "title": clean_title,
+                "notes": notes.strip(),
+                "submitted_by_id": submitted_by_id,
+                "submitted_by_email": submitted_by_email,
+                "submitted_by_name": submitted_by_name,
+                "submitted_by_role": submitted_by_role,
+                "created_at": _utc_iso(),
+                "status": "PENDING_REVIEW",
+                "reviewed_by": None,
+                "reviewed_at": None,
+                "review_notes": "",
+                "batch_id": None,
+                "ingest_result": None,
+                "bom_results": [],
+                "saved_file_count": saved_count,
+                "total_bytes": total_bytes,
+                "ignored_files": ignored_files[:40],
+                "ignored_count": len(ignored_files),
+                "scan_summary": scan_summary,
+            }
+            with self._lock:
+                self._write_manifest(sub_dir, manifest)
+            return manifest
+        except Exception:
+            shutil.rmtree(sub_dir, ignore_errors=True)
+            raise
+
+    def get_submission(self, submission_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            try:
+                sub_dir = self._sub_dir(submission_id)
+            except ValueError:
+                return None
+            return self._read_manifest(sub_dir)
+
+    def get_files_dir(self, submission_id: str) -> Path:
+        sub_dir = self._sub_dir(submission_id)
+        fdir = sub_dir / "files"
+        if not fdir.is_dir():
+            raise ValueError(f"找不到投稿暫存檔案目錄：{submission_id}")
+        return fdir
+
+    def list_submissions(
+        self,
+        *,
+        owner_user_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        with self._lock:
+            items: List[Dict[str, Any]] = []
+            if not self.staging_root.is_dir():
+                return items
+            for child in self.staging_root.iterdir():
+                if not child.is_dir() or not _SAFE_SUBMISSION_ID_RE.match(child.name):
+                    continue
+                mf = self._read_manifest(child)
+                if not mf:
+                    continue
+                if owner_user_id and str(mf.get("submitted_by_id") or "") != str(owner_user_id):
+                    continue
+                if status and str(mf.get("status") or "").upper() != status.strip().upper():
+                    continue
+                items.append(mf)
+            # Pending items first, then newest created_at
+            status_order = {"PENDING_REVIEW": 0, "INGESTING": 1, "FAILED": 2, "APPROVED": 3, "REJECTED": 4}
+            items.sort(
+                key=lambda x: (
+                    status_order.get(str(x.get("status") or ""), 9),
+                    -(datetime.fromisoformat(x["created_at"]).timestamp() if x.get("created_at") else 0.0),
+                )
+            )
+            return items
+
+    def update_submission(self, submission_id: str, **updates: Any) -> Dict[str, Any]:
+        with self._lock:
+            sub_dir = self._sub_dir(submission_id)
+            mf = self._read_manifest(sub_dir)
+            if mf is None:
+                raise KeyError(f"找不到投稿紀錄：{submission_id}")
+            mf.update(updates)
+            self._write_manifest(sub_dir, mf)
+            return mf
+
+    def rescan_submission(self, submission_id: str, kb_service: V3KnowledgeBaseAdminService) -> Dict[str, Any]:
+        with self._lock:
+            sub_dir = self._sub_dir(submission_id)
+            mf = self._read_manifest(sub_dir)
+            if mf is None:
+                raise KeyError(f"找不到投稿紀錄：{submission_id}")
+            fdir = sub_dir / "files"
+            if not fdir.is_dir():
+                raise ValueError("該投稿的暫存檔案已不存在")
+            mf["scan_summary"] = self._build_scan_summary(fdir, kb_service)
+            self._write_manifest(sub_dir, mf)
+            return mf
+
+    def delete_submission(self, submission_id: str) -> bool:
+        with self._lock:
+            sub_dir = self._sub_dir(submission_id)
+            if not sub_dir.exists():
+                return False
+            shutil.rmtree(sub_dir, ignore_errors=True)
+            return True

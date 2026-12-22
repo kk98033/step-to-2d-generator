@@ -3,8 +3,12 @@ import axios from 'axios';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Database,
   Eye,
+  FileArchive,
   FolderOpen,
   FolderSearch,
   Layers,
@@ -17,15 +21,17 @@ import {
   ShieldBan,
   ShieldCheck,
   Trash2,
+  Upload,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { apiErrorMessage } from './AccountPortal';
+import type { KbSubmissionItem } from './KbUploadModal';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
-type TabKey = 'ingest' | 'batches' | 'drawings';
+type TabKey = 'submissions' | 'ingest' | 'batches' | 'drawings';
 
 interface OdaStatus {
   available: boolean;
@@ -209,10 +215,28 @@ function formatTime(iso: string | undefined): string {
 }
 
 export default function AdminKnowledgeBasePage() {
-  const [tab, setTab] = useState<TabKey>('ingest');
+  const [tab, setTab] = useState<TabKey>('submissions');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+
+  // Staged Web Upload & Submissions Queue state
+  const [submissions, setSubmissions] = useState<KbSubmissionItem[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [stagingRoot, setStagingRoot] = useState('');
+  const [subFilter, setSubFilter] = useState<'PENDING_REVIEW' | 'ALL'>('ALL');
+  const [loadingSubs, setLoadingSubs] = useState(false);
+  const [expandedSubId, setExpandedSubId] = useState<string | null>(null);
+  const [actingSubId, setActingSubId] = useState<string | null>(null);
+
+  // Admin direct web upload state
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
+  const [uploadDragging, setUploadDragging] = useState(false);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadNotes, setUploadNotes] = useState('');
+  const [uploadAutoApprove, setUploadAutoApprove] = useState(true);
+  const [uploadingWeb, setUploadingWeb] = useState(false);
+  const [uploadWebPct, setUploadWebPct] = useState(0);
 
   // Overview state
   const [stats, setStats] = useState<KbStats | null>(null);
@@ -278,6 +302,12 @@ export default function AdminKnowledgeBasePage() {
       setConfig(res.data.config || null);
       setSchemes(res.data.schemes || []);
       setJob(res.data.ingest_job || null);
+      if (typeof res.data.pending_submissions_count === 'number') {
+        setPendingCount(res.data.pending_submissions_count);
+      }
+      if (res.data.staging_root) {
+        setStagingRoot(res.data.staging_root);
+      }
       if (syncInputs && res.data.config) {
         setInboxInput(res.data.config.inbox_folder || '');
         setArchiveInput(res.data.config.dxf_archive_folder || '');
@@ -290,6 +320,22 @@ export default function AdminKnowledgeBasePage() {
       setLoading(false);
     }
   }, []);
+
+  const loadSubmissions = useCallback(async () => {
+    setLoadingSubs(true);
+    try {
+      const params: Record<string, string> = {};
+      if (subFilter === 'PENDING_REVIEW') params.status = 'PENDING_REVIEW';
+      const res = await axios.get(`${API_BASE}/api/admin/v3-kb/submissions`, { params });
+      setSubmissions(res.data.submissions || []);
+      setPendingCount(Number(res.data.pending_count || 0));
+      if (res.data.staging_root) setStagingRoot(res.data.staging_root);
+    } catch (err) {
+      setError(apiErrorMessage(err, '無法載入待審投稿佇列'));
+    } finally {
+      setLoadingSubs(false);
+    }
+  }, [subFilter]);
 
   const loadBatches = useCallback(async () => {
     setLoadingBatches(true);
@@ -325,12 +371,14 @@ export default function AdminKnowledgeBasePage() {
   useEffect(() => {
     void loadOverview(true);
     void loadBatches();
-  }, [loadOverview, loadBatches]);
+    void loadSubmissions();
+  }, [loadOverview, loadBatches, loadSubmissions]);
 
   useEffect(() => {
+    if (tab === 'submissions') void loadSubmissions();
     if (tab === 'batches') void loadBatches();
     if (tab === 'drawings') void loadDrawings();
-  }, [tab, loadBatches, loadDrawings]);
+  }, [tab, loadSubmissions, loadBatches, loadDrawings]);
 
   // Poll ingest job while running
   const prevJobStatusRef = useRef<string>('idle');
@@ -339,6 +387,7 @@ export default function AdminKnowledgeBasePage() {
       if (prevJobStatusRef.current === 'running' && job && job.status !== 'running') {
         void loadOverview(false);
         void loadBatches();
+        void loadSubmissions();
         if (tab === 'drawings') void loadDrawings();
       }
       prevJobStatusRef.current = job?.status || 'idle';
@@ -354,7 +403,123 @@ export default function AdminKnowledgeBasePage() {
       }
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [job?.status, loadOverview, loadBatches, loadDrawings, tab]);
+  }, [job?.status, loadOverview, loadBatches, loadSubmissions, loadDrawings, tab]);
+
+  const handleAdminWebUpload = async () => {
+    if (uploadFiles.length === 0) {
+      setError('請先選擇或拖曳要上傳的 .dxf / .dwg / .stp / .step / .xlsx / .zip 檔案。');
+      return;
+    }
+    setUploadingWeb(true);
+    setUploadWebPct(5);
+    setError('');
+    setNotice('');
+    try {
+      const form = new FormData();
+      uploadFiles.forEach((f) => form.append('files', f, f.name));
+      form.append('title', uploadTitle.trim());
+      form.append('notes', uploadNotes.trim());
+      form.append('auto_approve', uploadAutoApprove ? 'true' : 'false');
+      form.append('scheme_id', targetSchemeId);
+      form.append('skip_duplicates', skipDuplicates ? 'true' : 'false');
+      const res = await axios.post(`${API_BASE}/api/kb/submissions/upload`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (evt.total && evt.total > 0) {
+            setUploadWebPct(Math.min(95, Math.round((evt.loaded / evt.total) * 100)));
+          }
+        },
+      });
+      setUploadWebPct(100);
+      setUploadFiles([]);
+      setUploadTitle('');
+      setUploadNotes('');
+      if (res.data.job) setJob(res.data.job);
+      setNotice(
+        res.data.auto_approved
+          ? `已上傳並啟動解析入庫「${res.data.submission?.title || ''}」。`
+          : `已上傳至待審佇列「${res.data.submission?.title || ''}」。`,
+      );
+      await Promise.all([loadSubmissions(), loadOverview(false), loadBatches()]);
+    } catch (err) {
+      setError(apiErrorMessage(err, '網頁上傳失敗'));
+    } finally {
+      setUploadingWeb(false);
+    }
+  };
+
+  const handleApproveSubmission = async (sub: KbSubmissionItem) => {
+    setActingSubId(sub.submission_id);
+    setError('');
+    setNotice('');
+    try {
+      const res = await axios.post(
+        `${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/approve`,
+        {
+          scheme_id: targetSchemeId,
+          batch_name: sub.title,
+          skip_duplicates: skipDuplicates,
+        },
+      );
+      if (res.data.job) setJob(res.data.job);
+      setNotice(`已核准「${sub.title}」並開始背景解析入庫（完成後可於「匯入批次管理」稽核或撤回）。`);
+      await Promise.all([loadSubmissions(), loadOverview(false), loadBatches()]);
+    } catch (err) {
+      setError(apiErrorMessage(err, '核准入庫失敗'));
+    } finally {
+      setActingSubId(null);
+    }
+  };
+
+  const handleRejectSubmission = async (sub: KbSubmissionItem) => {
+    const reason = window.prompt(`請輸入退回「${sub.title}」的原因（將顯示給投稿人）：`, '圖面缺標註或非正式發行版本');
+    if (reason === null) return;
+    setActingSubId(sub.submission_id);
+    setError('');
+    setNotice('');
+    try {
+      await axios.post(
+        `${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/reject`,
+        { review_notes: reason.trim() },
+      );
+      setNotice(`已退回投稿「${sub.title}」。`);
+      await Promise.all([loadSubmissions(), loadOverview(false)]);
+    } catch (err) {
+      setError(apiErrorMessage(err, '退回投稿失敗'));
+    } finally {
+      setActingSubId(null);
+    }
+  };
+
+  const handleRescanSubmission = async (sub: KbSubmissionItem) => {
+    setActingSubId(sub.submission_id);
+    setError('');
+    try {
+      await axios.post(`${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/rescan`);
+      setNotice(`已重新掃描「${sub.title}」的檔案狀態。`);
+      await loadSubmissions();
+    } catch (err) {
+      setError(apiErrorMessage(err, '重新掃描失敗'));
+    } finally {
+      setActingSubId(null);
+    }
+  };
+
+  const handleDeleteSubmission = async (sub: KbSubmissionItem) => {
+    const ok = window.confirm(`確定要刪除暫存投稿「${sub.title}」及其暫存檔案？（不會影響已核准入庫的圖面）`);
+    if (!ok) return;
+    setActingSubId(sub.submission_id);
+    setError('');
+    try {
+      await axios.delete(`${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}`);
+      setNotice(`已刪除暫存投稿「${sub.title}」。`);
+      await Promise.all([loadSubmissions(), loadOverview(false)]);
+    } catch (err) {
+      setError(apiErrorMessage(err, '刪除暫存投稿失敗'));
+    } finally {
+      setActingSubId(null);
+    }
+  };
 
   const handleSaveConfig = async () => {
     setSavingConfig(true);
@@ -516,7 +681,7 @@ export default function AdminKnowledgeBasePage() {
             匯入批次僅供管理員稽核追蹤與一鍵撤回；工程師推薦時系統會跨批次依零件大類自動檢索最佳公差與標註規則。
           </p>
         </div>
-        <button type="button" style={btnSecondary} onClick={() => { void loadOverview(false); void loadBatches(); if (tab === 'drawings') void loadDrawings(); }}>
+        <button type="button" style={btnSecondary} onClick={() => { void loadOverview(false); void loadBatches(); void loadSubmissions(); if (tab === 'drawings') void loadDrawings(); }}>
           <RefreshCw size={14} />重新整理
         </button>
       </div>
@@ -553,15 +718,20 @@ export default function AdminKnowledgeBasePage() {
           <strong style={{ color: '#4ade80' }}>{(stats?.eligible_cases ?? 0).toLocaleString()}</strong>
         </div>
         <div className="admin-card">
+          <span>待審網頁投稿</span>
+          <strong style={{ color: pendingCount > 0 ? '#fbbf24' : '#a3a3a3' }}>{pendingCount}</strong>
+        </div>
+        <div className="admin-card">
           <span>資料庫方案 / 匯入批次</span>
           <strong>{schemes.length} / {batches.length}</strong>
         </div>
       </div>
 
       {/* Sub-tabs */}
-      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid #333', paddingBottom: 0 }}>
+      <div style={{ display: 'flex', gap: 6, borderBottom: '1px solid #333', paddingBottom: 0, flexWrap: 'wrap' }}>
         {([
-          { key: 'ingest', label: '資料夾掃描與批次匯入', icon: FolderSearch },
+          { key: 'submissions', label: `網頁上傳與待審佇列${pendingCount > 0 ? `（${pendingCount} 待審）` : ''}`, icon: Upload },
+          { key: 'ingest', label: '伺服器資料夾掃描', icon: FolderSearch },
           { key: 'batches', label: `匯入批次管理（${batches.length}）`, icon: Layers },
           { key: 'drawings', label: '公司圖庫內容管理', icon: Database },
         ] as const).map(({ key, label, icon: Icon }) => {
@@ -591,6 +761,315 @@ export default function AdminKnowledgeBasePage() {
           );
         })}
       </div>
+
+      {/* TAB 0: WEB UPLOAD & STAGED REVIEW QUEUE */}
+      {tab === 'submissions' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* Direct Admin Web Upload Card */}
+          <div className="admin-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Upload size={16} color="#60a5fa" />
+                網頁直接上傳新公司圖面／3D 模型／BOM（免 SSH）
+              </h2>
+              {stagingRoot && (
+                <span style={{ fontSize: 11, color: '#a3a3a3', fontFamily: 'monospace' }}>
+                  暫存空間：{stagingRoot}
+                </span>
+              )}
+            </div>
+
+            <div
+              onDragOver={(e) => { e.preventDefault(); setUploadDragging(true); }}
+              onDragLeave={() => setUploadDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setUploadDragging(false);
+                if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                  const incoming = Array.from(e.dataTransfer.files);
+                  setUploadFiles((prev) => [...prev, ...incoming]);
+                }
+              }}
+              style={{
+                border: `2px dashed ${uploadDragging ? '#2563eb' : '#404040'}`,
+                background: uploadDragging ? '#172554' : '#111111',
+                borderRadius: 6,
+                padding: '18px 14px',
+                textAlign: 'center',
+                marginBottom: 12,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5', marginBottom: 4 }}>
+                拖曳檔案至此處，或點擊選取多檔／ZIP（支援 .dxf、.dwg、.stp、.step、.xlsx、.xls、.zip）
+              </div>
+              <div style={{ fontSize: 12, color: '#a3a3a3', marginBottom: 10 }}>
+                2D DXF 會自動解析入庫與歸檔預覽；3D STEP 會封存至 step_reference；BOM Excel 會自動匯入 BOM 系統。
+              </div>
+              <label style={{ ...btnSecondary, display: 'inline-flex' }}>
+                <FileArchive size={14} />
+                選擇檔案
+                <input
+                  type="file"
+                  multiple
+                  accept=".dxf,.dwg,.stp,.step,.xlsx,.xls,.zip"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    if (e.target.files) setUploadFiles((prev) => [...prev, ...Array.from(e.target.files!)]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
+
+            {uploadFiles.length > 0 && (
+              <div style={{ background: '#111111', border: '1px solid #333', borderRadius: 4, padding: 10, marginBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                  <span>已選取 {uploadFiles.length} 個檔案</span>
+                  <button type="button" onClick={() => setUploadFiles([])} style={{ background: 'transparent', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: 12 }}>
+                    清空
+                  </button>
+                </div>
+                <div style={{ maxHeight: 110, overflowY: 'auto', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {uploadFiles.map((f, i) => (
+                    <span key={`${f.name}-${i}`} style={{ fontSize: 11, padding: '3px 8px', background: '#1f1f1f', border: '1px solid #333', borderRadius: 4 }}>
+                      {f.name}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10, marginBottom: 12 }}>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 5 }}>批次標題（選填）</label>
+                <input type="text" value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} placeholder="例如：202612_新機種風扇與熱管" style={inputStyle} />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 5 }}>目標資料庫方案</label>
+                <select value={targetSchemeId} onChange={(e) => setTargetSchemeId(e.target.value)} style={inputStyle}>
+                  {schemes.map((s) => (
+                    <option key={s.scheme_id} value={s.scheme_id}>{s.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: 12, color: '#a3a3a3', marginBottom: 5 }}>備註（選填）</label>
+                <input type="text" value={uploadNotes} onChange={(e) => setUploadNotes(e.target.value)} placeholder="來源部門或版次說明" style={inputStyle} />
+              </div>
+            </div>
+
+            {uploadingWeb && (
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 4 }}>
+                  <span>上傳與預檢中…</span>
+                  <span>{uploadWebPct}%</span>
+                </div>
+                <div style={{ height: 6, background: '#262626', borderRadius: 3, overflow: 'hidden' }}>
+                  <div style={{ width: `${uploadWebPct}%`, height: '100%', background: '#2563eb' }} />
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#d4d4d4', cursor: 'pointer' }}>
+                <input type="checkbox" checked={uploadAutoApprove} onChange={(e) => setUploadAutoApprove(e.target.checked)} />
+                上傳後立即核准並啟動背景解析入庫（取消勾選則先留置於下方待審佇列）
+              </label>
+              <button
+                type="button"
+                style={{ ...btnPrimary, opacity: uploadingWeb || uploadFiles.length === 0 ? 0.6 : 1 }}
+                disabled={uploadingWeb || uploadFiles.length === 0}
+                onClick={() => void handleAdminWebUpload()}
+              >
+                <Upload size={14} />
+                {uploadingWeb ? '上傳中…' : uploadAutoApprove ? '上傳並立即解析入庫' : '上傳至待審佇列'}
+              </button>
+            </div>
+          </div>
+
+          {/* Live Ingest Job Progress when running */}
+          {job && job.status !== 'idle' && (
+            <div className="admin-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <h2 style={{ margin: 0, fontSize: 14 }}>
+                  背景解析入庫進度：{job.status === 'running' ? '執行中' : job.status === 'completed' ? '已完成' : '發生錯誤'}
+                </h2>
+                <span style={{ fontSize: 12, color: '#a3a3a3' }}>{job.current} / {job.total}（{progressPct}%）</span>
+              </div>
+              <div style={{ height: 8, background: '#262626', borderRadius: 4, overflow: 'hidden', marginBottom: 8 }}>
+                <div style={{ width: `${job.status === 'completed' ? 100 : progressPct}%`, height: '100%', background: job.status === 'error' ? '#dc2626' : job.status === 'completed' ? '#16a34a' : '#2563eb' }} />
+              </div>
+              <div style={{ fontSize: 12, color: '#d4d4d4' }}>{job.message}</div>
+            </div>
+          )}
+
+          {/* Company Staff Pending & Historical Submissions Queue */}
+          <div className="admin-card">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
+              <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Clock size={16} color="#fbbf24" />
+                公司人員待審投稿佇列
+              </h2>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  style={subFilter === 'PENDING_REVIEW' ? btnPrimary : btnSmall}
+                  onClick={() => setSubFilter('PENDING_REVIEW')}
+                >
+                  僅看待審（{pendingCount}）
+                </button>
+                <button
+                  type="button"
+                  style={subFilter === 'ALL' ? btnPrimary : btnSmall}
+                  onClick={() => setSubFilter('ALL')}
+                >
+                  全部紀錄
+                </button>
+                <button type="button" style={btnSmall} onClick={() => void loadSubmissions()} disabled={loadingSubs}>
+                  <RefreshCw size={12} />重新整理
+                </button>
+              </div>
+            </div>
+
+            {loadingSubs ? (
+              <div style={{ padding: 20, color: '#a3a3a3', fontSize: 13 }}>正在載入投稿佇列…</div>
+            ) : submissions.length === 0 ? (
+              <div style={{ padding: 28, textAlign: 'center', color: '#737373', fontSize: 13, background: '#111111', borderRadius: 6, border: '1px solid #262626' }}>
+                目前沒有{subFilter === 'PENDING_REVIEW' ? '待審核的' : ''}網頁投稿紀錄。公司工程師可從 DrawBridge 首頁「上傳公司參考資料」送件到此處審核。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {submissions.map((sub) => {
+                  const expanded = expandedSubId === sub.submission_id;
+                  const busy = actingSubId === sub.submission_id;
+                  const s = sub.scan_summary;
+                  const statusMeta =
+                    sub.status === 'APPROVED'
+                      ? { label: '已核准入庫', bg: '#0f291a', border: '#166534', color: '#86efac' }
+                      : sub.status === 'INGESTING'
+                        ? { label: '解析入庫中', bg: '#172554', border: '#2563eb', color: '#bfdbfe' }
+                        : sub.status === 'REJECTED'
+                          ? { label: '已退回', bg: '#2a1215', border: '#991b1b', color: '#fca5a5' }
+                          : sub.status === 'FAILED'
+                            ? { label: '匯入失敗', bg: '#2a1215', border: '#991b1b', color: '#fca5a5' }
+                            : { label: '待審核', bg: '#262112', border: '#a16207', color: '#fde68a' };
+                  return (
+                    <div
+                      key={sub.submission_id}
+                      style={{
+                        background: '#111111',
+                        border: '1px solid #333333',
+                        borderRadius: 6,
+                        padding: 14,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 14, color: '#ffffff' }}>{sub.title}</strong>
+                            <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 3, background: statusMeta.bg, border: `1px solid ${statusMeta.border}`, color: statusMeta.color, fontWeight: 600 }}>
+                              {statusMeta.label}
+                            </span>
+                            <span style={{ fontSize: 11, color: '#a3a3a3', fontFamily: 'monospace' }}>{sub.submission_id}</span>
+                          </div>
+                          <div style={{ fontSize: 12, color: '#a3a3a3' }}>
+                            投稿人：{sub.submitted_by_name}（{sub.submitted_by_email || sub.submitted_by_role}） · 時間：{formatTime(sub.created_at)}
+                            {sub.reviewed_by ? ` · 審核：${sub.reviewed_by}` : ''}
+                          </div>
+                          {sub.notes && <div style={{ fontSize: 12, color: '#d4d4d4' }}>說明：{sub.notes}</div>}
+                          {sub.review_notes && <div style={{ fontSize: 12, color: sub.status === 'REJECTED' ? '#fca5a5' : '#93c5fd' }}>審核意見：{sub.review_notes}</div>}
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {(sub.status === 'PENDING_REVIEW' || sub.status === 'FAILED' || sub.status === 'REJECTED') && (
+                            <button
+                              type="button"
+                              style={{ ...btnPrimary, padding: '6px 12px', fontSize: 12, opacity: busy || isRunning ? 0.6 : 1 }}
+                              disabled={busy || isRunning}
+                              onClick={() => void handleApproveSubmission(sub)}
+                            >
+                              <ShieldCheck size={13} />核准並解析入庫
+                            </button>
+                          )}
+                          <button type="button" style={btnSmall} disabled={busy} onClick={() => void handleRescanSubmission(sub)}>
+                            <RefreshCw size={12} />重掃
+                          </button>
+                          {sub.status === 'PENDING_REVIEW' && (
+                            <button type="button" style={btnDanger} disabled={busy} onClick={() => void handleRejectSubmission(sub)}>
+                              <ShieldBan size={12} />退回
+                            </button>
+                          )}
+                          {sub.status !== 'INGESTING' && (
+                            <button type="button" style={btnDanger} disabled={busy} onClick={() => void handleDeleteSubmission(sub)}>
+                              <Trash2 size={12} />刪除暫存
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 12, color: '#d4d4d4', padding: '8px 10px', background: '#171717', borderRadius: 4, border: '1px solid #262626' }}>
+                        <span>總檔數：<strong>{sub.saved_file_count}</strong></span>
+                        <span style={{ color: '#60a5fa' }}>新 DXF：<strong>{s?.new_dxf_count ?? 0}</strong></span>
+                        <span style={{ color: '#fbbf24' }}>新 DWG：<strong>{s?.new_dwg_count ?? 0}</strong></span>
+                        <span style={{ color: '#4ade80' }}>3D STEP：<strong>{s?.step_count ?? 0}</strong>（已配對 {s?.paired_step_count ?? 0}）</span>
+                        <span style={{ color: '#c084fc' }}>BOM Excel：<strong>{s?.bom_count ?? 0}</strong></span>
+                        <span style={{ color: '#a3a3a3' }}>已重複：<strong>{s?.already_ingested_count ?? 0}</strong></span>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedSubId(expanded ? null : sub.submission_id)}
+                          style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: '#93c5fd', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}
+                        >
+                          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          {expanded ? '收合檔案明細' : '展開檔案明細'}
+                        </button>
+                      </div>
+
+                      {expanded && (
+                        <div style={{ maxHeight: 220, overflowY: 'auto', border: '1px solid #262626', borderRadius: 4 }}>
+                          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                            <thead>
+                              <tr style={{ background: '#1a1a1a', color: '#a3a3a3', textAlign: 'left' }}>
+                                <th style={{ padding: '6px 8px' }}>檔案名稱</th>
+                                <th style={{ padding: '6px 8px' }}>識別圖號</th>
+                                <th style={{ padding: '6px 8px' }}>格式</th>
+                                <th style={{ padding: '6px 8px' }}>配對 STEP</th>
+                                <th style={{ padding: '6px 8px' }}>預檢狀態</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {(s?.files || []).map((f, idx) => (
+                                <tr key={`${f.relative_path}-${idx}`} style={{ borderTop: '1px solid #262626' }}>
+                                  <td style={{ padding: '6px 8px' }}>{f.filename}</td>
+                                  <td style={{ padding: '6px 8px', fontFamily: 'monospace' }}>{f.derived_code}</td>
+                                  <td style={{ padding: '6px 8px' }}>{f.ext}</td>
+                                  <td style={{ padding: '6px 8px' }}>{f.has_step ? '有' : '—'}</td>
+                                  <td style={{ padding: '6px 8px', color: f.status === 'NEW_DXF' || f.status === 'NEW_DWG' ? '#4ade80' : f.status === 'NEEDS_ODA' ? '#fbbf24' : '#a3a3a3' }}>
+                                    {f.status}
+                                  </td>
+                                </tr>
+                              ))}
+                              {(s?.files || []).length === 0 && (
+                                <tr>
+                                  <td colSpan={5} style={{ padding: '8px', color: '#a3a3a3' }}>
+                                    此批次僅包含 3D STEP（{s?.step_count ?? 0}）或 BOM Excel（{s?.bom_count ?? 0}）。
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: FOLDER SCAN & BATCH INGEST */}
       {tab === 'ingest' && (
