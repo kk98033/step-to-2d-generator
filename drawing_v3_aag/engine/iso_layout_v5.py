@@ -245,6 +245,8 @@ def layout_viewports_iso_cross_v5(
     section_orientation: str = "HORIZONTAL",
     section_view_direction: str = "+Y",
     part_center_offsets: Sequence[tuple[float, float]] | None = None,
+    sub_boxes_local: Sequence[Sequence[tuple[float, float, float, float]]] | None = None,
+    part_boxes_local: Sequence[tuple[float, float, float, float]] | None = None,
 ) -> tuple[str, list[tuple[float, float]]] | None:
     """Place viewports in a STRICT ISO 3rd-Angle Cross Grid with exact shared X/Y projection axes.
 
@@ -508,6 +510,206 @@ def layout_viewports_iso_cross_v5(
             solved = _solve_for_slots(slots_c, tight_pair_spacing=tight_flag)
             if solved is not None:
                 return solved
+
+    # Pass 3 (V5.3 Universal Empty-Corner Sub-Box Interlocking):
+    # Only invoked when solid-AABB passes 1 & 2 cannot fit at the current readable scale.
+    # Preserves strict ISO 3rd-angle cross alignment AND guarantees zero overlap between ANY
+    # actual drawn geometry, dimension text, extension/leader lines, view titles, and sheet tables,
+    # while allowing transparent empty viewport corners to tuck cleanly around REVISIONS/NOTES/neighbors!
+    if sub_boxes_local is not None and len(sub_boxes_local) == n:
+        p_boxes_loc: list[tuple[float, float, float, float]] = (
+            [tuple(float(v) for v in pb) for pb in part_boxes_local]  # type: ignore[misc]
+            if (part_boxes_local is not None and len(part_boxes_local) == n)
+            else [(-0.5 * sizes[i][0], -0.5 * sizes[i][1], 0.5 * sizes[i][0], 0.5 * sizes[i][1]) for i in range(n)]
+        )
+        s_boxes_loc: list[list[tuple[float, float, float, float]]] = [
+            (list(sub_boxes_local[i]) if sub_boxes_local[i] else [p_boxes_loc[i]])
+            for i in range(n)
+        ]
+
+        def _shift_box(b: tuple[float, float, float, float], cx: float, cy: float) -> tuple[float, float, float, float]:
+            return (b[0] + cx, b[1] + cy, b[2] + cx, b[3] + cy)
+
+        def _title_box_for_view(idx_v: int, cx: float, cy: float) -> tuple[float, float, float, float]:
+            pw_v, ph_v = sizes[idx_v]
+            pb_v = p_boxes_loc[idx_v]
+            tw_v = min(max(18.0, pw_v * 0.45), 34.0)
+            tcx_v = cx + 0.5 * (pb_v[0] + pb_v[2])
+            ty_top = cy - 0.5 * ph_v - 1.0
+            return (tcx_v - 0.5 * tw_v, ty_top - 3.6, tcx_v + 0.5 * tw_v, ty_top)
+
+        def _solve_interlock(slots: dict[str, tuple[int, int]]) -> tuple[str, list[tuple[float, float]]] | None:
+            cols_u = sorted({slots[v][0] for v in vnames_l})
+            rows_u = sorted({slots[v][1] for v in vnames_l})
+            eff_gap_x_i = 2.6
+            eff_gap_y_i = 4.6
+
+            # Compute per-column left/right & per-row top/bot around shared part center
+            col_l = {c: max(0.5 * sizes[i][0] + offsets[i][0] for i, v in enumerate(vnames_l) if slots[v][0] == c) for c in cols_u}
+            row_t = {r: max(0.5 * sizes[i][1] - offsets[i][1] for i, v in enumerate(vnames_l) if slots[v][1] == r) for r in rows_u}
+
+            # Start with tight pair spacing, then refine adjacent col/row steps using actual sub-boxes!
+            loc_cx: dict[int, float] = {cols_u[0]: col_l[cols_u[0]]}
+            for ci_u in range(1, len(cols_u)):
+                cp, cc = cols_u[ci_u - 1], cols_u[ci_u]
+                # Minimum step so NO sub_box in any earlier col overlaps ANY sub_box in col cc on the same row
+                min_x_c = loc_cx[cp] + 10.0
+                for r_s in rows_u:
+                    ic = [i for i, v in enumerate(vnames_l) if slots[v] == (cc, r_s)]
+                    ip_all = [i for i, v in enumerate(vnames_l) if slots[v][0] < cc and slots[v][1] == r_s]
+                    for j in ic:
+                        for i_p in ip_all:
+                            base_xp = loc_cx[slots[vnames_l[i_p]][0]] - offsets[i_p][0]
+                            # Part-to-part minimum clearance >= 5.5 mm
+                            pb_p = p_boxes_loc[i_p]
+                            pb_c = p_boxes_loc[j]
+                            min_x_c = max(min_x_c, base_xp + pb_p[2] - pb_c[0] + offsets[j][0] + 5.5)
+                            # Sub-box to sub-box clearance >= eff_gap_x_i when their local Y bands overlap
+                            for b_p in s_boxes_loc[i_p]:
+                                yp0, yp1 = b_p[1] - offsets[i_p][1], b_p[3] - offsets[i_p][1]
+                                for b_c in s_boxes_loc[j]:
+                                    yc0, yc1 = b_c[1] - offsets[j][1], b_c[3] - offsets[j][1]
+                                    if min(yp1, yc1) > max(yp0, yc0) - 2.2:
+                                        req_x = base_xp + b_p[2] - b_c[0] + offsets[j][0] + eff_gap_x_i
+                                        if req_x > min_x_c:
+                                            min_x_c = req_x
+                loc_cx[cc] = min_x_c
+
+            # Normalize left extent to 0
+            min_lx_i = min(loc_cx[slots[v][0]] - offsets[i][0] + min(b[0] for b in s_boxes_loc[i]) for i, v in enumerate(vnames_l))
+            for c in cols_u:
+                loc_cx[c] -= min_lx_i
+            tot_w_i = max(loc_cx[slots[v][0]] - offsets[i][0] + max(b[2] for b in s_boxes_loc[i]) for i, v in enumerate(vnames_l))
+
+            loc_cy: dict[int, float] = {rows_u[0]: -row_t[rows_u[0]]}
+            for ri_u in range(1, len(rows_u)):
+                rp, rc = rows_u[ri_u - 1], rows_u[ri_u]
+                max_y_r = loc_cy[rp] - 10.0
+                for c_s in cols_u:
+                    ic = [i for i, v in enumerate(vnames_l) if slots[v] == (c_s, rc)]
+                    ip_all = [i for i, v in enumerate(vnames_l) if slots[v][1] < rc and slots[v][0] == c_s]
+                    for j in ic:
+                        for i_p in ip_all:
+                            base_yp = loc_cy[slots[vnames_l[i_p]][1]] - offsets[i_p][1]
+                            pb_p = p_boxes_loc[i_p]
+                            pb_c = p_boxes_loc[j]
+                            max_y_r = min(max_y_r, base_yp + pb_p[1] - pb_c[3] + offsets[j][1] - 6.0)
+                            for b_p in s_boxes_loc[i_p]:
+                                xp0, xp1 = b_p[0] - offsets[i_p][0], b_p[2] - offsets[i_p][0]
+                                for b_c in s_boxes_loc[j]:
+                                    xc0, xc1 = b_c[0] - offsets[j][0], b_c[2] - offsets[j][0]
+                                    if min(xp1, xc1) > max(xp0, xc0) - 2.2:
+                                        req_y = base_yp + b_p[1] - b_c[3] + offsets[j][1] - eff_gap_y_i
+                                        if req_y < max_y_r:
+                                            max_y_r = req_y
+                loc_cy[rc] = max_y_r
+
+            max_ly_i = max(loc_cy[slots[v][1]] - offsets[i][1] + max(b[3] for b in s_boxes_loc[i]) for i, v in enumerate(vnames_l))
+            for r in rows_u:
+                loc_cy[r] -= max_ly_i
+            tot_h_i = -min(
+                min(loc_cy[slots[v][1]] - offsets[i][1] + min(b[1] for b in s_boxes_loc[i]) for b in s_boxes_loc[i]) - 4.6
+                for i, v in enumerate(vnames_l)
+            )
+            if tot_w_i > (zone_x1 - zone_x0) + 1e-3 or tot_h_i > (zone_y1 - 11.5) + 1e-3:
+                return None
+
+            def _is_valid_il(ctrs: list[tuple[float, float]]) -> tuple[bool, float]:
+                placed_subs: list[list[tuple[float, float, float, float]]] = []
+                placed_parts: list[tuple[float, float, float, float]] = []
+                placed_titles: list[tuple[float, float, float, float]] = []
+                placed_aabbs: list[tuple[float, float, float, float]] = []
+                placed_vp_rects: list[tuple[float, float, float, float]] = []
+                min_m = 1e9
+                for idx_v, (cx, cy) in enumerate(ctrs):
+                    subs_w = [_shift_box(b, cx, cy) for b in s_boxes_loc[idx_v]]
+                    pb_w = _shift_box(p_boxes_loc[idx_v], cx, cy)
+                    tb_w = _title_box_for_view(idx_v, cx, cy)
+                    vp_w = (cx - 0.5 * sizes[idx_v][0], cy - 0.5 * sizes[idx_v][1], cx + 0.5 * sizes[idx_v][0], cy + 0.5 * sizes[idx_v][1])
+                    aabb_w = (
+                        min(b[0] for b in subs_w + [tb_w]),
+                        min(b[1] for b in subs_w + [tb_w]),
+                        max(b[2] for b in subs_w + [tb_w]),
+                        max(b[3] for b in subs_w + [tb_w]),
+                    )
+                    if aabb_w[0] < zone_x0 - 0.5 or aabb_w[2] > zone_x1 + 0.5 or aabb_w[1] < 11.5 or aabb_w[3] > zone_y1 + 0.5:
+                        return False, -1.0
+                    min_m = min(min_m, aabb_w[0] - zone_x0, zone_x1 - aabb_w[2], aabb_w[1] - 11.5, zone_y1 - aabb_w[3])
+                    for ab in all_avoid:
+                        if not _rects_overlap(aabb_w, ab, pad=1.0):
+                            continue
+                        if _rects_overlap(tb_w, ab, pad=0.8):
+                            return False, -1.0
+                        for sb in subs_w:
+                            if _rects_overlap(sb, ab, pad=1.0):
+                                return False, -1.0
+                    for prev_i in range(len(placed_subs)):
+                        if _rects_overlap(tb_w, placed_vp_rects[prev_i], pad=0.6) or _rects_overlap(placed_titles[prev_i], vp_w, pad=0.6):
+                            return False, -1.0
+                        if not _rects_overlap(aabb_w, placed_aabbs[prev_i], pad=2.4):
+                            continue
+                        if _rects_overlap(pb_w, placed_parts[prev_i], pad=4.8):
+                            return False, -1.0
+                        if _rects_overlap(tb_w, placed_titles[prev_i], pad=1.5):
+                            return False, -1.0
+                        for sb_p in placed_subs[prev_i]:
+                            if _rects_overlap(tb_w, sb_p, pad=1.6):
+                                return False, -1.0
+                        for sb_c in subs_w:
+                            if _rects_overlap(sb_c, placed_titles[prev_i], pad=1.6):
+                                return False, -1.0
+                            for sb_p in placed_subs[prev_i]:
+                                if _rects_overlap(sb_c, sb_p, pad=2.0):
+                                    return False, -1.0
+                    placed_subs.append(subs_w)
+                    placed_parts.append(pb_w)
+                    placed_titles.append(tb_w)
+                    placed_aabbs.append(aabb_w)
+                    placed_vp_rects.append(vp_w)
+                return True, min_m
+
+            cand_ox_i = [
+                zone_x0 + 0.5 * ((zone_x1 - zone_x0) - tot_w_i),
+                zone_x0 + 1.0,
+                zone_x1 - tot_w_i - 1.0,
+            ]
+            if notes_box is not None:
+                cand_ox_i.extend([notes_box[2] + 1.5, notes_box[2] + 3.5, notes_box[2] - 12.0])
+            max_ox_i = max(zone_x0, zone_x1 - tot_w_i)
+            for k_i in range(13):
+                cand_ox_i.append(zone_x0 + (k_i / 12.0) * (max_ox_i - zone_x0))
+            min_ty_i = min(zone_y1, 12.0 + tot_h_i)
+            cand_ty_i = [zone_y1 - 1.0, 266.0, 278.0, 284.0]
+            for k_i in range(13):
+                cand_ty_i.append(min_ty_i + (k_i / 12.0) * (zone_y1 - min_ty_i))
+
+            best_sc_i = -1e18
+            best_c_i: list[tuple[float, float]] | None = None
+            for ox_i in cand_ox_i:
+                if ox_i < zone_x0 - 0.5 or ox_i + tot_w_i > zone_x1 + 0.5:
+                    continue
+                for ty_i in cand_ty_i:
+                    if ty_i > zone_y1 + 0.5 or ty_i - tot_h_i < 11.5:
+                        continue
+                    ctrs_i = [
+                        (ox_i + loc_cx[slots[v][0]] - offsets[i][0], ty_i + loc_cy[slots[v][1]] - offsets[i][1])
+                        for i, v in enumerate(vnames_l)
+                    ]
+                    ok_i, mm_i = _is_valid_il(ctrs_i)
+                    if not ok_i:
+                        continue
+                    sc_i = mm_i - 0.08 * abs((ox_i + 0.5 * tot_w_i) - 210.0) - 0.10 * abs((ty_i - 0.5 * tot_h_i) - 155.0)
+                    if sc_i > best_sc_i:
+                        best_sc_i = sc_i
+                        best_c_i = ctrs_i
+            if best_c_i is None:
+                return None
+            return ("ISO_3RD_ANGLE_CROSS_INTERLOCK", best_c_i)
+
+        for slots_c in slot_candidates:
+            solved_il = _solve_interlock(slots_c)
+            if solved_il is not None:
+                return solved_il
     return None
 
 
@@ -631,44 +833,50 @@ def compute_locked_view_title_positions(
         vw, vh = float(vp["paper_size"][0]), float(vp["paper_size"][1])
         label = str(vp.get("label") or vp.get("view") or "VIEW").strip()
         owner_view = str(vp.get("view") or "").strip().lower()
-        est_w = max(title_height * 2.5, len(label) * title_height * 0.68)
+        est_w = max(title_height * 2.5, len(label) * title_height * 0.82)
 
-        # Primary centered anchor directly beneath own viewport bottom edge
+        # Primary centered anchor snugly beneath own viewport bottom edge (keeps d_own << d_other in dense crosses)
         cand_ys = (
-            cy - 0.5 * vh - 4.0,
-            cy - 0.5 * vh - 3.2,
-            cy - 0.5 * vh - 4.8,
-            cy + 0.5 * vh + 1.4,  # emergency above-own-view fallback only if bottom blocked
+            cy - 0.5 * vh - 2.85,
+            cy - 0.5 * vh - 3.60,
+            cy - 0.5 * vh - 2.55,
+            cy + 0.5 * vh + 1.00,  # clean above-own-view fallback when bottom is blocked by neighbor viewport
         )
-        tx = cx - 0.5 * est_w
+        pb_loc_t = vp.get("part_box_local")
+        tcx_anchor = (cx + 0.5 * (float(pb_loc_t[0]) + float(pb_loc_t[2]))) if (isinstance(pb_loc_t, (list, tuple)) and len(pb_loc_t) == 4) else cx
+        tx = tcx_anchor - 0.5 * est_w
         # Keep title horizontally anchored within own viewport horizontal span when wide enough
         if vw >= est_w + 1.0:
             tx = max(cx - 0.5 * vw + 0.5, min(cx + 0.5 * vw - est_w - 0.5, tx))
 
         best_choice: tuple[float, float, float] | None = None
+        tx_shifts = (0.0, -3.5, 3.5, -7.0, 7.0, -10.5) if est_w > vw - 1.0 else (0.0,)
         for y_idx, ty in enumerate(cand_ys):
-            tbox = (tx, ty, tx + est_w, ty + title_height)
-            ov_other = sum(
-                1 for j, vr in enumerate(vp_rects)
-                if j != idx and _rects_overlap(tbox, vr, pad=0.2)
-            )
-            ov_avoid = sum(1 for ab in avoid_boxes if _rects_overlap(tbox, ab, pad=0.1))
-            # Ownership check: title center MUST be strictly closer to own viewport than any other
-            tcx, tcy = tx + 0.5 * est_w, ty + 0.5 * title_height
+            for x_idx, dx_t in enumerate(tx_shifts):
+                tx_c = tx + dx_t
+                tbox = (tx_c, ty, tx_c + est_w, ty + title_height)
+                ov_other = sum(
+                    1 for j, vr in enumerate(vp_rects)
+                    if j != idx and _rects_overlap(tbox, vr, pad=0.5)
+                )
+                ov_avoid = sum(1 for ab in avoid_boxes if _rects_overlap(tbox, ab, pad=0.2))
+                tcx, tcy = tx_c + 0.5 * est_w, ty + 0.5 * title_height
 
-            def _pt_rect_d(px: float, py: float, r: tuple[float, float, float, float]) -> float:
-                return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
+                def _pt_rect_d(px: float, py: float, r: tuple[float, float, float, float]) -> float:
+                    return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
 
-            d_own = _pt_rect_d(tcx, tcy, vp_rects[idx])
-            closer_other = any(
-                _pt_rect_d(tcx, tcy, vr) <= d_own + 0.2
-                for j, vr in enumerate(vp_rects)
-                if j != idx
-            )
-            pen = ov_other * 1e6 + ov_avoid * 5e5 + (2e5 if closer_other else 0.0) + y_idx * 10.0
-            if best_choice is None or pen < best_choice[0]:
-                best_choice = (pen, tx, ty)
-            if ov_other == 0 and ov_avoid == 0 and not closer_other:
+                d_own = _pt_rect_d(tcx, tcy, vp_rects[idx])
+                closer_other = any(
+                    _pt_rect_d(tcx, tcy, vr) <= d_own + 0.2
+                    for j, vr in enumerate(vp_rects)
+                    if j != idx
+                )
+                pen = ov_other * 1e6 + ov_avoid * 5e5 + (2e5 if closer_other else 0.0) + y_idx * 10.0 + x_idx * 2.0
+                if best_choice is None or pen < best_choice[0]:
+                    best_choice = (pen, tx_c, ty)
+                if ov_other == 0 and ov_avoid == 0 and not closer_other:
+                    break
+            if best_choice is not None and best_choice[0] < 100.0:
                 break
 
         _, fx, fy = best_choice if best_choice is not None else (0.0, tx, cand_ys[0])
@@ -922,11 +1130,11 @@ def layout_full_notes_v5(
         font_h, line_h = 1.95, 3.45
         eff_max_cols = max_cols_per_line
     elif n <= 18:
-        font_h, line_h = 1.62, 2.70
-        eff_max_cols = min(max_cols_per_line, 44.0)
+        font_h, line_h = 1.50, 2.38
+        eff_max_cols = min(max_cols_per_line, 40.0)
     else:
-        font_h, line_h = 1.55, 2.55
-        eff_max_cols = min(max_cols_per_line, 46.0)
+        font_h, line_h = 1.44, 2.26
+        eff_max_cols = min(max_cols_per_line, 41.0)
 
     y_start = sheet_h - margin - 4.2  # 282.8
     y_floor = tol_table_top + 4.5     # 52.5
@@ -996,7 +1204,7 @@ def layout_full_notes_v5(
             ny_cur -= line_h
         rendered_notes += 1
 
-    last_col_w = max(44.0, min(76.0 if n >= 10 else 86.0, col_max_cols * (font_h * 0.60) + 3.5))
+    last_col_w = max(42.0, min(64.0 if n >= 14 else (74.0 if n >= 10 else 86.0), col_max_cols * (font_h * 0.56) + 2.8))
     total_x1 = col_x + last_col_w + 1.5
     avoid_box = (tx0, max(y_floor - 2.0, min_y_used - 2.5), min(tx0 + max_total_width + 6.0, total_x1), sheet_h - margin)
 

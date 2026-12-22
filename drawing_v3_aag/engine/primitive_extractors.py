@@ -446,7 +446,109 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 48) -> list[dict
             })
 
     pairs.sort(key=lambda item: (not item["is_thin_wall"], -item["min_area"], item["distance"]))
-    return pairs[:max_pairs]
+    out_pairs = pairs[:max_pairs]
+
+    # V5.3 Universal Small Precision Concave Alignment-Notch / Keyway Extractor:
+    # Kept strictly separate from main wall-thickness pairs (and restricted to tiny precision faces
+    # 0.12 <= area <= 1.2 mm^2 so fin-stack blade gaps NEVER pollute retrieval histograms!).
+    small_planes = [
+        f for f in aag.faces_by_type("PLANE")
+        if f.outward_normal is not None and f.plane_d is not None and 0.12 <= f.area <= 1.20
+    ]
+    if 2 <= len(small_planes) <= 60:
+        aag_sz = aag.size or (1.0, 1.0, 1.0)
+        thin_axis_idx = min(range(3), key=lambda k: aag_sz[k])
+        notch_pairs: list[dict[str, Any]] = []
+        seen_nkeys: set[tuple[int, int, int, int]] = set()
+        for ia in range(len(small_planes)):
+            fa = small_planes[ia]
+            na = fa.outward_normal
+            assert na is not None
+            if abs(na[thin_axis_idx]) > 0.25:
+                continue  # Only broad-plane alignment notches visible in FRONT/BACK
+            for ib in range(ia + 1, len(small_planes)):
+                fb = small_planes[ib]
+                if fa.solid_index != fb.solid_index:
+                    continue
+                nb = fb.outward_normal
+                assert nb is not None
+                if _dot(na, nb) > -0.996:
+                    continue
+                signed_d = _dot(_sub(fa.center, fb.center), na)
+                if not (-10.0 <= signed_d <= -0.40):
+                    continue  # Concave inward-facing opposing notch walls only
+                if max(fa.area, fb.area) > 1.8 * min(fa.area, fb.area):
+                    continue
+                ov_ok = True
+                for ak in range(3):
+                    if abs(na[ak]) > 0.9:
+                        continue
+                    lo_k = max(fa.bbox_min[ak], fb.bbox_min[ak])
+                    hi_k = min(fa.bbox_max[ak], fb.bbox_max[ak])
+                    sp_k = min(fa.size[ak], fb.size[ak])
+                    if sp_k > 0.15 and (hi_k - lo_k) < sp_k * 0.65:
+                        ov_ok = False
+                        break
+                if not ov_ok:
+                    continue
+                dist_n = abs(signed_d)
+                ax_n = _canonical_axis(na)
+                nkey = (fa.solid_index, round(abs(ax_n[0]) * 10), round(abs(ax_n[1]) * 10), round(dist_n * 20))
+                if nkey in seen_nkeys:
+                    continue
+                seen_nkeys.add(nkey)
+                mid_l = [0.5 * (max(fa.bbox_min[k], fb.bbox_min[k]) + min(fa.bbox_max[k], fb.bbox_max[k])) for k in range(3)]
+                da_n = (fa.plane_d or 0.0) - _dot(mid_l, na)
+                p1_n = (mid_l[0] + da_n * na[0], mid_l[1] + da_n * na[1], mid_l[2] + da_n * na[2])
+                p2_n = (p1_n[0] + dist_n * na[0], p1_n[1] + dist_n * na[1], p1_n[2] + dist_n * na[2])
+                p1_bb = _face_bbox_3d_list(fa)
+                p2_bb = _face_bbox_3d_list(fb)
+                notch_pairs.append({
+                    "id": f"planar_notch_{len(notch_pairs) + 1:03d}",
+                    "face_ids": [fa.face_id, fb.face_id],
+                    "solid_index": fa.solid_index,
+                    "distance": dist_n,
+                    "axis_dir": ax_n,
+                    "p1": p1_n,
+                    "p2": p2_n,
+                    "p1_face_bbox_3d": p1_bb,
+                    "p2_face_bbox_3d": p2_bb,
+                    "is_internal_feature": True,
+                    "min_area": min(fa.area, fb.area),
+                    "is_thin_wall": True,
+                    "role": "CONCAVE_NOTCH_WIDTH",
+                })
+                # Also emit the transverse in-plane notch depth (e.g. 0.80mm depth of a 2.50mm keyway!)
+                for tk in range(3):
+                    if tk == thin_axis_idx or abs(ax_n[tk]) > 0.25:
+                        continue
+                    lo_t = max(fa.bbox_min[tk], fb.bbox_min[tk])
+                    hi_t = min(fa.bbox_max[tk], fb.bbox_max[tk])
+                    dep_t = hi_t - lo_t
+                    if 0.30 <= dep_t <= 4.0:
+                        dp1 = list(p1_n)
+                        dp2 = list(p1_n)
+                        dp1[tk] = lo_t
+                        dp2[tk] = hi_t
+                        t_ax = (1.0 if tk == 0 else 0.0, 1.0 if tk == 1 else 0.0, 1.0 if tk == 2 else 0.0)
+                        notch_pairs.append({
+                            "id": f"planar_notch_{len(notch_pairs) + 1:03d}",
+                            "face_ids": [fa.face_id, fb.face_id],
+                            "solid_index": fa.solid_index,
+                            "distance": dep_t,
+                            "axis_dir": t_ax,
+                            "p1": tuple(dp1),
+                            "p2": tuple(dp2),
+                            "p1_face_bbox_3d": p1_bb,
+                            "p2_face_bbox_3d": p1_bb,
+                            "is_internal_feature": True,
+                            "min_area": min(fa.area, fb.area),
+                            "is_thin_wall": True,
+                            "role": "CONCAVE_NOTCH_DEPTH",
+                        })
+        notch_pairs.sort(key=lambda item: (-item["min_area"], item["distance"]))
+        out_pairs.extend(notch_pairs[:4])
+    return out_pairs
 
 
 def extract_oblong_slots(

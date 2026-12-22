@@ -1763,6 +1763,28 @@ def _snap_linear_pair_to_silhouette(
                     (u2_new * ux + n_tgt_w * nx, u2_new * uy + n_tgt_w * ny),
                 )
 
+    # V5.3 Universal Section-Core Internal Wall Preservation:
+    # For local non-envelope stepped-pocket dims inside a cross-section (span <= 8.0 mm),
+    # if BOTH raw anchors already lie on real visible section walls (<= 0.8 mm), DO NOT slide
+    # them outward onto the outer top/bottom silhouette rim — keep them grounded on the internal step!
+    if has_core and (not is_envelope_role) and span <= 8.0 and core_segs:
+        def _pt_near_core_wall(q: tuple[float, float]) -> bool:
+            qx, qy = q
+            for sa_c, sb_c in core_segs:
+                sdx, sdy = sb_c[0] - sa_c[0], sb_c[1] - sa_c[1]
+                l2 = sdx * sdx + sdy * sdy
+                if l2 < 1e-10:
+                    d_c = math.hypot(qx - sa_c[0], qy - sa_c[1])
+                else:
+                    t_c = max(0.0, min(1.0, ((qx - sa_c[0]) * sdx + (qy - sa_c[1]) * sdy) / l2))
+                    d_c = math.hypot(qx - (sa_c[0] + t_c * sdx), qy - (sa_c[1] + t_c * sdy))
+                if d_c <= 0.80:
+                    return True
+            return False
+
+        if _pt_near_core_wall(p1) and _pt_near_core_wall(p2):
+            return p1, p2
+
     def _search_best_dn(
         pt: tuple[float, float],
         pts_g: Any,
@@ -4601,7 +4623,7 @@ def _layout_viewports_smart(
 
     # Build clean candidate bounding rectangles respecting top-left NOTES, top-right REVISIONS,
     # AND optionally unlocking the bottom-middle A3 open bay x in [95, 226], y in [14, 52]!
-    rev_y_clear = 246.0
+    rev_y_clear = 265.0
     rects: list[tuple[str, float, float, float, float, float, float | None, float | None, float | None, float | None]] = [
         ("", 0.0, zone_x0, zone_y0, zone_x1, zone_y1, None, None, None, None),
         ("_BELOW_REV", -0.2, zone_x0, zone_y0, zone_x1, min(zone_y1, rev_y_clear), None, None, None, None),
@@ -5172,6 +5194,8 @@ def _draw_linear_dimension_outside(
     gt_nominal: float | None = None,
     measured_nominal: float | None = None,
     gt_raw_text: str | None = None,
+    typo_scale: float = 1.0,
+    thin_v_dim_count: int = 0,
 ) -> Any:
     """Place a native 1:1 mm linear dimension STRICTLY outside part_bbox with zero text overlap
     and zero collinear dimension-line stacking conflicts."""
@@ -5222,18 +5246,19 @@ def _draw_linear_dimension_outside(
     max_part_proj = max((c[0] - p1[0]) * nx + (c[1] - p1[1]) * ny for c in corners)
 
     inv_s = 1.0 / max(paper_scale, 0.05)
+    ts_l = max(0.68, min(1.0, float(typo_scale)))
     _dense_track_cnt = sum(len(v_tr) for v_tr in (occupied_dim_tracks or {}).values()) if isinstance(occupied_dim_tracks, Mapping) else 0
-    _is_dense_view_dim = (_dense_track_cnt >= 6) or (len(occupied_text_boxes) >= 8)
-    txt_h = (2.25 if _is_dense_view_dim else 2.5) * inv_s
-    asz = (2.25 if _is_dense_view_dim else 2.6) * inv_s
-    base_margin = (4.8 if _is_dense_view_dim else 5.8) * inv_s
+    _is_dense_view_dim = (_dense_track_cnt >= 6) or (len(occupied_text_boxes) >= 8) or (ts_l < 0.95)
+    txt_h = max(1.65, (2.25 if _is_dense_view_dim else 2.5) * ts_l) * inv_s
+    asz = max(1.65, (2.25 if _is_dense_view_dim else 2.6) * ts_l) * inv_s
+    base_margin = max(3.1, (4.8 if _is_dense_view_dim else 5.8) * ts_l) * inv_s
     rail_step = (
-        max(4.6 * inv_s, 2.25 * txt_h)
+        max(max(3.2, 4.6 * ts_l) * inv_s, 2.00 * txt_h)
         if _is_dense_view_dim
         else (max(5.5 * inv_s, 2.7 * txt_h) if occupied_dim_tracks is not None else (5.5 * inv_s))
     )
-    max_along_shift = 13.5 * inv_s
-    max_shoulder_len = 18.0 * inv_s
+    max_along_shift = max(9.5, 13.5 * ts_l) * inv_s
+    max_shoulder_len = max(12.5, 18.0 * ts_l) * inv_s
 
     eff_dec = max(0, min(4, int(decimal_places))) if decimal_places is not None else 2
     base_override: dict[str, Any] = {
@@ -5457,7 +5482,144 @@ def _draw_linear_dimension_outside(
 
     has_stacked_tol = (upper_dev is not None and lower_dev is not None and abs(upper_dev + lower_dev) > 1e-6)
 
-    for s_idx, cur_side in enumerate(side_candidates):
+    # V5.3 Universal Thin-Strip Local Vertical Comb Placer:
+    # On elongated horizontal thin views / cross-sections (pw/ph >= 5.5), small vertical step/thickness dims
+    # located inside the strip (or when >= 3 vertical dims crowd the strip) MUST NOT be flung 60–80 mm past
+    # the far left/right silhouette ends (which creates overlapping horizontal extension bundles and 3x width
+    # bloat!). Instead, anchor locally at the feature's own X with short horizontal extension lines and
+    # comb rotated 90° vertical dimension text cleanly outside the top/bottom edge of the thin strip!
+    _strip_pw = max(x1 - x0, 1e-3)
+    _strip_ph = max(y1 - y0, 1e-3)
+    _anchor_xm = 0.5 * (p1[0] + p2[0])
+    _anchor_ym = 0.5 * (p1[1] + p2[1])
+    _dist_to_h_end = min(abs(_anchor_xm - x0), abs(x1 - _anchor_xm))
+    _use_thin_v_comb = (
+        is_axis_aligned
+        and is_vertical_dim
+        and (not is_overall_ns)
+        and (_strip_pw >= 5.5 * _strip_ph)
+        and (
+            (_strip_pw >= 10.0 * _strip_ph and thin_v_dim_count >= 3 and span <= 1.20 * _strip_ph)
+            or (span <= 0.62 * _strip_ph and _dist_to_h_end >= max(1.35 * _strip_ph, 8.0, 0.18 * _strip_pw))
+        )
+    )
+    if _use_thin_v_comb:
+        from .quality_audit import _segments_intersect_box
+        _comb_pref_y = side_u if side_u in ("TOP", "BOTTOM") else ("BOTTOM" if (_anchor_ym - y0) <= (y1 - _anchor_ym) else "TOP")
+        _comb_y_order = [_comb_pref_y, "TOP" if _comb_pref_y == "BOTTOM" else "BOTTOM"]
+        _comb_x_step = max(3.4 * inv_s, 1.95 * txt_h)
+        _comb_y_gap = max(2.6 * inv_s, 1.35 * txt_h)
+        _comb_ov = dict(base_override)
+        _comb_ov["dimtih"] = 0
+        _comb_ov["dimtoh"] = 0
+        _comb_ov["dimexo"] = 0.15 * inv_s
+        _x_offsets = [0.0]
+        for _k_cx in range(1, 12):
+            _x_offsets.append(_k_cx * _comb_x_step)
+            _x_offsets.append(-_k_cx * _comb_x_step)
+        _comb_placed = False
+        _comb_best: tuple[float, float, float, float, str, tuple[float, float], tuple[float, float, float, float]] | None = None
+        for _cy_idx, _cy_side in enumerate(_comb_y_order):
+            _cy_sign = 1.0 if _cy_side == "TOP" else -1.0
+            for _cx_idx, _dx_c in enumerate(_x_offsets):
+                _xc = _anchor_xm + _dx_c
+                if _xc < x0 - 16.0 * inv_s or _xc > x1 + 16.0 * inv_s:
+                    continue
+                if abs(_xc - _anchor_xm) > max(22.0 * inv_s, 0.30 * _strip_pw):
+                    continue
+                # Avoid collinear vertical dim lines sharing the same X column
+                _comb_track_key = f"COMB_{_cy_side}"
+                if occupied_dim_tracks is not None and has_collinear_track_conflict(
+                    _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=1.85, interval_pad_mult=0.5
+                ):
+                    continue
+                _d_mid = (_xc, _anchor_ym)
+                _tx_c = _xc - txt_h * (1.25 if has_stacked_tol else 0.88)
+                _ty_c = (y1 + _comb_y_gap + est_half_w) if _cy_sign > 0 else (y0 - _comb_y_gap - est_half_w)
+                _dim_c = msp.add_linear_dim(
+                    base=_d_mid,
+                    p1=p1,
+                    p2=p2,
+                    angle=90.0,
+                    text=cad_text,
+                    dimstyle="EZDXF",
+                    override=dict(_comb_ov),
+                    dxfattribs={"layer": "DIM"},
+                )
+                _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
+                _safe_render_dim(_dim_c, inv_s=inv_s)
+                _virt_c = list(_dim_c.dimension.virtual_entities())
+                _t_ents_c = [e for e in _virt_c if e.dxftype() in ("TEXT", "MTEXT")]
+                _ext_c = bbox.extents(_t_ents_c)
+                if not _ext_c.has_data:
+                    msp.delete_entity(_dim_c.dimension)
+                    continue
+                _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
+                # Shift vertically if rendered MTEXT still sits too close to part_bbox y0/y1
+                if _cy_sign > 0 and _tb_c[1] < y1 + 1.8 * inv_s:
+                    _shift_y = (y1 + 2.2 * inv_s) - _tb_c[1]
+                    _ty_c += _shift_y
+                    _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
+                    _safe_render_dim(_dim_c, inv_s=inv_s)
+                    _virt_c = list(_dim_c.dimension.virtual_entities())
+                    _t_ents_c = [e for e in _virt_c if e.dxftype() in ("TEXT", "MTEXT")]
+                    _ext_c = bbox.extents(_t_ents_c)
+                    if _ext_c.has_data:
+                        _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
+                elif _cy_sign < 0 and _tb_c[3] > y0 - 1.8 * inv_s:
+                    _shift_y = _tb_c[3] - (y0 - 2.2 * inv_s)
+                    _ty_c -= _shift_y
+                    _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
+                    _safe_render_dim(_dim_c, inv_s=inv_s)
+                    _virt_c = list(_dim_c.dimension.virtual_entities())
+                    _t_ents_c = [e for e in _virt_c if e.dxftype() in ("TEXT", "MTEXT")]
+                    _ext_c = bbox.extents(_t_ents_c)
+                    if _ext_c.has_data:
+                        _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
+                # Keep text strictly clear of vertical stem at _xc (shift left if right edge >= _xc - 0.35mm)
+                if _tb_c[2] > _xc - 0.35 * inv_s:
+                    _shift_x = (_tb_c[2] - (_xc - 0.45 * inv_s))
+                    _tx_c -= _shift_x
+                    _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
+                    _safe_render_dim(_dim_c, inv_s=inv_s)
+                    _virt_c = list(_dim_c.dimension.virtual_entities())
+                    _t_ents_c = [e for e in _virt_c if e.dxftype() in ("TEXT", "MTEXT")]
+                    _ext_c = bbox.extents(_t_ents_c)
+                    if _ext_c.has_data:
+                        _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
+
+                _outside_c = _is_box_clear_of_part(_tb_c, part_bbox, inv_s, pad_mm=1.6)
+                _ov_c = sum(1 for ob in occupied_text_boxes if _boxes_overlap(_tb_c, ob, pad=0.75 * inv_s))
+                _stem_y0 = max(p1[1], p2[1]) if _cy_sign > 0 else min(p1[1], p2[1])
+                _stem_y1 = _tb_c[3] if _cy_sign > 0 else _tb_c[1]
+                _stem_seg = ((_xc, _stem_y0), (_xc, _stem_y1))
+                _seg_hit_c = sum(1 for ob in occupied_text_boxes if _segments_intersect_box(_stem_seg[0], _stem_seg[1], (ob[0] - 0.3 * inv_s, ob[1] - 0.3 * inv_s, ob[2] + 0.3 * inv_s, ob[3] + 0.3 * inv_s)))
+                _tb_hit_s = sum(1 for s0, s1 in (occupied_dim_segments or ()) if _segments_intersect_box(s0, s1, _tb_c))
+                _self_hit_c = 1 if _segments_intersect_box(_stem_seg[0], _stem_seg[1], _tb_c) else 0
+                if _outside_c and _ov_c == 0 and _seg_hit_c == 0 and _tb_hit_s == 0 and _self_hit_c == 0:
+                    dim_entity = _dim_c.dimension
+                    occupied_text_boxes.append(_tb_c)
+                    _st_ent = msp.add_line(_stem_seg[0], _stem_seg[1], dxfattribs={"layer": "DIM"})
+                    try:
+                        _st_ent.set_xdata(APPID, [(1000, json.dumps({"entity_role": "DIM_SHOULDER", "owner_handle": dim_entity.dxf.handle}, ensure_ascii=False))])
+                    except Exception:
+                        pass
+                    if occupied_dim_segments is not None:
+                        occupied_dim_segments.append(_stem_seg)
+                    final_p1_use, final_p2_use = p1, p2
+                    final_side_used = _comb_track_key
+                    final_track_coord = _xc
+                    u_lo_track, u_hi_track = y0, y1
+                    _comb_placed = True
+                    break
+                _c_pen = (0.0 if _outside_c else 1e7) + (_ov_c + _seg_hit_c + _tb_hit_s + _self_hit_c) * 1e6 + _cy_idx * 40.0 + _cx_idx * 4.0
+                if _comb_best is None or _c_pen < _comb_best[0]:
+                    _comb_best = (_c_pen, _xc, _tx_c, _ty_c, _cy_side, _d_mid, _tb_c)
+                msp.delete_entity(_dim_c.dimension)
+            if _comb_placed:
+                break
+
+    for s_idx, cur_side in enumerate(() if dim_entity is not None else side_candidates):
         if _force_ortho_v:
             cur_nx, cur_ny = (1.0 if cur_side == "RIGHT" else -1.0), 0.0
         elif _force_ortho_h:
@@ -5867,6 +6029,7 @@ def _draw_cpk_symbol_badge(
     occupied_dim_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]] = (),
     part_bbox: tuple[float, float, float, float] | None = None,
     future_ext_coords: Mapping[str, Sequence[tuple[float, float]]] | None = None,
+    typo_scale: float = 1.0,
 ) -> list[Any]:
     """Draw a crisp vector CPK hexagon (<A>/<01>) or FAI circle ((B)/(02)) adjacent to a dimension text,
     strictly avoiding part_bbox, ALL occupied annotation boxes, ALL segments, and pending extension lines."""
@@ -5875,7 +6038,8 @@ def _draw_cpk_symbol_badge(
         return []
     kind, inner = parsed
     inv_s = 1.0 / max(paper_scale, 0.05)
-    r = (1.80 if len(inner) <= 1 else 2.10) * inv_s
+    ts_b = max(0.72, min(1.0, float(typo_scale)))
+    r = (1.80 if len(inner) <= 1 else 2.10) * ts_b * inv_s
     x0, y0, x1, y1 = text_box[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s
     cx_t = 0.5 * (x0 + x1)
     cy_t = 0.5 * (y0 + y1)
@@ -5978,6 +6142,7 @@ def _draw_approved_process_callouts(
     canonical_frame: Mapping[str, Any] | None = None,
     view_offsets: Mapping[str, tuple[float, float]] | None = None,
     aag: BRepAAG | None = None,
+    typo_scale: float = 1.0,
 ) -> int:
     """Render approved local process callouts STRICTLY outside part_bbox with physical grounding,
     datum-axis hole-center binding, standalone directional arrows (重力方向/開口方向/毛邊方向),
@@ -5990,25 +6155,33 @@ def _draw_approved_process_callouts(
     _DIR_CALLOUT_KEYS = ("重力方向", "開口方向", "毛邊方向", "出風方向", "進風方向", "GRAVITY", "AIRFLOW", "FLOW DIRECTION", "BURR DIRECTION")
     _DATUM_CALLOUT_RE = re.compile(r"(?:基準軸|基準孔|定位孔|DATUM)\s*([A-Z])?", re.IGNORECASE)
 
-    def _datum_hole_centers_in_view(vname: str) -> list[tuple[float, float, float]]:
-        """Collect projected primary circular hole / bore centers (cx, cy, radius) sorted largest/most prominent first."""
-        out_c: list[tuple[float, float, float]] = []
+    def _datum_hole_centers_in_view(vname: str) -> list[tuple[float, float, float, tuple[float, float, float] | None]]:
+        """Collect projected primary circular hole / bore centers (cx, cy, radius, center_3d) preferring concave holes."""
+        out_c: list[tuple[float, float, float, tuple[float, float, float] | None]] = []
         ox_d, oy_d = (view_offsets or {}).get(vname, (0.0, 0.0))
         if cylinders and vname != "section":
             vnorm_d = tuple(float(x) for x in _view_basis_6(vname, canonical_frame)["normal"])
+            has_concave_h = any(
+                c.is_concave and c.radius >= 0.5 and c.total_angular_span_deg >= 150.0
+                and abs(_dot(_unit(c.axis_dir), vnorm_d)) >= 0.92
+                for c in cylinders
+            )
             for c_obj in sorted(cylinders, key=lambda c: (0 if c.is_concave else 1, -c.radius)):
                 if c_obj.radius < 0.5 or c_obj.total_angular_span_deg < 150.0:
+                    continue
+                if has_concave_h and not c_obj.is_concave:
                     continue
                 if abs(_dot(_unit(c_obj.axis_dir), vnorm_d)) < 0.92:
                     continue
                 p2 = _project_point_6(c_obj.center, vname, canonical_frame)
                 cx_d, cy_d = p2[0] + ox_d, p2[1] + oy_d
-                if all(math.hypot(cx_d - ex, cy_d - ey) > 0.6 for ex, ey, _ in out_c):
-                    out_c.append((cx_d, cy_d, float(c_obj.radius)))
+                if all(math.hypot(cx_d - ex, cy_d - ey) > 0.6 for ex, ey, _, _ in out_c):
+                    c3 = (float(c_obj.center[0]), float(c_obj.center[1]), float(c_obj.center[2]))
+                    out_c.append((cx_d, cy_d, float(c_obj.radius), c3))
         sil_v = (view_silhouette_geom or {}).get(vname) or {}
         for ccx, ccy, ccr in sorted((sil_v.get("circles") or ()), key=lambda t: -float(t[2])):
-            if all(math.hypot(float(ccx) - ex, float(ccy) - ey) > 0.6 for ex, ey, _ in out_c):
-                out_c.append((float(ccx), float(ccy), float(ccr)))
+            if all(math.hypot(float(ccx) - ex, float(ccy) - ey) > 0.6 for ex, ey, _, _ in out_c):
+                out_c.append((float(ccx), float(ccy), float(ccr), None))
         return out_c
 
     drawn = 0
@@ -6114,11 +6287,15 @@ def _draw_approved_process_callouts(
     # Prioritize datum-axis, tap/blind hole clusters, & groove callouts ahead of general notes so cap never drops Datum A!
     def _callout_prio(rc_item: Any) -> int:
         ts = str((rc_item.get("text") if isinstance(rc_item, dict) else rc_item) or "")
+        has_rt = isinstance(rc_item, dict) and bool(rc_item.get("rel_tip"))
         if any(k in ts for k in ("基準軸", "基準面", "DATUM")):
-            return 0
-        if any(k in ts for k in ("通孔", "非通孔", "盲孔", "溢錫槽", "溝槽")):
-            return 1
-        return 2
+            # Process GT-anchored datum callouts (with rel_tip) BEFORE synthesized opposite-view copies
+            # so opposite views inherit the EXACT SAME resolved 3D datum hole center!
+            return 0 if has_rt else 1
+        if any(k in ts for k in ("通孔", "非通孔", "盲孔", "溢錫槽", "溝槽", "條碼", "BARCODE")):
+            return 2
+        return 3
+    resolved_datum_3d: dict[str, tuple[float, float, float]] = {}
     eff_callouts.sort(key=_callout_prio)
     has_blind_callout_already = any(
         any(k in str((rc.get("text") if isinstance(rc, dict) else rc) or "") for k in ("非通孔", "盲孔", "下沉"))
@@ -6171,6 +6348,8 @@ def _draw_approved_process_callouts(
         txt = clean_engineering_text(raw_txt)
         if is_non_callout_view_title(txt):
             continue
+        if any(k in txt.upper() for k in ("條碼", "BARCODE")):
+            txt = re.sub(r"(條碼|BARCODE)\s*[-_:：]?\s*[A-Z0-9]{6,}", r"\1-[待確認料號]", txt, flags=re.IGNORECASE)
         txt = _truncate_cjk_line(txt, max_cols=40.0)
         target_v = v_req if v_req in view_part_bboxes else view_order[0]
         seen_key = (target_v, txt)
@@ -6188,9 +6367,10 @@ def _draw_approved_process_callouts(
         occ_segs = view_occupied_segs.setdefault(target_v, [])
         used_tips = used_tips_by_view.setdefault(target_v, [])
 
-        txt_h = 2.05 * inv_s
+        ts_c = max(0.74, min(1.0, float(typo_scale)))
+        txt_h = 2.05 * ts_c * inv_s
         # Accurate CJK width multiplier (1.95x) so CJK notes clear dimensions without over-inflating sheet width!
-        txt_w = max(11.0, _display_cols_estimate(txt) * 1.95) * inv_s
+        txt_w = max(9.5, _display_cols_estimate(txt) * 1.92 * ts_c) * inv_s
         has_cjk = any(ord(ch) > 126 for ch in txt)
         use_style = cjk_style if has_cjk else "Standard"
 
@@ -6299,20 +6479,29 @@ def _draw_approved_process_callouts(
                 datum_bound_hit = bl_pts_c[0]
                 extra_branch_tips = bl_pts_c[1:4]
         elif m_dat:
+            dat_lt = str(m_dat.group(1) or "A").upper()
             raw_a3 = raw_c.get("anchor_3d") if isinstance(raw_c, dict) else None
-            if isinstance(raw_a3, (list, tuple)) and len(raw_a3) >= 3:
+            # Prefer already-resolved 3D datum hole center from an explicitly GT-anchored view (guarantees TOP <-> BOTTOM parity!)
+            if rel_tip is None and dat_lt in resolved_datum_3d:
                 ox_d3, oy_d3 = (view_offsets or {}).get(target_v, (0.0, 0.0))
-                p2_d3 = _project_point_6((float(raw_a3[0]), float(raw_a3[1]), float(raw_a3[2])), target_v, canonical_frame)
+                p2_d3 = _project_point_6(resolved_datum_3d[dat_lt], target_v, canonical_frame)
                 datum_bound_hit = (p2_d3[0] + ox_d3, p2_d3[1] + oy_d3)
+            elif isinstance(raw_a3, (list, tuple)) and len(raw_a3) >= 3:
+                ox_d3, oy_d3 = (view_offsets or {}).get(target_v, (0.0, 0.0))
+                p3_d = (float(raw_a3[0]), float(raw_a3[1]), float(raw_a3[2]))
+                p2_d3 = _project_point_6(p3_d, target_v, canonical_frame)
+                datum_bound_hit = (p2_d3[0] + ox_d3, p2_d3[1] + oy_d3)
+                resolved_datum_3d.setdefault(dat_lt, p3_d)
             hole_ctrs = [] if datum_bound_hit is not None else _datum_hole_centers_in_view(target_v)
             if hole_ctrs:
                 if rel_tip is not None:
                     best_hc = min(hole_ctrs, key=lambda h: math.hypot(h[0] - raw_base_hit[0], h[1] - raw_base_hit[1]))
                 else:
-                    dat_lt = str(m_dat.group(1) or "A").upper()
                     dat_idx = max(0, min(len(hole_ctrs) - 1, ord(dat_lt) - ord("A")))
                     best_hc = hole_ctrs[dat_idx]
                 datum_bound_hit = (best_hc[0], best_hc[1])
+                if best_hc[3] is not None:
+                    resolved_datum_3d[dat_lt] = best_hc[3]
 
         # V5-M5 Physical Grounding Gate: snap arrow tip strictly onto a real projected silhouette
         # edge / circle / feature point within <= 2.0 mm (and NEVER into empty black void!).
@@ -6321,12 +6510,13 @@ def _draw_approved_process_callouts(
             base_hit = datum_bound_hit
         elif sil_g is not None:
             snap_search = max(6.0, min(20.0, 0.24 * min(pw_b, ph_b)))
+            _is_label_zone_c = any(k in txt.upper() for k in ("條碼", "BARCODE", "貼齊", "標籤"))
             grounded = ground_process_callout_v5(
                 raw_base_hit,
                 sil_g,
                 used_tips,
-                max_snap_radius_mm=snap_search,
-                max_grounded_dist_mm=2.5,
+                max_snap_radius_mm=(max(snap_search, 28.0) if _is_label_zone_c else snap_search),
+                max_grounded_dist_mm=(6.5 if _is_label_zone_c else 2.5),
                 min_tip_sep_mm=3.0 * inv_s,
             )
             if grounded is None:
@@ -6400,24 +6590,29 @@ def _draw_approved_process_callouts(
                 15.0, -15.0, 45.0, -45.0, 75.0, -75.0, 105.0, -105.0, 135.0, -135.0, 165.0, -165.0,
             )
         ]
-        ring_extras_mm = (0.0, 5.0, 10.5, 16.5, 23.0, 30.0, 38.0, 48.0, 58.0)
+        ring_extras_mm = (
+            (0.0, 3.8, 7.8, 12.2, 17.0, 22.5, 29.0)
+            if ts_c < 0.95
+            else (0.0, 5.0, 10.5, 16.5, 23.0, 30.0, 38.0, 48.0, 58.0)
+        )
 
         best_choice: tuple[float, tuple[float, float], tuple[float, float], tuple[float, float], float, tuple[float, float, float, float]] | None = None
 
-        for a_idx, ang_deg in enumerate(cand_angles):
-            ra = math.radians(ang_deg)
-            cos_a, sin_a = math.cos(ra), math.sin(ra)
-            wrong_hemi_c = 3e5 if (is_off_c and (cos_a * out_ux_c + sin_a * out_uy_c) < -0.05) else 0.0
-            exit_d = _ray_exit_dist_box(base_hit, cos_a, sin_a, padded_pbox)
-            if is_circ_v:
-                exit_d = max(exit_d, _ray_exit_dist_circle(base_hit, cos_a, sin_a, (pcx, pcy), r_outer_v + 4.5 * inv_s))
-            bot_extra = ((txt_h + 1.4 * inv_s) / max(abs(sin_a), 0.35)) if sin_a < -0.25 else 0.0
-            base_ring = max(6.0 * inv_s, exit_d + 1.6 * inv_s + bot_extra)
-            dir_max_ldr = max(32.0 * inv_s, min_exit_any + 11.0 * inv_s, exit_d + 11.0 * inv_s)
-            s_dirs = (1.0, -1.0) if abs(cos_a) < 0.40 else ((1.0,) if cos_a >= 0.0 else (-1.0,))
-            for s_dir in s_dirs:
-                c_land = s_dir * (txt_w + 1.8 * inv_s)
-                for r_idx, extra_mm in enumerate(ring_extras_mm):
+        # Ring-outer / angle-inner search: always prefer a compact nearby angle over shooting 45mm into orbit!
+        for r_idx, extra_mm in enumerate(ring_extras_mm):
+            for a_idx, ang_deg in enumerate(cand_angles):
+                ra = math.radians(ang_deg)
+                cos_a, sin_a = math.cos(ra), math.sin(ra)
+                wrong_hemi_c = 3e5 if (is_off_c and (cos_a * out_ux_c + sin_a * out_uy_c) < -0.05) else 0.0
+                exit_d = _ray_exit_dist_box(base_hit, cos_a, sin_a, padded_pbox)
+                if is_circ_v:
+                    exit_d = max(exit_d, _ray_exit_dist_circle(base_hit, cos_a, sin_a, (pcx, pcy), r_outer_v + 4.5 * inv_s))
+                bot_extra = ((txt_h + 1.4 * inv_s) / max(abs(sin_a), 0.35)) if sin_a < -0.25 else 0.0
+                base_ring = max((4.5 if ts_c < 0.95 else 6.0) * inv_s, exit_d + 1.4 * inv_s + bot_extra)
+                dir_max_ldr = max((22.0 if ts_c < 0.95 else 32.0) * inv_s, min_exit_any + 9.0 * inv_s, exit_d + 9.0 * inv_s)
+                s_dirs = (1.0, -1.0) if abs(cos_a) < 0.40 else ((1.0,) if cos_a >= 0.0 else (-1.0,))
+                for s_dir in s_dirs:
+                    c_land = s_dir * (txt_w + 1.6 * inv_s)
                     step_m = base_ring + extra_mm * inv_s
                     # Only enforce short-leader skip once a collision-free candidate already exists!
                     if r_idx > 0 and step_m > dir_max_ldr + 8.0 * inv_s and best_choice is not None and best_choice[0] < 1e5:
@@ -6536,11 +6731,13 @@ def _draw_circular_diameter(
     gt_nominal: float | None = None,
     measured_nominal: float | None = None,
     gt_raw_text: str | None = None,
+    typo_scale: float = 1.0,
 ) -> Any:
     """Place a native 1:1 mm circular diameter with crisp AutoCAD green arrows (<=34mm leader) outside the part."""
     inv_s = 1.0 / max(paper_scale, 0.05)
-    txt_h = 2.6 * inv_s
-    asz = 2.6 * inv_s
+    ts_d = max(0.70, min(1.0, float(typo_scale)))
+    txt_h = max(1.75, 2.6 * ts_d) * inv_s
+    asz = max(1.75, 2.6 * ts_d) * inv_s
     max_leader_model = 34.0 * inv_s
     eff_dec = max(0, min(4, int(decimal_places))) if decimal_places is not None else 2
     override: dict[str, Any] = {
@@ -6634,29 +6831,31 @@ def _draw_circular_diameter(
             angle_deltas.append(-k_d * 15.0)
     from .quality_audit import _segments_intersect_box
 
-    for step_idx, delta_ang in enumerate(angle_deltas):
-        ang = start_ang_eff + delta_ang
-        # Exclude radial leader directions that would cut across any drawn angular-arc wedge sector!
-        if wedges and any(
-            math.hypot(wc[0] - center[0], wc[1] - center[1]) <= max(radius * 0.5, 12.0)
-            and _angle_in_wedge(ang, wa0, wa1, pad_deg=11.0)
-            for wc, wa0, wa1 in wedges
-        ):
-            continue
-        rad_a = math.radians(ang)
-        cos_a, sin_a = math.cos(rad_a), math.sin(rad_a)
-        wrong_hemi_pen = 3e5 if (is_off_center_hole and (cos_a * out_ux + sin_a * out_uy) < -0.05) else 0.0
-        mpoint = (center[0] + radius * cos_a, center[1] + radius * sin_a)
-        exit_d = _ray_exit_dist_box(mpoint, cos_a, sin_a, padded_pbox)
-        if is_circ_view:
-            exit_d = max(exit_d, _ray_exit_dist_circle(mpoint, cos_a, sin_a, (pcx_p, pcy_p), r_outer_circ + 4.5 * inv_s))
-        bot_extra = ((txt_h * (2.4 if upper_dev is not None else 1.9)) / max(abs(sin_a), 0.35)) if sin_a < -0.25 else 0.0
-        base_out_r = max(radius + 4.5 * inv_s, radius + exit_d + 1.5 * inv_s + bot_extra)
-        min_exit_any = _min_dist_to_exit_box(mpoint, padded_pbox)
-        dir_r_cap = radius + max(32.0 * inv_s, min_exit_any + 11.0 * inv_s, exit_d + 11.0 * inv_s)
-        land_dir = 1.0 if cos_a >= 0 else -1.0
-
-        for ring_idx, ring_mm in enumerate((0.0, 5.5, 11.0, 16.5, 23.0, 30.0, 38.0)):
+    diam_rings_mm = (0.0, 3.8, 7.8, 12.2, 17.0, 22.5) if ts_d < 0.95 else (0.0, 5.5, 11.0, 16.5, 23.0, 30.0, 38.0)
+    # Ring-outer / angle-inner search: always pick a short compact leader at a clean nearby angle
+    # instead of launching a 50 mm fly-away leader that doubles the viewport bounding box!
+    for ring_idx, ring_mm in enumerate(diam_rings_mm):
+        for step_idx, delta_ang in enumerate(angle_deltas):
+            ang = start_ang_eff + delta_ang
+            # Exclude radial leader directions that would cut across any drawn angular-arc wedge sector!
+            if wedges and any(
+                math.hypot(wc[0] - center[0], wc[1] - center[1]) <= max(radius * 0.5, 12.0)
+                and _angle_in_wedge(ang, wa0, wa1, pad_deg=11.0)
+                for wc, wa0, wa1 in wedges
+            ):
+                continue
+            rad_a = math.radians(ang)
+            cos_a, sin_a = math.cos(rad_a), math.sin(rad_a)
+            wrong_hemi_pen = 3e5 if (is_off_center_hole and (cos_a * out_ux + sin_a * out_uy) < -0.05) else 0.0
+            mpoint = (center[0] + radius * cos_a, center[1] + radius * sin_a)
+            exit_d = _ray_exit_dist_box(mpoint, cos_a, sin_a, padded_pbox)
+            if is_circ_view:
+                exit_d = max(exit_d, _ray_exit_dist_circle(mpoint, cos_a, sin_a, (pcx_p, pcy_p), r_outer_circ + 4.5 * inv_s))
+            bot_extra = ((txt_h * (2.4 if upper_dev is not None else 1.9)) / max(abs(sin_a), 0.35)) if sin_a < -0.25 else 0.0
+            base_out_r = max(radius + (3.6 if ts_d < 0.95 else 4.5) * inv_s, radius + exit_d + 1.4 * inv_s + bot_extra)
+            min_exit_any = _min_dist_to_exit_box(mpoint, padded_pbox)
+            dir_r_cap = radius + max((20.0 if ts_d < 0.95 else 32.0) * inv_s, min_exit_any + 9.0 * inv_s, exit_d + 9.0 * inv_s)
+            land_dir = 1.0 if cos_a >= 0 else -1.0
             out_r = base_out_r + ring_mm * inv_s
             if ring_idx > 0 and out_r > dir_r_cap + 6.0 * inv_s and best_fb is not None and best_fb[0] < 1e5:
                 continue
@@ -8942,8 +9141,14 @@ def render_v3_drawing(
         pad_factor = 1.32 if dims_per_view.get(v, 0) >= 4 else (1.22 if dims_per_view.get(v, 0) > 0 else 1.08)
         est_boxes.append((w * pad_factor, h * pad_factor))
 
+    total_dims_sheet = sum(dims_per_view.values())
+    sheet_typo_scale = (
+        0.72
+        if (len(view_order) >= 6 and total_dims_sheet >= 40)
+        else (0.78 if ((len(view_order) >= 5 and total_dims_sheet >= 22) or total_dims_sheet >= 32) else 1.0)
+    )
     paper_scale = _pick_standard_scale(est_boxes, usable_w=394.0, usable_h=228.0, gap_mm=7.0, view_names=view_order)
-    scale_idx = min(STANDARD_SCALES.index(paper_scale) + 2, len(STANDARD_SCALES) - 1)
+    scale_idx = min(STANDARD_SCALES.index(paper_scale) + 3, len(STANDARD_SCALES) - 1)
 
     final_dxf = output_dir / "v3_multiview.dxf"
     final_pdf = output_dir / "v3_multiview.pdf"
@@ -9019,9 +9224,9 @@ def render_v3_drawing(
     )
     notes_avoid_box = notes_layout_plan.get("avoid_box")
     fixed_avoid_boxes: list[tuple[float, float, float, float]] = [
-        (290.0, 248.0, 414.0, 293.0),  # Top-right REVISIONS table + clearance
-        (8.0, 6.0, 94.0, 48.0),        # Bottom-left GENERAL TOLERANCE table + clearance
-        (228.0, 6.0, 414.0, 52.0),     # Bottom-right CORPORATE TITLE BLOCK + clearance
+        (290.5, 266.5, 411.5, 288.5),  # Top-right REVISIONS table [292..410, 269..287] + tight 1.5mm pad
+        (8.5, 8.5, 88.5, 46.5),        # Bottom-left GENERAL TOLERANCE table [10..86, 10..44] + tight pad
+        (228.0, 8.5, 411.5, 50.0),     # Bottom-right CORPORATE TITLE BLOCK [230..410, 10..48] + tight pad
     ]
     spec_tables_avoid_box = plan_and_draw_spec_tables_v5(
         None,
@@ -9326,6 +9531,14 @@ def render_v3_drawing(
 
             rail_counts: dict[str, int] = {}
             occupied_dim_tracks: dict[str, list[tuple[float, float, float]]] = {}
+            v_linear_count_v = 0
+            for _sc_v, _ic_v in items_in:
+                _ac_v = (_ic_v.get("anchors_by_view") or {}).get(anchor_v_override or v_key) or {}
+                if rot90_v and _ac_v and not _ac_v.get("rotate_90_ccw"):
+                    _ac_v = _rot90_ccw_anchor(_ac_v)
+                if _ac_v.get("p1") and _ac_v.get("p2"):
+                    if abs(float(_ac_v["p2"][1]) - float(_ac_v["p1"][1])) > 1.25 * abs(float(_ac_v["p2"][0]) - float(_ac_v["p1"][0])):
+                        v_linear_count_v += 1
             circ_angle_idx = 0
             anchor_lookup_v = anchor_v_override or ((sec_proj_view or "top") if is_section_like else v_key)
 
@@ -9664,6 +9877,7 @@ def render_v3_drawing(
                         gt_nominal=sel_gt_nom,
                         measured_nominal=(2.0 * rad if rad > 1e-5 else meas_nom_val),
                         gt_raw_text=sel_gt_raw_txt,
+                        typo_scale=sheet_typo_scale,
                     )
                 elif mode in ("TRUE_LINEAR", "SIDE_LINEAR_DIAMETER"):
                     p1 = (float(anchor["p1"][0]) + ox_v, float(anchor["p1"][1]) + oy_v)
@@ -9697,6 +9911,8 @@ def render_v3_drawing(
                         gt_nominal=sel_gt_nom,
                         measured_nominal=math.hypot(p2[0] - p1[0], p2[1] - p1[1]),
                         gt_raw_text=sel_gt_raw_txt,
+                        typo_scale=sheet_typo_scale,
+                        thin_v_dim_count=v_linear_count_v,
                     )
                 elif mode == "ANGULAR_RAYS":
                     c = anchor.get("center") or [0.0, 0.0]
@@ -10049,8 +10265,8 @@ def render_v3_drawing(
                                         outside_r = False
                                 else:
                                     outside_r = _is_box_clear_of_part(cbox, pbox_v, inv_s, pad_mm=3.5)
-                                box_ov = sum(1 for ob in occupied_boxes if _boxes_overlap(cbox, ob, pad=0.9 * inv_s))
-                                lp_pad = 0.85 * inv_s
+                                box_ov = sum(1 for ob in occupied_boxes if _boxes_overlap(cbox, ob, pad=1.1 * inv_s))
+                                lp_pad = 1.45 * inv_s
                                 ldr_cut = sum(
                                     1 for ob in occupied_boxes
                                     if _segments_intersect_box(p_hit, ep, (ob[0] - lp_pad, ob[1] - lp_pad, ob[2] + lp_pad, ob[3] + lp_pad))
@@ -10132,6 +10348,7 @@ def render_v3_drawing(
                         occupied_dim_segments=occupied_dim_segs,
                         part_bbox=pbox_v,
                         future_ext_coords=future_ext_coords_v,
+                        typo_scale=sheet_typo_scale,
                     )
                     if badge_ents:
                         ent_list_v.extend(badge_ents)
@@ -10193,6 +10410,7 @@ def render_v3_drawing(
                 canonical_frame=active_frame,
                 view_offsets=view_offsets,
                 aag=aag,
+                typo_scale=sheet_typo_scale,
             )
 
         # V5.2 Sprint C3: Render bent heatpipe 3D red centerline spine & thermal test-zone overlays
@@ -10272,18 +10490,75 @@ def render_v3_drawing(
                     ey1 = max(ey1, s0[1], s1[1])
                 mw = (ex1 - ex0) + 2.0 * pad_model
                 mh = (ey1 - ey0) + 2.0 * pad_model
+                mcx_k = 0.5 * (ex0 + ex1)
+                mcy_k = 0.5 * (ey0 + ey1)
+                pb_loc_k = (
+                    (pb_k[0] - mcx_k) * paper_scale - 1.0,
+                    (pb_k[1] - mcy_k) * paper_scale - 1.0,
+                    (pb_k[2] - mcx_k) * paper_scale + 1.0,
+                    (pb_k[3] - mcy_k) * paper_scale + 1.0,
+                ) if pb_k is not None else (-0.5 * mw * paper_scale, -0.5 * mh * paper_scale, 0.5 * mw * paper_scale, 0.5 * mh * paper_scale)
+                sub_loc_k: list[tuple[float, float, float, float]] = [pb_loc_k]
+                for ob in view_occupied_boxes.get(v_k) or ():
+                    sub_loc_k.append((
+                        (ob[0] - mcx_k) * paper_scale - 0.6,
+                        (ob[1] - mcy_k) * paper_scale - 0.6,
+                        (ob[2] - mcx_k) * paper_scale + 0.6,
+                        (ob[3] - mcy_k) * paper_scale + 0.6,
+                    ))
+                for s0, s1 in view_occupied_segs.get(v_k) or ():
+                    sx0, sy0 = (s0[0] - mcx_k) * paper_scale, (s0[1] - mcy_k) * paper_scale
+                    sx1, sy1 = (s1[0] - mcx_k) * paper_scale, (s1[1] - mcy_k) * paper_scale
+                    seg_len_p = math.hypot(sx1 - sx0, sy1 - sy0)
+                    if seg_len_p > 12.0 and abs(sx1 - sx0) > 4.0 and abs(sy1 - sy0) > 4.0:
+                        # Subdivide long diagonal leader into 3 compact boxes so empty diagonal corners stay free!
+                        for k_seg in range(3):
+                            t0, t1 = k_seg / 3.0, (k_seg + 1) / 3.0
+                            ax0, ay0 = sx0 + t0 * (sx1 - sx0), sy0 + t0 * (sy1 - sy0)
+                            ax1, ay1 = sx0 + t1 * (sx1 - sx0), sy0 + t1 * (sy1 - sy0)
+                            sub_loc_k.append((min(ax0, ax1) - 0.5, min(ay0, ay1) - 0.5, max(ax0, ax1) + 0.5, max(ay0, ay1) + 0.5))
+                    else:
+                        sub_loc_k.append((min(sx0, sx1) - 0.5, min(sy0, sy1) - 0.5, max(sx0, sx1) + 0.5, max(sy0, sy1) + 0.5))
                 specs_out.append({
                     "view": v_k,
                     "label": label_map.get(v_k, v_k.upper()),
-                    "model_center": (0.5 * (ex0 + ex1), 0.5 * (ey0 + ey1)),
+                    "model_center": (mcx_k, mcy_k),
                     "paper_size": (mw * paper_scale, mh * paper_scale),
+                    "part_box_local": pb_loc_k,
+                    "sub_boxes_local": sub_loc_k,
                 })
             return specs_out
 
-        def _all_vps_valid(specs_chk: Sequence[dict[str, Any]], *, include_notes: bool = True) -> bool:
+        def _all_vps_valid(
+            specs_chk: Sequence[dict[str, Any]],
+            *,
+            include_notes: bool = True,
+            allow_interlock: bool = False,
+        ) -> bool:
             avoid_chk = list(fixed_avoid_boxes)
             if include_notes and notes_avoid_box is not None:
                 avoid_chk.append(notes_avoid_box)
+            if allow_interlock and all(sp.get("sub_boxes_local") for sp in specs_chk):
+                placed_subs_v: list[list[tuple[float, float, float, float]]] = []
+                for sp_c in specs_chk:
+                    pc = sp_c.get("paper_center")
+                    if pc is None:
+                        return False
+                    cx_c, cy_c = float(pc[0]), float(pc[1])
+                    subs_w = [(b[0] + cx_c, b[1] + cy_c, b[2] + cx_c, b[3] + cy_c) for b in sp_c["sub_boxes_local"]]
+                    for sb in subs_w:
+                        if sb[0] < 10.5 or sb[2] > 409.5 or sb[1] < 10.5 or sb[3] > 286.5:
+                            return False
+                        for ax0, ay0, ax1, ay1 in avoid_chk:
+                            if min(sb[2], ax1) > max(sb[0], ax0) + 1e-3 and min(sb[3], ay1) > max(sb[1], ay0) + 1e-3:
+                                return False
+                    for prev_subs in placed_subs_v:
+                        for sb_a in subs_w:
+                            for sb_b in prev_subs:
+                                if min(sb_a[2], sb_b[2]) > max(sb_a[0], sb_b[0]) + 1e-3 and min(sb_a[3], sb_b[3]) > max(sb_a[1], sb_b[1]) + 1e-3:
+                                    return False
+                    placed_subs_v.append(subs_w)
+                return True
             rects_chk: list[tuple[float, float, float, float]] = []
             for sp_c in specs_chk:
                 pc = sp_c.get("paper_center")
@@ -10342,6 +10617,8 @@ def render_v3_drawing(
                     section_orientation=sec_ori_lay,
                     section_view_direction=sec_vdir_lay,
                     part_center_offsets=part_offsets_p,
+                    sub_boxes_local=[spec.get("sub_boxes_local") or () for spec in specs_in],
+                    part_boxes_local=[spec.get("part_box_local") for spec in specs_in] if all(spec.get("part_box_local") is not None for spec in specs_in) else None,
                 )
                 if res_iso is not None:
                     return res_iso
@@ -10601,7 +10878,8 @@ def render_v3_drawing(
             allow_detail_b = False
             continue
 
-        if not _all_vps_valid(vp_specs, include_notes=(attempt_idx > 0)) and attempt_idx > 0:
+        _is_il_strat = str(final_layout_strategy or "").endswith("_INTERLOCK")
+        if not _all_vps_valid(vp_specs, include_notes=(attempt_idx > 0), allow_interlock=_is_il_strat) and attempt_idx > 0:
             attempt_idx -= 1
             allow_detail_b = True
             continue

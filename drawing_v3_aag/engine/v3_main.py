@@ -4475,7 +4475,13 @@ class V3EngineService:
                     for mi_v in opp_datum_cands:
                         ff_k = str(mi_v.get("from_feature") or "").upper()
                         raw_mi_v = raw_intents_by_id.get(str(mi_v.get("intent_id") or ""))
-                        p_dat_v = (raw_mi_v.get("anchor_p1_3d") or raw_mi_v.get("p1_3d")) if isinstance(raw_mi_v, dict) else None
+                        p_dat_v = None
+                        if isinstance(raw_mi_v, dict):
+                            p_dat_v = raw_mi_v.get("anchor_p1_3d") or raw_mi_v.get("p1_3d")
+                            if not p_dat_v:
+                                _dg_v = raw_mi_v.get("display_geometry")
+                                if isinstance(_dg_v, dict) and isinstance(_dg_v.get("points"), (list, tuple)) and _dg_v["points"]:
+                                    p_dat_v = _dg_v["points"][0]
                         if p_dat_v and len(p_dat_v) >= 3:
                             wt = 3 if bool(mi_v.get("has_explicit_tol")) else 1
                             prev_w, prev_p = feat_votes.get(ff_k, (0, [float(p_dat_v[0]), float(p_dat_v[1]), float(p_dat_v[2])]))
@@ -4491,6 +4497,17 @@ class V3EngineService:
                     _existing_dat_views.add((pv_opp, ptxt))
             if _extra_dat_callouts:
                 proc_callouts = list(_extra_dat_callouts) + list(proc_callouts)
+        if proc_callouts:
+            def _pc_prio_m(pc_o: Any) -> int:
+                t_m = str((pc_o.get("text") if isinstance(pc_o, dict) else pc_o) or "")
+                if any(k in t_m for k in ("基準軸", "基準面", "DATUM")):
+                    return 0
+                if any(k in t_m for k in ("通孔", "非通孔", "盲孔", "溢錫槽", "溝槽", "條碼", "BARCODE")):
+                    return 1
+                if any(k in t_m for k in ("方向", "不銲接", "加熱瓦數", "Grease", "補土槽", "烤漆")):
+                    return 2
+                return 3
+            proc_callouts.sort(key=_pc_prio_m)
 
         # FIX 6D: Filter short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆') out of all_notes
         all_notes_raw = _fetch_all_drawing_notes(hstore, df, full_meta or d_meta)

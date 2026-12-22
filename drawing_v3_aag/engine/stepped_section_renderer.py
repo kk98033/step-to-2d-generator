@@ -673,20 +673,68 @@ def build_stepped_section_geometry(
     w_span = max(w_max - w_min, 1.0)
     pad = max(aag.diagonal * 0.35, 10.0)
 
+    # Pre-collect prominent coaxial cylindrical bore/sleeve axes parallel to parent view normal
+    # so stepped offset cut planes snap dead-center onto real 3D bores/sleeves (eliminating ±2-4mm DXF drift!)
+    coax_clusters: list[dict[str, float]] = []
+    try:
+        raw_cyls = [
+            f for f in aag.faces_by_type("CYLINDER")
+            if f.axis_origin is not None and f.axis_dir is not None
+            and float(getattr(f, "radius", 0.0) or 0.0) >= 1.8
+            and float(getattr(f, "area", 0.0) or 0.0) >= 8.0
+            and abs(_dot(_unit(f.axis_dir), p_norm)) >= 0.95
+        ]
+        for cf in raw_cyls:
+            rel_c = (cf.axis_origin[0] - origin_f[0], cf.axis_origin[1] - origin_f[1], cf.axis_origin[2] - origin_f[2])
+            cu = float(_dot(rel_c, u_axis))
+            cv = float(_dot(rel_c, step_axis))
+            cr = float(cf.radius or 0.0)
+            merged = False
+            for cl in coax_clusters:
+                if math.hypot(cu - cl["u"], cv - cl["v"]) <= 0.6:
+                    cl["count"] += 1.0
+                    cl["max_r"] = max(cl["max_r"], cr)
+                    cl["min_r"] = min(cl["min_r"], cr)
+                    merged = True
+                    break
+            if not merged:
+                coax_clusters.append({"u": cu, "v": cv, "count": 1.0, "max_r": cr, "min_r": cr})
+    except Exception:
+        coax_clusters = []
+
     # Map normalized step segments into exact model coordinates (relative to origin_f)
     n_segs = len(plan["segments"])
     model_segments: list[dict[str, float]] = []
+    v_snap_tol = max(6.0, 0.12 * v_span)
     for k, seg in enumerate(plan["segments"]):
         u_lo = (u_min - 0.5) if k == 0 else (u_min + seg["u0_norm"] * u_span)
         u_hi = (u_max + 0.5) if k == n_segs - 1 else (u_min + seg["u1_norm"] * u_span)
         v_cut = v_min + seg["v_norm"] * v_span
+        v_norm_eff = float(seg["v_norm"])
+        if coax_clusters:
+            best_cl = None
+            best_cl_score = -1e9
+            for cl in coax_clusters:
+                if not (u_lo + 1.0 <= cl["u"] <= u_hi - 1.0):
+                    continue
+                dv_cl = abs(cl["v"] - v_cut)
+                if dv_cl > v_snap_tol:
+                    continue
+                is_sleeve = 1.0 if (cl["count"] >= 3.0 and cl["min_r"] <= 4.0) else 0.0
+                sc_cl = is_sleeve * 100.0 + min(cl["count"], 8.0) * 6.0 - dv_cl * 2.5
+                if sc_cl > best_cl_score:
+                    best_cl_score = sc_cl
+                    best_cl = cl
+            if best_cl is not None:
+                v_cut = float(best_cl["v"])
+                v_norm_eff = max(0.02, min(0.98, (v_cut - v_min) / v_span))
         model_segments.append({
             "u_lo": float(u_lo),
             "u_hi": float(u_hi),
             "v_cut": float(v_cut),
             "u0_norm": float(seg["u0_norm"]),
             "u1_norm": float(seg["u1_norm"]),
-            "v_norm": float(seg["v_norm"]),
+            "v_norm": v_norm_eff,
         })
 
     interior_seams = [model_segments[k]["u_hi"] for k in range(n_segs - 1)]
