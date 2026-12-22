@@ -5348,10 +5348,10 @@ function WorkspaceApp({
       const op = v3QueueJob.operation || 'v3_render';
       const cardTitle =
         op === 'v3_analyse'
-          ? 'V5.7 3D 幾何分析佇列'
+          ? 'V5.8 3D 幾何分析佇列'
           : op === 'v3_apply_company_drawing'
-            ? 'V5.7 歷史圖庫比對佇列'
-            : 'V5.7 智慧出圖佇列';
+            ? 'V5.8 歷史圖庫比對佇列'
+            : 'V5.8 智慧出圖佇列';
       const stepLabels =
         op === 'v3_analyse'
           ? ['等待資源', '3D 幾何分析', '分析完成']

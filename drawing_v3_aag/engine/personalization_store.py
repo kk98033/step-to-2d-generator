@@ -193,6 +193,7 @@ class V3PersonalizationStore:
                     is_active INTEGER NOT NULL DEFAULT 1,
                     structural_signature_json TEXT NOT NULL,
                     selections_json TEXT NOT NULL,
+                    snapshot_meta_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS v3_render_history (
@@ -284,6 +285,8 @@ class V3PersonalizationStore:
                 conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN target_db TEXT NOT NULL DEFAULT 'personal'")
             if "is_active" not in s_cols:
                 conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+            if "snapshot_meta_json" not in s_cols:
+                conn.execute("ALTER TABLE v3_drawing_snapshots ADD COLUMN snapshot_meta_json TEXT NOT NULL DEFAULT '{}'")
             # Ensure default engineer profile exists
             conn.execute(
                 """
@@ -787,6 +790,7 @@ class V3PersonalizationStore:
         part_id: str = "",
         target_db: str = "personal",
         canonical_part_key: str = "",
+        snapshot_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         sid = f"snap_{uuid.uuid4().hex[:10]}"
         now = _utc_now()
@@ -818,14 +822,16 @@ class V3PersonalizationStore:
                 INSERT INTO v3_drawing_snapshots (
                     snapshot_id, profile_id, customer_id, part_name, part_family,
                     material_process, render_id, model_id, part_id, canonical_part_key,
-                    target_db, is_active, structural_signature_json, selections_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                    target_db, is_active, structural_signature_json, selections_json,
+                    snapshot_meta_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
                 """,
                 (
                     sid, profile_id, eff_cid, part_name, part_family, material_process, render_id,
                     model_id, part_id, ckey, tdb,
                     json.dumps(structural_signature, ensure_ascii=False),
                     json.dumps(list(selections), ensure_ascii=False),
+                    json.dumps(snapshot_meta or {}, ensure_ascii=False),
                     now,
                 ),
             )
@@ -881,6 +887,13 @@ class V3PersonalizationStore:
         out: list[dict[str, Any]] = []
         for r in rows:
             sels = json.loads(r["selections_json"])
+            raw_meta = r["snapshot_meta_json"] if "snapshot_meta_json" in r.keys() else "{}"
+            try:
+                smeta = json.loads(raw_meta or "{}") if isinstance(raw_meta, str) else {}
+            except Exception:
+                smeta = {}
+            if not isinstance(smeta, dict):
+                smeta = {}
             cid = r["customer_id"]
             tdb = str(r["target_db"] or ("customer" if cid else "personal"))
             out.append({
@@ -897,6 +910,9 @@ class V3PersonalizationStore:
                 "part_id": r["part_id"],
                 "canonical_part_key": r["canonical_part_key"],
                 "dimension_count": len(sels),
+                "enabled_views": list(smeta.get("enabled_views") or []),
+                "has_notes": bool(smeta.get("drawing_notes")),
+                "has_surface_zones": bool(smeta.get("surface_zones")),
                 "created_at": r["created_at"],
             })
         return out
@@ -972,6 +988,13 @@ class V3PersonalizationStore:
             if sim >= min_similarity:
                 rid = str(r["render_id"] or "") if "render_id" in r.keys() else ""
                 cid = r["customer_id"]
+                raw_meta = r["snapshot_meta_json"] if "snapshot_meta_json" in r.keys() else "{}"
+                try:
+                    smeta = json.loads(raw_meta or "{}") if isinstance(raw_meta, str) else {}
+                except Exception:
+                    smeta = {}
+                if not isinstance(smeta, dict):
+                    smeta = {}
                 matches.append({
                     "snapshot_id": r["snapshot_id"],
                     "part_name": r["part_name"],
@@ -984,6 +1007,16 @@ class V3PersonalizationStore:
                     "structural_signature": sig,
                     "similarity": sim,
                     "selections": json.loads(r["selections_json"]),
+                    "enabled_views": list(smeta.get("enabled_views") or []),
+                    "include_section": smeta.get("include_section"),
+                    "drawing_notes": list(smeta.get("drawing_notes") or []),
+                    "surface_zones": list(smeta.get("surface_zones") or []),
+                    "general_tolerance_table": smeta.get("general_tolerance_table"),
+                    "view_alignment_plan": smeta.get("view_alignment_plan"),
+                    "thermal_zone_override": smeta.get("thermal_zone_override"),
+                    "reference_drawing_file": smeta.get("reference_drawing_file"),
+                    "part_max_extent_mm": smeta.get("part_max_extent_mm"),
+                    "snapshot_meta": smeta,
                     "created_at": r["created_at"],
                 })
         matches.sort(key=lambda m: (m["similarity"], m["created_at"]), reverse=True)

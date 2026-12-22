@@ -225,11 +225,23 @@ export interface V3SimilarDrawing {
   cpk_count?: number;
   verified_3d_count?: number;
   similarity: number;
+  structural_signature?: Record<string, any>;
+  enabled_views?: string[];
+  include_section?: boolean | null;
+  drawing_notes?: string[];
+  surface_zones?: V3SurfaceZoneItem[];
+  general_tolerance_table?: V3GeneralToleranceRow[] | null;
+  view_alignment_plan?: Record<string, any> | null;
+  thermal_zone_override?: Record<string, any> | null;
+  reference_drawing_file?: string | null;
+  part_max_extent_mm?: number | null;
   selections: Array<{
     intent_id: string;
     name?: string;
     measurement_role?: string;
+    dim_type?: string;
     nominal_value?: number;
+    nominal_ratio?: number | null;
     tolerance_str?: string;
     is_critical_cpk?: boolean;
     cpk_symbol?: string | null;
@@ -329,6 +341,7 @@ export interface V3AnalysisResponse {
     reason: string;
   };
   intents: V3DimensionIntent[];
+  structural_signature?: Record<string, any>;
   surface_zones?: V3SurfaceZoneItem[];
   heatpipe_thermal_zones?: V3HeatpipeThermalZones | null;
   reference_source_mode?: V3ReferenceSourceMode;
@@ -1207,6 +1220,14 @@ export async function saveV3ToReferenceDb(payload: {
   material_process?: string;
   render_id?: string;
   history_id?: string;
+  enabled_views?: string[];
+  include_section?: boolean;
+  drawing_notes?: string[];
+  surface_zones?: Array<Record<string, any>>;
+  general_tolerance_table?: V3GeneralToleranceRow[] | null;
+  view_alignment_plan?: Record<string, any> | null;
+  thermal_zone_override?: Record<string, any> | null;
+  reference_drawing_file?: string | null;
 }): Promise<{
   status: string;
   snapshot_id: string;

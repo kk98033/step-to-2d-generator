@@ -6777,6 +6777,14 @@ class V3EngineService:
         customer_id: str | None = None,
         material_process: str = "UNSPECIFIED",
         render_id: str = "",
+        enabled_views: Sequence[str] | None = None,
+        include_section: bool | None = None,
+        drawing_notes: Sequence[str] | None = None,
+        surface_zones: Sequence[dict[str, Any]] | None = None,
+        general_tolerance_table: Sequence[dict[str, Any]] | None = None,
+        view_alignment_plan: dict[str, Any] | None = None,
+        thermal_zone_override: dict[str, Any] | None = None,
+        reference_drawing_file: str | None = None,
     ) -> dict[str, Any]:
         """Explicit engineer save to chosen target DB with Latest-Only Upsert (never stacks duplicates)."""
         from .personalization_store import compute_canonical_part_key
@@ -6806,19 +6814,67 @@ class V3EngineService:
             canonical_part_key=ckey,
         )
 
-        # Enrich selections with readable metadata
+        # Compute part max extent (mm) for cross-model relative scale matching
+        sig_bbox = (
+            (enriched_analysis.get("structural_signature") or {}).get("sorted_bbox_mm")
+            or (enriched_analysis.get("aag_summary") or {}).get("size")
+            or []
+        )
+        part_max_extent_mm = max((abs(float(v)) for v in sig_bbox), default=0.0)
+
+        # Enrich selections with readable + cross-model geometric matching metadata
         enriched_snapshot_sels: list[dict[str, Any]] = []
+        inferred_views: list[str] = []
         for sel in selections:
             it_meta = intents_by_id.get(sel.get("intent_id")) or sel.get("intent") or {}
             tcfg = sel.get("tolerance_config")
             tstr = format_tolerance_value(tcfg) if isinstance(tcfg, dict) and tcfg.get("mode") not in (None, "NONE") else ""
+            raw_nom = sel.get("nominal_value") if sel.get("nominal_value") is not None else it_meta.get("nominal_value")
+            nom_val = float(raw_nom) if raw_nom is not None else None
+            nom_ratio = (
+                round(nom_val / part_max_extent_mm, 5)
+                if (nom_val is not None and part_max_extent_mm > 1e-6)
+                else None
+            )
+            sel_views = (
+                [str(v) for v in sel["views"] if v]
+                if isinstance(sel.get("views"), list) and sel.get("views")
+                else ([str(sel["view"])] if sel.get("view") else [])
+            )
+            for sv in sel_views:
+                if sv not in inferred_views:
+                    inferred_views.append(sv)
             enriched_snapshot_sels.append({
                 **sel,
                 "name": sel.get("name") or it_meta.get("name") or sel.get("intent_id"),
                 "measurement_role": sel.get("measurement_role") or it_meta.get("measurement_role") or "",
-                "nominal_value": sel.get("nominal_value") or it_meta.get("nominal_value"),
+                "dim_type": sel.get("dim_type") or it_meta.get("dim_type") or "",
+                "nominal_value": nom_val,
+                "nominal_ratio": nom_ratio,
                 "tolerance_str": sel.get("tolerance_str") or tstr,
             })
+
+        norm_enabled_views = [str(v).strip() for v in (enabled_views or []) if str(v).strip()]
+        if not norm_enabled_views and inferred_views:
+            norm_enabled_views = inferred_views
+        norm_notes = [str(n).strip() for n in (drawing_notes or []) if str(n).strip()]
+        norm_zones = [dict(z) for z in (surface_zones or []) if isinstance(z, dict)]
+        norm_gen_tol = [dict(r) for r in (general_tolerance_table or []) if isinstance(r, dict)] if general_tolerance_table else None
+        snapshot_meta: dict[str, Any] = {
+            "enabled_views": norm_enabled_views,
+            "include_section": (
+                bool(include_section)
+                if include_section is not None
+                else ("section" in norm_enabled_views)
+            ),
+            "drawing_notes": norm_notes,
+            "surface_zones": norm_zones,
+            "general_tolerance_table": norm_gen_tol,
+            "view_alignment_plan": dict(view_alignment_plan) if isinstance(view_alignment_plan, dict) else None,
+            "thermal_zone_override": dict(thermal_zone_override) if isinstance(thermal_zone_override, dict) else None,
+            "reference_drawing_file": str(reference_drawing_file).strip() if reference_drawing_file else None,
+            "part_max_extent_mm": round(part_max_extent_mm, 3) if part_max_extent_mm > 0 else None,
+        }
 
         snap = self.store.save_drawing_snapshot(
             profile_id=profile_id,
@@ -6833,6 +6889,7 @@ class V3EngineService:
             part_id=part_id,
             target_db=tdb,
             canonical_part_key=ckey,
+            snapshot_meta=snapshot_meta,
         )
 
         # Only record personal/customer selection habits when saving to personal/customer DB

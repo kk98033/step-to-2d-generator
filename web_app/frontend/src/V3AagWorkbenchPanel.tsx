@@ -238,6 +238,8 @@ function getMatchedItemsFromPreview(preview: V3ApplyCompanyDrawingResponse): V3C
 
 const AUTO_APPLY_COMPANY_MIN_SIMILARITY = 0.7;
 const AUTO_APPLY_LAYOUT_MIN_SIMILARITY = 0.5;
+const AUTO_APPLY_SNAPSHOT_MIN_SIMILARITY = 0.72;
+const SNAPSHOT_EXACT_GEOMETRY_MIN_SIMILARITY = 0.96;
 const AUTO_APPROVE_CALLOUTS_MIN_SIMILARITY = 0.8;
 const SMART_ASSEMBLY_AUTOROUTE_MIN_SIMILARITY = 0.7;
 
@@ -541,6 +543,221 @@ function computeAppliedCompanyState(
     syntheticRefIntents,
     chosenCount: chosen.length,
     rawRecViewsCount: rawRecViews.length,
+  };
+}
+
+function getMaxExtentFromBbox(bbox?: number[] | null): number {
+  if (!Array.isArray(bbox) || bbox.length === 0) return 0;
+  let mx = 0;
+  for (const v of bbox) {
+    const a = Math.abs(Number(v) || 0);
+    if (a > mx) mx = a;
+  }
+  return mx;
+}
+
+function computeAppliedSnapshotState(
+  sd: V3SimilarDrawing,
+  analysisRes: V3AnalysisResponse | null,
+  allIntents: V3DimensionIntent[],
+  intentMap: Map<string, V3DimensionIntent>,
+  options: {
+    prevOverrides?: Record<string, IntentOverride>;
+    prevEnabledViews?: string[];
+    prevMaterialProcess?: string;
+    prevSurfaceZones?: V3SurfaceZoneItem[];
+  },
+) {
+  const availableIds = new Set(allIntents.map((i) => i.intent_id));
+  const nextSelected = new Set<string>();
+  const usedIds = new Set<string>();
+  const viewsToEnable = new Set<string>();
+  const nextOverrides: Record<string, IntentOverride> = { ...(options.prevOverrides || {}) };
+  const targetMaxExtent =
+    getMaxExtentFromBbox(analysisRes?.structural_signature?.sorted_bbox_mm) ||
+    getMaxExtentFromBbox(analysisRes?.aag_summary?.size);
+  const sourceMaxExtent =
+    Number(sd.part_max_extent_mm || 0) ||
+    getMaxExtentFromBbox(sd.structural_signature?.sorted_bbox_mm);
+  const sim = Number(sd.similarity ?? 0);
+  const isExactGeometry = sim >= SNAPSHOT_EXACT_GEOMETRY_MIN_SIMILARITY;
+  const savedViews = Array.isArray(sd.enabled_views) ? sortCanonicalViews(sd.enabled_views) : [];
+  const savedViewsSet = new Set(savedViews);
+
+  let exactIdCount = 0;
+  let byRoleCount = 0;
+
+  for (const sel of sd.selections || []) {
+    let targetId: string | null = null;
+    if (sel.intent_id && availableIds.has(sel.intent_id) && !usedIds.has(sel.intent_id)) {
+      targetId = sel.intent_id;
+      exactIdCount += 1;
+    } else if (sel.measurement_role) {
+      const rolePool = allIntents.filter(
+        (x) => !usedIds.has(x.intent_id) && x.measurement_role === sel.measurement_role,
+      );
+      const typedPool =
+        sel.dim_type && rolePool.some((x) => x.dim_type === sel.dim_type)
+          ? rolePool.filter((x) => x.dim_type === sel.dim_type)
+          : rolePool;
+      if (typedPool.length > 0) {
+        const selNom = typeof sel.nominal_value === 'number' && Number.isFinite(sel.nominal_value) ? sel.nominal_value : null;
+        const selRatio =
+          typeof sel.nominal_ratio === 'number' && Number.isFinite(sel.nominal_ratio)
+            ? sel.nominal_ratio
+            : selNom !== null && sourceMaxExtent > 1e-6
+              ? selNom / sourceMaxExtent
+              : null;
+        const selView =
+          Array.isArray(sel.views) && sel.views.length > 0
+            ? String(sel.views[0]).toLowerCase()
+            : sel.view
+              ? String(sel.view).toLowerCase()
+              : '';
+
+        let bestCand: V3DimensionIntent = typedPool[0];
+        let bestScore = -1e9;
+        for (const cand of typedPool) {
+          let score = 0;
+          const candNom = typeof cand.nominal_value === 'number' && Number.isFinite(cand.nominal_value) ? cand.nominal_value : null;
+          if (selRatio !== null && candNom !== null && targetMaxExtent > 1e-6) {
+            const candRatio = candNom / targetMaxExtent;
+            const ratioErr = Math.abs(candRatio - selRatio) / Math.max(0.12, selRatio);
+            score += 0.5 * (1 - Math.min(1, ratioErr));
+          }
+          if (selNom !== null && candNom !== null) {
+            const rawErr = Math.abs(candNom - selNom) / Math.max(5.0, Math.abs(selNom));
+            score += 0.2 * (1 - Math.min(1, rawErr));
+          }
+          if (selView) {
+            const candAvail = getAvailableViewsForIntent(cand);
+            if (candAvail.includes(selView)) score += 0.2;
+            if (String(cand.preferred_view || '').toLowerCase() === selView) score += 0.05;
+          }
+          if (cand.verification?.status === 'AUTO_VERIFIED') {
+            score += 0.05;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestCand = cand;
+          }
+        }
+        targetId = bestCand.intent_id;
+        byRoleCount += 1;
+      }
+    }
+
+    if (targetId) {
+      usedIds.add(targetId);
+      nextSelected.add(targetId);
+      const intent = intentMap.get(targetId);
+      const avail = intent ? getAvailableViewsForIntent(intent) : CANONICAL_VIEWS.map((v) => v.id);
+      const rawViews =
+        Array.isArray(sel.views) && sel.views.length > 0
+          ? sel.views
+          : sel.view
+            ? [sel.view]
+            : [];
+      const validViews = sortCanonicalViews(rawViews).filter((v) => avail.includes(v));
+      const inSavedFromValid =
+        savedViewsSet.size > 0 ? validViews.filter((v) => savedViewsSet.has(v)) : validViews;
+      const inSavedFromAvail =
+        savedViewsSet.size > 0 ? avail.filter((v) => savedViewsSet.has(v)) : [];
+      const resolvedViews =
+        inSavedFromValid.length > 0
+          ? inSavedFromValid
+          : inSavedFromAvail.length > 0
+            ? [inSavedFromAvail[0]]
+            : validViews.length > 0
+              ? validViews
+              : intent
+                ? getSelectedViewsForIntent(intent, nextOverrides[targetId])
+                : ['front'];
+      resolvedViews.forEach((v) => viewsToEnable.add(v));
+      const selPat =
+        typeof sel.pattern_count === 'number' && Number.isFinite(sel.pattern_count) && sel.pattern_count >= 1
+          ? Math.trunc(sel.pattern_count)
+          : undefined;
+      nextOverrides[targetId] = {
+        ...(nextOverrides[targetId] || {}),
+        view: resolvedViews[0],
+        views: resolvedViews,
+        side: sel.side || nextOverrides[targetId]?.side,
+        ...(selPat !== undefined ? { pattern_count: selPat } : {}),
+        fit_function: sel.fit_function || nextOverrides[targetId]?.fit_function,
+        tolerance_config: sel.tolerance_config || nextOverrides[targetId]?.tolerance_config,
+        cpk_symbol: sel.cpk_symbol ?? nextOverrides[targetId]?.cpk_symbol ?? null,
+        is_critical_cpk: Boolean(sel.is_critical_cpk || sel.cpk_symbol || nextOverrides[targetId]?.is_critical_cpk),
+      };
+    }
+  }
+
+  // Exact view replacement (NEVER union with stale default views or leak views turned off by engineer!)
+  let enabledViews: string[];
+  if (savedViews.length > 0) {
+    enabledViews = savedViews;
+  } else if (viewsToEnable.size > 0) {
+    enabledViews = sortCanonicalViews(Array.from(viewsToEnable));
+  } else {
+    enabledViews = sortCanonicalViews(
+      options.prevEnabledViews && options.prevEnabledViews.length > 0
+        ? options.prevEnabledViews
+        : ['front', 'right', 'top'],
+    );
+  }
+
+  const drawingNotes = Array.isArray(sd.drawing_notes)
+    ? sd.drawing_notes.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+
+  const surfaceZones: V3SurfaceZoneItem[] =
+    isExactGeometry && Array.isArray(sd.surface_zones) && sd.surface_zones.length > 0
+      ? [...sd.surface_zones]
+      : [...(options.prevSurfaceZones || [])];
+
+  const generalTolTable =
+    Array.isArray(sd.general_tolerance_table) && sd.general_tolerance_table.length > 0
+      ? [...sd.general_tolerance_table]
+      : null;
+
+  const viewAlignmentPlan =
+    isExactGeometry && sd.view_alignment_plan && typeof sd.view_alignment_plan === 'object'
+      ? { ...sd.view_alignment_plan }
+      : null;
+
+  const referenceDrawingFile =
+    isExactGeometry && sd.reference_drawing_file ? String(sd.reference_drawing_file) : null;
+
+  const materialProcess =
+    sd.material_process && sd.material_process !== 'UNSPECIFIED'
+      ? sd.material_process
+      : options.prevMaterialProcess || 'UNSPECIFIED';
+
+  const sourceLabel = sd.source_label || (sd.source_type === 'CUSTOMER_SNAPSHOT' ? '同客戶參考圖' : '個人參考圖');
+  const simPct = Math.round(sim * 100);
+  const viewTopologyBadge =
+    nextSelected.size > 0
+      ? `已套用${sourceLabel}視角 (${enabledViews.length} 視圖 · ${simPct}%)`
+      : null;
+
+  return {
+    selectedIds: nextSelected,
+    overrides: nextOverrides,
+    enabledViews,
+    drawingNotes,
+    surfaceZones,
+    generalTolTable,
+    viewAlignmentPlan,
+    thermalZoneOverride:
+      isExactGeometry && sd.thermal_zone_override && typeof sd.thermal_zone_override === 'object'
+        ? { ...sd.thermal_zone_override }
+        : null,
+    referenceDrawingFile,
+    materialProcess,
+    viewTopologyBadge,
+    appliedRefDrawing: sd,
+    exactIdCount,
+    byRoleCount,
   };
 }
 
@@ -2228,7 +2445,7 @@ export function V3AagWorkbenchPanel({
         }
         if (isStale() || isRequestAborted(err)) return;
         setAnalysis(null);
-        setErrorMsg(extractApiError(err, 'V5.7 AAG 幾何分析失敗，請稍後再試。'));
+        setErrorMsg(extractApiError(err, 'V5.8 AAG 幾何分析失敗，請稍後再試。'));
         setIsLoadingAnalysis(false);
         setIsLoadingMesh(false);
         setAutoGenStep(0);
@@ -2347,11 +2564,19 @@ export function V3AagWorkbenchPanel({
       let finalMaterialProcess = 'UNSPECIFIED';
       let finalAppliedRef: V3SimilarDrawing | null = null;
       let finalSyntheticRefIntents: V3DimensionIntent[] = [];
-      let autoApplyTier: 'full' | 'layout' | null = null;
+      let finalDrawingNotes: string[] = [];
+      let finalThermalOverride: { heating_len_mm?: string; cooling_len_mm?: string; qin_text?: string } = {};
+      let finalSnapshotRefDrawingFile: string | null = null;
+      let autoApplyTier: 'full' | 'layout' | 'snapshot' | null = null;
 
-      // Step 2: Two-tier auto-apply for Top-1 similar company historical drawing:
-      //   - similarity >= 0.70: full auto-apply (dimensions + tolerances + views + alignment)
-      //   - 0.50 <= similarity < 0.70: layout-only inheritance (views + alignment + reference_drawing_file, safe general tolerances)
+      const effRefMode: V3ReferenceSourceMode = res.reference_source_mode || referenceSourceMode;
+
+      // Step 2: Mode-aware auto-apply:
+      //   - COMPANY_ONLY: identical to V5.8 company historical two-tier auto-apply (zero regression!),
+      //     falling back to COMPANY_SAVED_SNAPSHOT (>=0.72) only when no full-tier company DXF matches.
+      //   - PERSONAL_ONLY: automatically apply top PERSONAL_SNAPSHOT / CUSTOMER_SNAPSHOT (>=0.72).
+      //   - BOTH: prefer PERSONAL/CUSTOMER snapshot when exact-same-part (>=0.98), higher sim (> company + 0.02),
+      //     or no company match; otherwise preserve full V5.8 company historical priority.
       const topCompany = (res.similar_drawings || [])
         .filter(
           (sd) =>
@@ -2361,9 +2586,53 @@ export function V3AagWorkbenchPanel({
         )
         .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
 
+      const topPersonalSnapshot = (res.similar_drawings || [])
+        .filter(
+          (sd) =>
+            (sd.source_type === 'PERSONAL_SNAPSHOT' || sd.source_type === 'CUSTOMER_SNAPSHOT') &&
+            Array.isArray(sd.selections) &&
+            sd.selections.length > 0 &&
+            Number(sd.similarity ?? 0) >= AUTO_APPLY_SNAPSHOT_MIN_SIMILARITY,
+        )
+        .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
+
+      const topCompanySavedSnapshot = (res.similar_drawings || [])
+        .filter(
+          (sd) =>
+            sd.source_type === 'COMPANY_SAVED_SNAPSHOT' &&
+            Array.isArray(sd.selections) &&
+            sd.selections.length > 0 &&
+            Number(sd.similarity ?? 0) >= AUTO_APPLY_SNAPSHOT_MIN_SIMILARITY,
+        )
+        .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
+
+      let chosenSnapshotForAuto: V3SimilarDrawing | null = null;
+      if (effRefMode === 'PERSONAL_ONLY') {
+        chosenSnapshotForAuto = topPersonalSnapshot || null;
+      } else if (effRefMode === 'BOTH') {
+        const compSim = Number(topCompany?.similarity ?? 0);
+        const persSim = Number(topPersonalSnapshot?.similarity ?? 0);
+        if (
+          topPersonalSnapshot &&
+          (!topCompany || persSim >= 0.98 || persSim > compSim + 0.02)
+        ) {
+          chosenSnapshotForAuto = topPersonalSnapshot;
+        } else if (!topCompany && topCompanySavedSnapshot) {
+          chosenSnapshotForAuto = topCompanySavedSnapshot;
+        }
+      } else if (effRefMode === 'COMPANY_ONLY') {
+        if ((!topCompany || Number(topCompany.similarity ?? 0) < AUTO_APPLY_COMPANY_MIN_SIMILARITY) && topCompanySavedSnapshot) {
+          chosenSnapshotForAuto = topCompanySavedSnapshot;
+        }
+      }
+
       if (!resumableRenderJob) {
         setAutoGenStep(2);
-        setLoadStageLabel(AUTO_GEN_STEPS[1].label);
+        setLoadStageLabel(
+          chosenSnapshotForAuto
+            ? '套用個人／客戶參考庫最佳範本...'
+            : AUTO_GEN_STEPS[1].label,
+        );
       }
 
       let finalSurfaceZones: V3SurfaceZoneItem[] = Array.isArray(res.surface_zones) ? [...res.surface_zones] : [];
@@ -2371,7 +2640,52 @@ export function V3AagWorkbenchPanel({
       let finalDatumSymCount = 0;
       let finalOverlayCircleCount = 0;
 
-      if (topCompany && topCompany.drawing_file) {
+      if (chosenSnapshotForAuto) {
+        const snapApplied = computeAppliedSnapshotState(
+          chosenSnapshotForAuto,
+          res,
+          intents,
+          intentMap,
+          {
+            prevOverrides: initOverrides,
+            prevEnabledViews: defaultEnabledViews,
+            prevMaterialProcess: 'UNSPECIFIED',
+            prevSurfaceZones: finalSurfaceZones,
+          },
+        );
+        if (snapApplied.selectedIds.size > 0) {
+          finalSelectedIds = snapApplied.selectedIds;
+          finalOverrides = snapApplied.overrides;
+          finalEnabledViews = snapApplied.enabledViews;
+          finalViewTopologyBadge = snapApplied.viewTopologyBadge;
+          finalGeneralTolTable = snapApplied.generalTolTable;
+          finalViewAlignmentPlan = snapApplied.viewAlignmentPlan;
+          finalMaterialProcess = snapApplied.materialProcess;
+          finalAppliedRef = snapApplied.appliedRefDrawing;
+          finalDrawingNotes = snapApplied.drawingNotes;
+          finalSurfaceZones = snapApplied.surfaceZones;
+          finalSnapshotRefDrawingFile = snapApplied.referenceDrawingFile;
+          if (snapApplied.thermalZoneOverride) {
+            finalThermalOverride = {
+              heating_len_mm:
+                snapApplied.thermalZoneOverride.heating_len_mm != null
+                  ? String(snapApplied.thermalZoneOverride.heating_len_mm)
+                  : undefined,
+              cooling_len_mm:
+                snapApplied.thermalZoneOverride.cooling_len_mm != null
+                  ? String(snapApplied.thermalZoneOverride.cooling_len_mm)
+                  : undefined,
+              qin_text:
+                snapApplied.thermalZoneOverride.qin_text != null
+                  ? String(snapApplied.thermalZoneOverride.qin_text)
+                  : undefined,
+            };
+          }
+          autoApplyTier = 'snapshot';
+        }
+      }
+
+      if (!autoApplyTier && topCompany && topCompany.drawing_file) {
         const topCompanySim = Number(topCompany.similarity ?? 0);
         const isFullTier = topCompanySim >= AUTO_APPLY_COMPANY_MIN_SIMILARITY;
         try {
@@ -2477,10 +2791,11 @@ export function V3AagWorkbenchPanel({
       setApprovedProcessCalloutKeys(finalApprovedCalloutKeys);
       setAppliedViewAlignmentPlan(finalViewAlignmentPlan);
       setAppliedUnmatchedCases(finalUnmatchedCases);
+      setAppliedDrawingNotes(finalDrawingNotes);
       setMaterialProcess(finalMaterialProcess);
       setSurfaceZones(finalSurfaceZones);
       setHeatpipeThermalZones(finalThermalZones);
-      setThermalOverride({});
+      setThermalOverride(finalThermalOverride);
       setRefDatumCount(finalDatumSymCount);
       setRefOverlayCircleCount(finalOverlayCircleCount);
       setShowDatumSymbols(true);
@@ -2522,7 +2837,7 @@ export function V3AagWorkbenchPanel({
             })
             .catch(() => {});
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
-          autoToastMsg = `已自動銜接重新整理前之 V5.7 出圖進度並完成顯示（${qaLabel}）。`;
+          autoToastMsg = `已自動銜接重新整理前之 V5.8 出圖進度並完成顯示（${qaLabel}）。`;
           showToast(autoToastMsg);
         } catch (err: any) {
           setIsRendering(false);
@@ -2571,15 +2886,43 @@ export function V3AagWorkbenchPanel({
               (sd) => Boolean(sd.drawing_file) && Number(sd.similarity ?? 0) >= AUTO_APPLY_LAYOUT_MIN_SIMILARITY,
             ) ||
             null;
-          const refDrawingFile = matchedSimForAuto?.drawing_file || null;
-          const refDrawingMeta = matchedSimForAuto?.drawing_file
+          const refDrawingFile =
+            autoApplyTier === 'snapshot'
+              ? finalSnapshotRefDrawingFile
+              : matchedSimForAuto?.drawing_file || null;
+          const refDrawingMeta = refDrawingFile
             ? {
-                drawing_file: matchedSimForAuto.drawing_file,
-                similarity: matchedSimForAuto.similarity,
-                source: matchedSimForAuto.source_label || matchedSimForAuto.source_type || 'company_kb',
-                title: matchedSimForAuto.title_raw || '',
+                drawing_file: refDrawingFile,
+                similarity: matchedSimForAuto?.similarity,
+                source: matchedSimForAuto?.source_label || matchedSimForAuto?.source_type || 'company_kb',
+                title: matchedSimForAuto?.title_raw || '',
               }
             : null;
+          const autoSzOverrides =
+            autoApplyTier === 'snapshot' && finalSurfaceZones.length > 0
+              ? finalSurfaceZones.map((z) => ({
+                  zone_id: z.zone_id,
+                  zone_type: z.zone_type,
+                  label: z.label,
+                  view_type: z.view_type,
+                  face_ids: z.face_ids,
+                  enabled: z.enabled,
+                }))
+              : null;
+          const autoTzOverride =
+            finalThermalOverride.heating_len_mm ||
+            finalThermalOverride.cooling_len_mm ||
+            finalThermalOverride.qin_text
+              ? {
+                  heating_len_mm: finalThermalOverride.heating_len_mm
+                    ? Number(finalThermalOverride.heating_len_mm)
+                    : null,
+                  cooling_len_mm: finalThermalOverride.cooling_len_mm
+                    ? Number(finalThermalOverride.cooling_len_mm)
+                    : null,
+                  qin_text: finalThermalOverride.qin_text?.trim() || null,
+                }
+              : null;
           const rendered = await renderV3DrawingQueued(
             {
               model_id: modelId,
@@ -2588,7 +2931,7 @@ export function V3AagWorkbenchPanel({
               selections,
               customer_id: selectedCustomerId || null,
               material_process: finalMaterialProcess,
-              drawing_notes: [],
+              drawing_notes: finalDrawingNotes,
               include_section: effectiveViews.includes('section'),
               enabled_views: effectiveViews,
               view_alignment_plan: finalViewAlignmentPlan,
@@ -2599,6 +2942,8 @@ export function V3AagWorkbenchPanel({
                 finalGeneralTolTable && finalGeneralTolTable.length > 0 ? finalGeneralTolTable : null,
               approved_process_callouts:
                 approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
+              surface_zone_overrides: autoSzOverrides,
+              thermal_zone_override: autoTzOverride,
               simplified_views: simplifiedViewsRef.current,
               archive_to_personal: false,
               force_rerender: forceRefresh,
@@ -2622,25 +2967,29 @@ export function V3AagWorkbenchPanel({
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
           if (rendered.cache_hit) {
             autoToastMsg = `命中伺服器歷史出圖快取（${qaLabel} · 未消耗算力）。`;
+          } else if (autoApplyTier === 'snapshot' && finalAppliedRef) {
+            const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
+            const srcLabel = finalAppliedRef.source_label || '個人參考庫';
+            autoToastMsg = `已自動套用${srcLabel}「${finalAppliedRef.part_name}」(${simPct}%) 並生成 V5.8 工程圖（${qaLabel}）。`;
           } else if (autoApplyTier === 'full' && finalAppliedRef) {
             const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
             const calloutNote =
               finalApprovedCalloutKeys.size > 0
                 ? `（已自動核准 ${finalApprovedCalloutKeys.size} 條製程標註）`
                 : '';
-            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V5.7 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已自動套用歷史原圖「${finalAppliedRef.part_name}」(${simPct}%)${calloutNote} 並生成 V5.8 工程圖（${qaLabel}）。`;
           } else if (autoApplyTier === 'layout' && finalAppliedRef) {
             const simPct = Math.round(Number(finalAppliedRef.similarity ?? 0) * 100);
-            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V5.7 工程圖（${qaLabel}）。`;
+            autoToastMsg = `相似度 ${simPct}%，已自動繼承參考視圖佈局並以通用安全公差生成 V5.8 工程圖（${qaLabel}）。`;
           } else {
-            autoToastMsg = `已完成 3D 幾何解析並生成 V5.7 工程圖（${qaLabel}）。`;
+            autoToastMsg = `已完成 3D 幾何解析並生成 V5.8 工程圖（${qaLabel}）。`;
           }
           showToast(autoToastMsg);
         } catch (err: any) {
           setActiveQueueJob(null);
           if (isStale() || isRequestAborted(err)) return;
           setErrorMsg(
-            extractApiError(err, '自動生成 V5.7 工程圖失敗，請點選下方「生成工程圖」重試。'),
+            extractApiError(err, '自動生成 V5.8 工程圖失敗，請點選下方「生成工程圖」重試。'),
           );
         }
       }
@@ -2658,7 +3007,7 @@ export function V3AagWorkbenchPanel({
         enabledViews: [...finalEnabledViews],
         viewTopologyBadge: finalViewTopologyBadge,
         appliedRefDrawing: finalAppliedRef,
-        appliedDrawingNotes: [...latestStateRef.current.appliedDrawingNotes],
+        appliedDrawingNotes: [...finalDrawingNotes],
         appliedGeneralTolTable: finalGeneralTolTable ? [...finalGeneralTolTable] : null,
         appliedProcessCallouts: [...finalProcessCallouts],
         approvedProcessCalloutKeys: new Set(finalApprovedCalloutKeys),
@@ -2934,76 +3283,53 @@ export function V3AagWorkbenchPanel({
       return;
     }
 
-    // Personal or Customer snapshot mapping
-    const availableIds = new Set(allIntents.map((i) => i.intent_id));
+    // Personal, Customer, or Company-Saved snapshot mapping (exact views, notes, tolerances & smart cross-model match)
     const intentById = new Map(allIntents.map((i) => [i.intent_id, i]));
-    const nextSelected = new Set<string>();
-    const usedIds = new Set<string>();
-    const viewsToEnable = new Set<string>();
-    setOverrides((prev) => {
-      const next = { ...prev };
-      for (const sel of sd.selections || []) {
-        let targetId: string | null = null;
-        if (sel.intent_id && availableIds.has(sel.intent_id) && !usedIds.has(sel.intent_id)) {
-          targetId = sel.intent_id;
-        } else if (sel.measurement_role) {
-          const cand = allIntents.find(
-            (x) => !usedIds.has(x.intent_id) && x.measurement_role === sel.measurement_role,
-          );
-          if (cand) targetId = cand.intent_id;
-        }
-        if (targetId) {
-          usedIds.add(targetId);
-          nextSelected.add(targetId);
-          const intent = intentById.get(targetId);
-          const avail = intent ? getAvailableViewsForIntent(intent) : CANONICAL_VIEWS.map((v) => v.id);
-          const rawViews =
-            Array.isArray(sel.views) && sel.views.length > 0
-              ? sel.views
-              : sel.view
-                ? [sel.view]
-                : [];
-          const validViews = sortCanonicalViews(rawViews).filter((v) => avail.includes(v));
-          const resolvedViews =
-            validViews.length > 0
-              ? validViews
-              : intent
-                ? getSelectedViewsForIntent(intent, next[targetId])
-                : ['front'];
-          resolvedViews.forEach((v) => viewsToEnable.add(v));
-          const selPat =
-            typeof sel.pattern_count === 'number' && Number.isFinite(sel.pattern_count) && sel.pattern_count >= 1
-              ? Math.trunc(sel.pattern_count)
-              : undefined;
-          next[targetId] = {
-            ...(next[targetId] || {}),
-            view: resolvedViews[0],
-            views: resolvedViews,
-            side: sel.side || next[targetId]?.side,
-            ...(selPat !== undefined ? { pattern_count: selPat } : {}),
-            fit_function: sel.fit_function || next[targetId]?.fit_function,
-            tolerance_config: sel.tolerance_config || next[targetId]?.tolerance_config,
-            cpk_symbol: sel.cpk_symbol ?? next[targetId]?.cpk_symbol ?? null,
-            is_critical_cpk: Boolean(sel.is_critical_cpk || sel.cpk_symbol || next[targetId]?.is_critical_cpk),
-          };
-        }
-      }
-      return next;
+    const snapApplied = computeAppliedSnapshotState(sd, analysis, allIntents, intentById, {
+      prevOverrides: overrides,
+      prevEnabledViews: enabledViews,
+      prevMaterialProcess: materialProcess,
+      prevSurfaceZones: surfaceZones,
     });
-    if (viewsToEnable.size > 0) {
-      setEnabledViews((prev) => sortCanonicalViews([...prev, ...viewsToEnable]));
-    }
-    if (nextSelected.size > 0) {
-      setSelectedIntentIds(nextSelected);
-      setAppliedRefDrawing(sd);
-      setAppliedViewAlignmentPlan(null);
+    if (snapApplied.selectedIds.size > 0) {
+      setOverrides(snapApplied.overrides);
+      setEnabledViews(snapApplied.enabledViews);
+      setViewTopologyBadge(snapApplied.viewTopologyBadge);
+      setSelectedIntentIds(snapApplied.selectedIds);
+      setAppliedRefDrawing(snapApplied.appliedRefDrawing);
+      setAppliedDrawingNotes(snapApplied.drawingNotes);
+      setAppliedGeneralTolTable(snapApplied.generalTolTable);
+      setAppliedViewAlignmentPlan(snapApplied.viewAlignmentPlan);
+      setSurfaceZones(snapApplied.surfaceZones);
+      if (snapApplied.thermalZoneOverride) {
+        setThermalOverride({
+          heating_len_mm:
+            snapApplied.thermalZoneOverride.heating_len_mm != null
+              ? String(snapApplied.thermalZoneOverride.heating_len_mm)
+              : undefined,
+          cooling_len_mm:
+            snapApplied.thermalZoneOverride.cooling_len_mm != null
+              ? String(snapApplied.thermalZoneOverride.cooling_len_mm)
+              : undefined,
+          qin_text:
+            snapApplied.thermalZoneOverride.qin_text != null
+              ? String(snapApplied.thermalZoneOverride.qin_text)
+              : undefined,
+        });
+      }
+      if (snapApplied.materialProcess && snapApplied.materialProcess !== materialProcess) {
+        setMaterialProcess(snapApplied.materialProcess);
+      }
       setAppliedUnmatchedCases([]);
       setShowAppliedUnmatched(false);
-      showToast(`已沿用歷史歸檔「${sd.part_name}」的 ${nextSelected.size} 項標註與公差設定。`);
+      const notesHint = snapApplied.drawingNotes.length > 0 ? `、${snapApplied.drawingNotes.length} 條註記` : '';
+      showToast(
+        `已沿用歸檔「${sd.part_name}」的 ${snapApplied.selectedIds.size} 項標註、${snapApplied.enabledViews.length} 個視圖${notesHint}與公差設定。`,
+      );
     } else {
       showToast('此歸檔與當前零件幾何角色差異較大，未找到可直接映射之特徵。');
     }
-  }, [modelId, partId, selectedCustomerId, allIntents, showToast]);
+  }, [modelId, partId, selectedCustomerId, allIntents, analysis, overrides, enabledViews, materialProcess, surfaceZones, showToast]);
 
   const confirmApplyCompanyModal = useCallback((mode: 'replace' | 'merge') => {
     if (!companyApplyModal) return;
@@ -3183,7 +3509,7 @@ export function V3AagWorkbenchPanel({
     } catch (err: any) {
       setActiveQueueJob(null);
       if (isRequestAborted(err)) return;
-      setErrorMsg(extractApiError(err, 'V5.7 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
+      setErrorMsg(extractApiError(err, 'V5.8 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
     } finally {
       setIsRendering(false);
       setAutoGenStep(0);
@@ -3221,6 +3547,27 @@ export function V3AagWorkbenchPanel({
     const activeRes = latestStateRef.current.renderResult;
     const selectedList = allIntents.filter((i) => selectedIntentIds.has(i.intent_id));
     const selections = buildRenderSelections(selectedList, overrides);
+    const effectiveSaveViews = sortCanonicalViews(
+      enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top'],
+    );
+    const szPayload = surfaceZones.map((z) => ({
+      zone_id: z.zone_id,
+      zone_type: z.zone_type,
+      label: z.label,
+      view_type: z.view_type,
+      face_ids: z.face_ids,
+      color_hex: z.color_hex,
+      source_tier: z.source_tier,
+      enabled: z.enabled,
+    }));
+    const tzPayload =
+      thermalOverride.heating_len_mm || thermalOverride.cooling_len_mm || thermalOverride.qin_text
+        ? {
+            heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
+            cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
+            qin_text: thermalOverride.qin_text?.trim() || null,
+          }
+        : null;
     setIsSavingRef(true);
     try {
       const saved = await saveV3ToReferenceDb({
@@ -3234,6 +3581,15 @@ export function V3AagWorkbenchPanel({
         material_process: materialProcess,
         render_id: activeRes?.render_id || '',
         history_id: activeRes?.history_id || undefined,
+        enabled_views: effectiveSaveViews,
+        include_section: effectiveSaveViews.includes('section'),
+        drawing_notes: appliedDrawingNotes,
+        surface_zones: szPayload.length > 0 ? szPayload : [],
+        general_tolerance_table:
+          appliedGeneralTolTable && appliedGeneralTolTable.length > 0 ? appliedGeneralTolTable : null,
+        view_alignment_plan: appliedViewAlignmentPlan || null,
+        thermal_zone_override: tzPayload,
+        reference_drawing_file: activeReferenceDrawingFile || null,
       });
       setSaveRefModalOpen(false);
       if (activeRes) {
@@ -3268,10 +3624,18 @@ export function V3AagWorkbenchPanel({
     modelId,
     partId,
     partName,
+    customDrawingTitle,
     saveRefTargetDb,
     saveRefCustomerId,
     saveRefNewCustomer,
     materialProcess,
+    enabledViews,
+    appliedDrawingNotes,
+    surfaceZones,
+    appliedGeneralTolTable,
+    appliedViewAlignmentPlan,
+    thermalOverride,
+    activeReferenceDrawingFile,
     refreshStatsAndCustomers,
     showToast,
   ]);
@@ -3877,7 +4241,7 @@ export function V3AagWorkbenchPanel({
               <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
                 {(
                   [
-                    ['v3_aag', 'V5.7 AAG'],
+                    ['v3_aag', 'V5.8 AAG'],
                     ['experimental_v026', 'V2 [Archive]'],
                     ['legacy_smart', 'V1 [Archive]'],
                   ] as const
@@ -3905,7 +4269,7 @@ export function V3AagWorkbenchPanel({
               </div>
             ) : (
               <span style={{ fontSize: 10, padding: '3px 7px', borderRadius: 4, background: '#172554', border: '1px solid #2563eb', color: '#bfdbfe', fontWeight: 600 }}>
-                V5.7 AAG 最新版
+                V5.8 AAG 最新版
               </span>
             )}
 
@@ -3938,7 +4302,7 @@ export function V3AagWorkbenchPanel({
               type="button"
               onClick={() => { void loadPartV3({ forceRefresh: true }); }}
               disabled={isPartBusy}
-              title="強制重新解析此零件 V5.7 AAG 分析（清除快取）"
+              title="強制重新解析此零件 V5.8 AAG 分析（清除快取）"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -4574,7 +4938,7 @@ export function V3AagWorkbenchPanel({
                   <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
                     {showSurfaceZonesPanel ? <ChevronDown size={13} color="#a3a3a3" /> : <ChevronRight size={13} color="#a3a3a3" />}
                     <Layers size={12} color="#22c55e" />
-                    <span>表面區域／熱區與工藝覆蓋層 (V5.7)</span>
+                    <span>表面區域／熱區與工藝覆蓋層 (V5.8)</span>
                   </div>
                   <span style={{ fontSize: 10, color: '#a3a3a3', fontFamily: 'monospace' }}>
                     {surfaceZones.filter((z) => z.enabled).length}/{surfaceZones.length} 區
@@ -5533,8 +5897,8 @@ export function V3AagWorkbenchPanel({
               {isRendering
                 ? (activeQueueJob && activeQueueJob.queue_position > 0
                     ? `排隊等待算力中（第 ${activeQueueJob.queue_position} 位 / 共 ${activeQueueJob.queue_length} 筆）...`
-                    : 'V5.7 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
-                : `生成 V5.7 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
+                    : 'V5.8 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
+                : `生成 V5.8 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
             </span>
           </button>
         </div>

@@ -821,21 +821,46 @@ def save_to_reference_db(
     part_name = str(body.get("part_name") or part_id)
     material_process = str(body.get("material_process") or "UNSPECIFIED")
     render_id = str(body.get("render_id") or "")
+    enabled_views = body.get("enabled_views")
+    include_section = body.get("include_section")
+    drawing_notes = body.get("drawing_notes")
+    surface_zones = body.get("surface_zones")
+    general_tolerance_table = body.get("general_tolerance_table")
+    view_alignment_plan = body.get("view_alignment_plan")
+    thermal_zone_override = body.get("thermal_zone_override")
+    reference_drawing_file = body.get("reference_drawing_file")
 
-    # Allow promoting directly from an existing render history entry!
-    if history_id and (not selections or not model_id or not part_id):
+    # Allow promoting directly from an existing render history entry (also fills missing layout/notes metadata!)
+    if history_id:
         h_item = svc.store.get_render_history_item(history_id, current_user.id)
-        if not h_item:
+        if not h_item and (not selections or not model_id or not part_id):
             raise HTTPException(status_code=404, detail="找不到指定的歷史出圖紀錄")
-        model_id = model_id or str(h_item.get("model_id") or "")
-        part_id = part_id or str(h_item.get("part_id") or "")
-        part_name = str(body.get("part_name") or h_item.get("part_name") or part_id)
-        render_id = render_id or str(h_item.get("render_id") or "")
-        req_p = h_item.get("request_payload") or {}
-        if not selections:
-            selections = list(req_p.get("selections") or [])
-        if material_process == "UNSPECIFIED" and req_p.get("material_process"):
-            material_process = str(req_p.get("material_process"))
+        if h_item:
+            model_id = model_id or str(h_item.get("model_id") or "")
+            part_id = part_id or str(h_item.get("part_id") or "")
+            part_name = str(body.get("part_name") or h_item.get("part_name") or part_id)
+            render_id = render_id or str(h_item.get("render_id") or "")
+            req_p = h_item.get("request_payload") or {}
+            if not selections:
+                selections = list(req_p.get("selections") or [])
+            if material_process == "UNSPECIFIED" and req_p.get("material_process"):
+                material_process = str(req_p.get("material_process"))
+            if enabled_views is None and isinstance(req_p.get("enabled_views"), list):
+                enabled_views = list(req_p.get("enabled_views") or [])
+            if include_section is None and req_p.get("include_section") is not None:
+                include_section = bool(req_p.get("include_section"))
+            if drawing_notes is None and isinstance(req_p.get("drawing_notes"), list):
+                drawing_notes = list(req_p.get("drawing_notes") or [])
+            if surface_zones is None and isinstance(req_p.get("surface_zone_overrides"), list):
+                surface_zones = list(req_p.get("surface_zone_overrides") or [])
+            if general_tolerance_table is None and isinstance(req_p.get("general_tolerance_table"), list):
+                general_tolerance_table = list(req_p.get("general_tolerance_table") or [])
+            if view_alignment_plan is None and isinstance(req_p.get("view_alignment_plan"), dict):
+                view_alignment_plan = dict(req_p.get("view_alignment_plan") or {})
+            if thermal_zone_override is None and isinstance(req_p.get("thermal_zone_override"), dict):
+                thermal_zone_override = dict(req_p.get("thermal_zone_override") or {})
+            if reference_drawing_file is None and req_p.get("reference_drawing_file"):
+                reference_drawing_file = str(req_p.get("reference_drawing_file"))
 
     if not selections:
         raise HTTPException(status_code=400, detail="selections 不可為空，請先選擇標註特徵或指定歷史出圖")
@@ -852,6 +877,14 @@ def save_to_reference_db(
         customer_id=customer_id,
         material_process=material_process,
         render_id=render_id,
+        enabled_views=enabled_views if isinstance(enabled_views, list) else None,
+        include_section=include_section if isinstance(include_section, bool) else None,
+        drawing_notes=drawing_notes if isinstance(drawing_notes, list) else None,
+        surface_zones=surface_zones if isinstance(surface_zones, list) else None,
+        general_tolerance_table=general_tolerance_table if isinstance(general_tolerance_table, list) else None,
+        view_alignment_plan=view_alignment_plan if isinstance(view_alignment_plan, dict) else None,
+        thermal_zone_override=thermal_zone_override if isinstance(thermal_zone_override, dict) else None,
+        reference_drawing_file=str(reference_drawing_file).strip() if reference_drawing_file else None,
     )
     if history_id:
         svc.store.mark_render_history_saved(
