@@ -383,19 +383,50 @@ def _extract_z_steps(
                     ref_levels.append((tag_p, p_lv, 0.85))
 
     major_sec_lvls = sorted(
-        [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.015)],
+        [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.012)],
         key=lambda lv: -lv["area"],
-    )[:4]
+    )[:6]
     for s_i, s_lv in enumerate(major_sec_lvls, start=1):
         ref_levels.append((f"DATUM_Z_SEC_{s_i}", s_lv, 0.65))
 
     max_step = min(max(12.0, span_z * 0.985), span_z - 0.02)
     min_area_thresh = max(0.8, min(3.0, datum_lvl["area"] * 0.0004))
 
+    # V5.5 Universal Longitudinal End-Zone Awareness for Elongated Thin Parts:
+    # Detect the longest principal bounding-box axis orthogonal to ax_vec so local end-bracket
+    # Z-steps (rel <= 25% or >= 75%) survive alongside larger mid-body Z-steps of equal nominal!
+    _orth_axes = [
+        (tuple(1.0 if k == ai else 0.0 for k in range(3)), float(aag.bbox_max[ai] - aag.bbox_min[ai]))
+        for ai in range(3)
+        if abs(ax_vec[ai]) < 0.7
+    ]
+    if _orth_axes:
+        long_ax_vec, long_span = max(_orth_axes, key=lambda kv: kv[1])
+    else:
+        long_ax_vec, long_span = (1.0, 0.0, 0.0), max(float(s) for s in (aag.size or (1.0,)))
+    long_lo, long_hi = _axis_bbox_extents(aag, long_ax_vec)
+    long_span = max(long_hi - long_lo, 1e-6)
+    is_elongated_thin = (long_span / max(span_z, 0.5)) >= 6.0
+
+    def _face_end_zone(fc: Any) -> int:
+        if not is_elongated_thin:
+            return 1
+        rel_l = (_dot(fc.center, long_ax_vec) - long_lo) / long_span
+        if rel_l <= 0.25:
+            return 0
+        if rel_l >= 0.75:
+            return 2
+        return 1
+
     raw_steps: list[dict[str, Any]] = []
-    # Deduplicate per (dist_0p01mm, z_mid_bucket_3mm) so physically DISTINCT steps of equal height
-    # on opposite ends of a part (e.g. upper hub top wall vs lower rim lip!) BOTH survive for spatial matching!
-    seen_dists: set[tuple[int, int]] = set()
+    # Deduplicate per (dist_0p01mm, z_mid_bucket_3mm, end_zone_bkt) so physically DISTINCT steps of equal height
+    # on opposite Z-layers OR opposite longitudinal brackets BOTH survive for spatial matching!
+    seen_dists: set[tuple[int, int, int]] = set()
+    part_mid_3d = (
+        0.5 * (aag.bbox_min[0] + aag.bbox_max[0]),
+        0.5 * (aag.bbox_min[1] + aag.bbox_max[1]),
+        0.5 * (aag.bbox_min[2] + aag.bbox_max[2]),
+    )
     for ref_tag, ref_lvl, ref_wt in ref_levels:
         ref_z = ref_lvl["z"]
         ref_fboxes = [_face_bbox_3d_list(f) for f in sorted(ref_lvl["faces"], key=lambda x: -x.area)[:12]]
@@ -410,83 +441,115 @@ def _extract_z_steps(
             if not (0.08 <= dz <= max_step):
                 continue
             z_mid_bkt = int(round(0.5 * (ref_z + lvl["z"]) / 3.0))
-            dk = (round(dz * 100), z_mid_bkt)
-            if dk in seen_dists:
-                continue
-            seen_dists.add(dk)
+            z_rel_mid = round((0.5 * (ref_z + lvl["z"]) - z_lo_all) / max(span_z, 1e-6), 4)
 
             rep_face = max(lvl["faces"], key=lambda f: f.area)
-            part_mid_3d = (
-                0.5 * (aag.bbox_min[0] + aag.bbox_max[0]),
-                0.5 * (aag.bbox_min[1] + aag.bbox_max[1]),
-                0.5 * (aag.bbox_min[2] + aag.bbox_max[2]),
-            )
             if len(ref_lvl["faces"]) >= 3 and ref_lvl["area"] < lvl["area"]:
-                # Pick protruding tip closest to lateral part center (e.g. clean mid-left snap-post!)
                 ref_rep_face = min(
                     ref_lvl["faces"],
                     key=lambda f: (f.center[0] - part_mid_3d[0]) ** 2 + (f.center[1] - part_mid_3d[1]) ** 2 + (f.center[2] - part_mid_3d[2]) ** 2,
                 )
             else:
                 ref_rep_face = max(ref_lvl["faces"], key=lambda f: f.area)
-            anchor_face = ref_rep_face if ref_lvl["area"] < lvl["area"] else rep_face
-            z_cur = _dot(anchor_face.center, ax_vec)
-            d_to_ref = ref_z - z_cur
-            d_to_lvl = lvl["z"] - z_cur
-            p1_t = (
-                anchor_face.center[0] + d_to_ref * ax_vec[0],
-                anchor_face.center[1] + d_to_ref * ax_vec[1],
-                anchor_face.center[2] + d_to_ref * ax_vec[2],
-            )
-            p2_t = (
-                anchor_face.center[0] + d_to_lvl * ax_vec[0],
-                anchor_face.center[1] + d_to_lvl * ax_vec[1],
-                anchor_face.center[2] + d_to_lvl * ax_vec[2],
-            )
+            ref_smaller = ref_lvl["area"] < lvl["area"]
+            anchor_face = ref_rep_face if ref_smaller else rep_face
+            main_ez = _face_end_zone(anchor_face)
+
+            n_ref_f = len(ref_lvl["faces"])
+            n_lvl_f = len(lvl["faces"])
+            if n_ref_f >= 2 and n_lvl_f >= 2:
+                pat_cnt = min(n_ref_f, n_lvl_f)
+            elif n_ref_f >= 2 and ref_smaller:
+                pat_cnt = n_ref_f
+            elif n_lvl_f >= 2 and (not ref_smaller):
+                pat_cnt = n_lvl_f
+            else:
+                pat_cnt = 1
+
             step_bbox = _union_bboxes_3d([_face_bbox_3d_list(f) for f in sorted(lvl["faces"], key=lambda x: -x.area)[:6]])
             is_int = _is_internal_feature_pair(ref_bbox, step_bbox, aag.bbox_min, aag.bbox_max, ax_vec)
-            raw_steps.append({
-                "role": "DATUM_Z_STEP",
-                "feature_role": "DATUM_Z_STEP",
-                "is_chamfer": False,
-                "datum_id": ref_tag,
-                "from_feature": f"{ref_tag}({ref_z:.2f})",
-                "to_feature": f"Z_STEP_PLANE({lvl['z']:.2f})",
-                "nominal_mm": round(dz, 4),
-                "distance": dz,
-                "axis_i": thin_ax_i,
-                "axis_dir": ax_vec,
-                "p1": p1_t,
-                "p2": p2_t,
-                "anchor_p1_3d": p1_t,
-                "anchor_p2_3d": p2_t,
-                "p1_face_bbox_3d": ref_bbox,
-                "p2_face_bbox_3d": step_bbox,
-                "is_internal_feature": is_int,
-                "face_ids": list(dict.fromkeys([rep_face.face_id] + ref_fids[:2])),
-                "step_area": lvl["area"],
-                "pattern_count": len(ref_lvl["faces"]) if (len(ref_lvl["faces"]) >= 2 and ref_lvl["area"] < lvl["area"]) else 1,
-                "score": lvl["area"] * ref_wt * (1.5 if dz >= 0.4 else 0.9),
-            })
+
+            def _emit_step(anc_f: Any, ez_b: int, *, local_only: bool = False) -> None:
+                dk = (round(dz * 100), z_mid_bkt, ez_b)
+                if dk in seen_dists:
+                    return
+                seen_dists.add(dk)
+                z_cur = _dot(anc_f.center, ax_vec)
+                d_to_ref = ref_z - z_cur
+                d_to_lvl = lvl["z"] - z_cur
+                p1_t = (
+                    anc_f.center[0] + d_to_ref * ax_vec[0],
+                    anc_f.center[1] + d_to_ref * ax_vec[1],
+                    anc_f.center[2] + d_to_ref * ax_vec[2],
+                )
+                p2_t = (
+                    anc_f.center[0] + d_to_lvl * ax_vec[0],
+                    anc_f.center[1] + d_to_lvl * ax_vec[1],
+                    anc_f.center[2] + d_to_lvl * ax_vec[2],
+                )
+                if local_only:
+                    loc_bb = _face_bbox_3d_list(anc_f)
+                    p1_bb_u = loc_bb if ref_smaller else ref_bbox
+                    p2_bb_u = step_bbox if ref_smaller else loc_bb
+                else:
+                    p1_bb_u = ref_bbox
+                    p2_bb_u = step_bbox
+                raw_steps.append({
+                    "role": "DATUM_Z_STEP",
+                    "feature_role": "DATUM_Z_STEP",
+                    "is_chamfer": False,
+                    "datum_id": ref_tag,
+                    "from_feature": f"{ref_tag}({ref_z:.2f})",
+                    "to_feature": f"Z_STEP_PLANE({lvl['z']:.2f})",
+                    "nominal_mm": round(dz, 4),
+                    "distance": dz,
+                    "axis_i": thin_ax_i,
+                    "axis_dir": ax_vec,
+                    "p1": p1_t,
+                    "p2": p2_t,
+                    "anchor_p1_3d": p1_t,
+                    "anchor_p2_3d": p2_t,
+                    "p1_face_bbox_3d": p1_bb_u,
+                    "p2_face_bbox_3d": p2_bb_u,
+                    "is_internal_feature": is_int,
+                    "face_ids": list(dict.fromkeys([anc_f.face_id] + ref_fids[:2])),
+                    "step_area": float(anc_f.area) if local_only else lvl["area"],
+                    "pattern_count": 1 if local_only else pat_cnt,
+                    "z_rel_mid": z_rel_mid,
+                    "end_zone_bkt": ez_b,
+                    "score": (float(anc_f.area) * 0.55 if local_only else lvl["area"]) * ref_wt * (1.5 if dz >= 0.4 else 0.9),
+                })
+
+            _emit_step(anchor_face, main_ez, local_only=False)
+
+            if is_elongated_thin:
+                cand_pool = ref_lvl["faces"] if ref_smaller else lvl["faces"]
+                for ez_opt in (0, 2):
+                    if ez_opt == main_ez:
+                        continue
+                    ez_faces = [fc for fc in cand_pool if _face_end_zone(fc) == ez_opt and float(fc.area) >= 0.8]
+                    if ez_faces:
+                        ez_rep = max(ez_faces, key=lambda fc: fc.area)
+                        _emit_step(ez_rep, ez_opt, local_only=True)
 
     # Keep ALL primary datum steps first (never displaced by secondary-face steps!), then append secondary steps
     prim_steps = [r for r in raw_steps if not str(r.get("datum_id") or "").startswith("DATUM_Z_SEC")]
     sec_steps = [r for r in raw_steps if str(r.get("datum_id") or "").startswith("DATUM_Z_SEC")]
     prim_steps.sort(key=lambda item: (-item["score"], item["distance"]))
     sec_steps.sort(key=lambda item: (-item["score"], item["distance"]))
-    # Guarantee every distinct secondary Z-step nominal gets at least one entry before duplicate nominals fill budget
-    prim_d_set = {round(float(r["distance"]) * 100) for r in prim_steps[:max(max_z_steps, 76)]}
+    # Guarantee every distinct (nominal, end_zone) secondary Z-step gets an entry before duplicates fill budget
+    prim_d_set = {(round(float(r["distance"]) * 100), int(r.get("end_zone_bkt", 1))) for r in prim_steps[:max(max_z_steps, 96)]}
     sec_uniq: list[dict[str, Any]] = []
     sec_rest: list[dict[str, Any]] = []
-    seen_sec_d: set[int] = set()
+    seen_sec_d: set[tuple[int, int]] = set()
     for sr in sec_steps:
-        dk_s = round(float(sr["distance"]) * 100)
+        dk_s = (round(float(sr["distance"]) * 100), int(sr.get("end_zone_bkt", 1)))
         if dk_s not in prim_d_set and dk_s not in seen_sec_d:
             seen_sec_d.add(dk_s)
             sec_uniq.append(sr)
         else:
             sec_rest.append(sr)
-    combined_steps = prim_steps[:max(max_z_steps, 76)] + (sec_uniq + sec_rest)[:64]
+    combined_steps = prim_steps[:max(max_z_steps, 96)] + (sec_uniq + sec_rest)[:96]
     out: list[dict[str, Any]] = []
     for idx, rec in enumerate(combined_steps, start=1):
         rec["id"] = f"datum_zstep_{idx:03d}"

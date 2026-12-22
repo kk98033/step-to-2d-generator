@@ -308,7 +308,10 @@ def layout_viewports_iso_cross_v5(
             seen_qc.add(qrc)
             alt_slots = dict(base_slots)
             alt_slots["section"] = qrc
-            slot_candidates.append(alt_slots)
+            if len(base_rows) >= 4 and "back" in base_slots and qrc == (col_back, 2):
+                slot_candidates.insert(0, alt_slots)
+            else:
+                slot_candidates.append(alt_slots)
 
     if "auxiliary" in vnames_l:
         used_no_aux = {base_slots[v] for v in vnames_l if v != "auxiliary"}
@@ -710,7 +713,7 @@ def layout_viewports_iso_cross_v5(
                 return None
             return ("ISO_3RD_ANGLE_CROSS_INTERLOCK", best_c_i)
 
-        for gx_try, gy_try, sp_try in ((5.0, 5.6, 3.4), (3.4, 4.8, 2.2), (2.6, 4.6, 2.0)):
+        for gx_try, gy_try, sp_try in ((4.6, 5.2, 2.8), (3.0, 4.4, 2.0), (2.2, 3.8, 1.6)):
             for slots_c in slot_candidates:
                 solved_il = _solve_interlock(slots_c, eff_gap_x_i=gx_try, eff_gap_y_i=gy_try, sub_pad_i=sp_try)
                 if solved_il is not None:
@@ -838,7 +841,27 @@ def compute_locked_view_title_positions(
         vw, vh = float(vp["paper_size"][0]), float(vp["paper_size"][1])
         label = str(vp.get("label") or vp.get("view") or "VIEW").strip()
         owner_view = str(vp.get("view") or "").strip().lower()
-        est_w = max(title_height * 2.5, len(label) * title_height * 0.82)
+        eff_title_h = float(title_height)
+        est_w = max(eff_title_h * 2.5, len(label) * eff_title_h * 0.82)
+        # V5.5.2 Narrow-Viewport Channel Fit: if a skinny side viewport (e.g. un-dimensioned RIGHT VIEW)
+        # sits between close horizontal neighbors, gracefully shrink title height down to >= 1.55 mm so
+        # the title never protrudes into an adjacent viewport (Gate 14 = 0!).
+        if est_w > vw + 1.5:
+            _ty_probe = cy - 0.5 * vh - 2.85
+            _l_lim = 12.0
+            _r_lim = 408.0
+            for _j_n, _vr_n in enumerate(vp_rects):
+                if _j_n == idx:
+                    continue
+                if _vr_n[1] - 1.0 <= _ty_probe + eff_title_h and _vr_n[3] + 1.0 >= _ty_probe:
+                    if _vr_n[2] <= cx and _vr_n[2] > _l_lim:
+                        _l_lim = _vr_n[2]
+                    if _vr_n[0] >= cx and _vr_n[0] < _r_lim:
+                        _r_lim = _vr_n[0]
+            _chan_w = max(0.0, (_r_lim - _l_lim) - 1.6)
+            if 4.0 < _chan_w < est_w:
+                eff_title_h = max(1.55, min(eff_title_h, _chan_w / max(len(label) * 0.82, 2.5)))
+                est_w = max(eff_title_h * 2.5, len(label) * eff_title_h * 0.82)
 
         # Primary centered anchor snugly beneath own viewport bottom edge (keeps d_own << d_other in dense crosses)
         cand_ys = (
@@ -859,13 +882,13 @@ def compute_locked_view_title_positions(
         for y_idx, ty in enumerate(cand_ys):
             for x_idx, dx_t in enumerate(tx_shifts):
                 tx_c = tx + dx_t
-                tbox = (tx_c, ty, tx_c + est_w, ty + title_height)
+                tbox = (tx_c, ty, tx_c + est_w, ty + eff_title_h)
                 ov_other = sum(
                     1 for j, vr in enumerate(vp_rects)
                     if j != idx and _rects_overlap(tbox, vr, pad=0.5)
                 )
                 ov_avoid = sum(1 for ab in avoid_boxes if _rects_overlap(tbox, ab, pad=0.2))
-                tcx, tcy = tx_c + 0.5 * est_w, ty + 0.5 * title_height
+                tcx, tcy = tx_c + 0.5 * est_w, ty + 0.5 * eff_title_h
 
                 def _pt_rect_d(px: float, py: float, r: tuple[float, float, float, float]) -> float:
                     return math.hypot(max(r[0] - px, 0.0, px - r[2]), max(r[1] - py, 0.0, py - r[3]))
@@ -889,8 +912,8 @@ def compute_locked_view_title_positions(
             "view": owner_view,
             "label": label,
             "insert": (fx, fy),
-            "height": title_height,
-            "bbox": (fx, fy, fx + est_w, fy + title_height),
+            "height": round(eff_title_h, 3),
+            "bbox": (fx, fy, fx + est_w, fy + eff_title_h),
             "xdata": json.dumps({"entity_role": "VIEW_TITLE", "owner_view": owner_view}, ensure_ascii=False),
         })
     return results

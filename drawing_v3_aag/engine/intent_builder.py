@@ -2273,6 +2273,8 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 "to_feature": zs["to_feature"],
                 "feature_role": "DATUM_Z_STEP",
                 "pattern_count": int(zs.get("pattern_count") or 1),
+                "z_rel_mid": float(zs.get("z_rel_mid", 0.5)),
+                "end_zone_bkt": int(zs.get("end_zone_bkt", 1)),
                 "nominal_mm": zs["nominal_mm"],
                 "is_chamfer": False,
                 "cold_start_opt_out": bool(zs.get("cold_start_opt_out", True)),

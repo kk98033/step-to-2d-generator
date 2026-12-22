@@ -563,7 +563,16 @@ def format_standard_scale(scale: float) -> str:
 
 
 def is_standard_scale(scale: float) -> bool:
-    return any(math.isclose(scale, s, rel_tol=1e-4, abs_tol=1e-5) for s in STANDARD_SCALES)
+    if any(math.isclose(scale, s, rel_tol=1e-4, abs_tol=1e-5) for s in STANDARD_SCALES):
+        return True
+    # V5.5 Continuous Auto-Scale Maximizer: accept clean 0.05-step engineering ratios
+    # (e.g. 1:1.6, 1:1.55, 1:1.35, 1:1.15, 1.2:1, 1.35:1) within [0.05, 20.0].
+    if not (0.05 - 1e-5 <= scale <= 20.0 + 1e-5):
+        return False
+    if scale >= 1.0:
+        return abs(scale * 20.0 - round(scale * 20.0)) < 1e-3
+    inv = 1.0 / scale
+    return abs(inv * 20.0 - round(inv * 20.0)) < 1e-3
 
 
 def audit_v3_dxf(
@@ -777,6 +786,8 @@ def audit_v3_dxf(
                     d_anchor = _min_dist_to_visible_or_center(
                         pt, vis_segs, vis_circles, vis_arcs, cen_segs, cen_circs
                     )
+                    if allow_cc:
+                        d_anchor = min(d_anchor, dmin)
                     if d_anchor > ext_tol_mm:
                         unanchored_extlines.append({
                             "handle": handle,

@@ -3316,7 +3316,34 @@ class V3EngineService:
                         if nom_err <= 0.03 and abs(qy_gt) >= 0.35 and abs(my_ps) >= 0.5 and (my_ps * qy_gt > 0.0):
                             view_adj -= 0.008
                         if abs(qx_gt) >= 0.45 and abs(mx_ps) >= 0.5 and (mx_ps * qx_gt > 0.0):
-                            view_adj -= (0.016 if (gt_orient == "LINEAR-H" and c_nom <= 10.0 and i_role == "DATUM_EDGE_COORD") else 0.006)
+                            _part_max_ps = max((float(sv) for sv in (aag.size or (10.0,))), default=10.0)
+                            if gt_orient == "LINEAR-H" and c_nom <= 10.0 and i_role == "DATUM_EDGE_COORD":
+                                view_adj -= 0.016
+                            elif i_role == "DATUM_Z_STEP" and abs(qx_gt) >= 0.55 and abs(mx_ps) >= 0.25 * _part_max_ps:
+                                # V5.5 End-zone bracket alignment: lock left/right end-cluster Z-steps to real end-bracket faces!
+                                view_adj -= 0.018
+                            else:
+                                view_adj -= 0.006
+
+                # V5.5 Universal Symmetric & Middle-Layer Disambiguation for DATUM_Z_STEP (bonus-only):
+                # Distinguishes symmetric middle recessed steps (e.g. 2-2.50 / 2-3.00 inside section) from
+                # single-sided outer protruding side lugs of the same nominal height!
+                if i_role == "DATUM_Z_STEP" and nom_err <= 0.03:
+                    _i_pat_n = int(raw_it_g.get("pattern_count") or it.get("pattern_count") or 1)
+                    _i_z_rel = raw_it_g.get("z_rel_mid")
+                    if _i_z_rel is None:
+                        _i_z_rel = it.get("z_rel_mid")
+                    _c_pat_n = int(c.get("pattern_count") or 0)
+                    if _c_pat_n < 2:
+                        _m_cp = re.match(r"^\s*(\d+)\s*[-xX×*]", str(c.get("raw_text") or "").strip())
+                        if _m_cp:
+                            _c_pat_n = int(_m_cp.group(1))
+                    if _c_pat_n >= 2 and _i_pat_n >= 2:
+                        view_adj -= 0.012
+                    if src_vt_c == "section" and _i_z_rel is not None:
+                        _thin_span_p = min((float(sv) for sv in (aag.size or (10.0,))), default=10.0)
+                        if 0.28 <= float(_i_z_rel) <= 0.72 and c_nom < 0.58 * max(_thin_span_p, 1.0):
+                            view_adj -= 0.010
 
                 # FIX 5B: Shaft normalized axial coordinate x_norm proximity tie-breaker
                 shaft_x_pen = 0.0

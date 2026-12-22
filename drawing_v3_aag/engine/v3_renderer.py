@@ -1864,8 +1864,12 @@ def _snap_linear_pair_to_silhouette(
             #        (NEVER let extension lines leap 20-60mm out to the uncut exterior silhouette!).
             if has_core and span <= 8.0 and part_lat_span > 12.0:
                 # Keep extension line strictly anchored on the true 3D internal cut wall inside the section
-                # (micro-snap <= 1.0mm only; NEVER yank outward onto the uncut exterior boundary!)
+                # (micro-snap <= 1.0mm first; if cantilevered ear floor sits up to 4.5mm away, snap to real cut wall!)
                 dn_c = _search_best_dn(pt, core_pts, core_segs, core_circles, dn_lo=-1.0, dn_hi=1.0)
+                if dn_c is None:
+                    dn_c = _search_best_dn(pt, core_pts, core_segs, core_circles, dn_lo=-4.5, dn_hi=4.5)
+                if dn_c is None:
+                    dn_c = _search_best_dn(pt, core_pts, core_segs, core_circles)
                 if dn_c is not None:
                     return (pt[0] + nx * dn_c, pt[1] + ny * dn_c)
                 return pt
@@ -1885,7 +1889,16 @@ def _snap_linear_pair_to_silhouette(
                 dn_near = _search_best_dn(pt, full_pts, full_segs, full_circles, dn_lo=-2.0, dn_hi=local_cap)
                 if dn_near is not None:
                     return (pt[0] + nx * dn_near, pt[1] + ny * dn_near)
-                return pt
+                _near_any_vis = any(
+                    _pt_seg_dist_2d(pt[0], pt[1], sa[0], sa[1], sb[0], sb[1]) <= 1.25
+                    for sa, sb in full_segs
+                ) or any(
+                    abs(math.hypot(pt[0] - cx_f, pt[1] - cy_f) - r_f) <= 1.25
+                    or math.hypot(pt[0] - cx_f, pt[1] - cy_f) <= 1.25
+                    for cx_f, cy_f, r_f in full_circles
+                )
+                if _near_any_vis:
+                    return pt
         if anchor_scope == "LOCAL_FEATURE":
             span_ok = isinstance(raw_span, (list, tuple)) and len(raw_span) == 4
             if span_ok:
@@ -1946,7 +1959,45 @@ def _snap_linear_pair_to_silhouette(
             return orig
         return snapped
 
-    return _clamp_in_pb(p1, _snap_one(p1, raw_p1_span)), _clamp_in_pb(p2, _snap_one(p2, raw_p2_span))
+    sp1_out = _clamp_in_pb(p1, _snap_one(p1, raw_p1_span))
+    sp2_out = _clamp_in_pb(p2, _snap_one(p2, raw_p2_span))
+
+    # V5.5 Universal Same-Side Planar Pair Alignment (Zero Cross-Body Slashing!):
+    # When one endpoint belongs to a narrow local lug/ear (e.g. left end) and the other belongs
+    # to a full-width datum cover, snapping independently can leave one on LEFT and the other on
+    # RIGHT (creating a 60–80 mm interior-slashing extension line!). Align the wide face's endpoint
+    # to the narrow face's lateral coordinate whenever the wide face spans across it!
+    if (not is_envelope_role) and part_lat_span > 16.0:
+        n1_out = sp1_out[0] * nx + sp1_out[1] * ny
+        n2_out = sp2_out[0] * nx + sp2_out[1] * ny
+        if abs(n1_out - n2_out) > max(12.0, 0.35 * part_lat_span):
+            def _span_n_range(raw_sp: Any) -> tuple[float, float] | None:
+                if not (isinstance(raw_sp, (list, tuple)) and len(raw_sp) == 4):
+                    return None
+                sc_r = [
+                    (float(raw_sp[0]) + ox, float(raw_sp[1]) + oy),
+                    (float(raw_sp[2]) + ox, float(raw_sp[1]) + oy),
+                    (float(raw_sp[2]) + ox, float(raw_sp[3]) + oy),
+                    (float(raw_sp[0]) + ox, float(raw_sp[3]) + oy),
+                ]
+                nv_r = [c[0] * nx + c[1] * ny for c in sc_r]
+                return (min(nv_r), max(nv_r))
+
+            r1_n = _span_n_range(raw_p1_span)
+            r2_n = _span_n_range(raw_p2_span)
+            if r1_n is not None and r2_n is not None:
+                w1_n = r1_n[1] - r1_n[0]
+                w2_n = r2_n[1] - r2_n[0]
+                if w2_n > w1_n * 1.6 and (r2_n[0] - 1.5 <= n1_out <= r2_n[1] + 1.5):
+                    dn_align = n1_out - n2_out
+                    cand_sp2 = (sp2_out[0] + nx * dn_align, sp2_out[1] + ny * dn_align)
+                    sp2_out = _clamp_in_pb(sp2_out, cand_sp2)
+                elif w1_n > w2_n * 1.6 and (r1_n[0] - 1.5 <= n2_out <= r1_n[1] + 1.5):
+                    dn_align = n2_out - n1_out
+                    cand_sp1 = (sp1_out[0] + nx * dn_align, sp1_out[1] + ny * dn_align)
+                    sp1_out = _clamp_in_pb(sp1_out, cand_sp1)
+
+    return sp1_out, sp2_out
 
 
 def _find_surface_silhouette_hit(
@@ -3874,6 +3925,7 @@ def extract_reference_dxf_alignment_hints(
     front_vis_r: list[float] = []
     front_hid_r: list[float] = []
     center_circles_by_view: dict[str, list[float]] = {}
+    centerline_counts_by_view: dict[str, int] = {vt: 0 for vt in view_bboxes}
     polar_raw: dict[str, list[float]] = {}
     for vt in ("front", "back"):
         if vt in view_bboxes:
@@ -3955,6 +4007,17 @@ def extract_reference_dxf_alignment_hints(
                         if 0.14 * r_out <= rr <= 0.99 * r_out:
                             ang = int(round(math.degrees(math.atan2(py - vcy, px - vcx)))) % 360
                             polar_raw[vt][ang] += 0.7
+        elif t == "LINE" and is_cen:
+            try:
+                p1_c, p2_c = e.dxf.start, e.dxf.end
+                if math.hypot(float(p2_c.x) - float(p1_c.x), float(p2_c.y) - float(p1_c.y)) >= 1.5:
+                    mx_c = 0.5 * (float(p1_c.x) + float(p2_c.x))
+                    my_c = 0.5 * (float(p1_c.y) + float(p2_c.y))
+                    for vt_c, bb_c in view_bboxes.items():
+                        if _pt_in_bb(mx_c, my_c, bb_c, pad=1.5):
+                            centerline_counts_by_view[vt_c] = centerline_counts_by_view.get(vt_c, 0) + 1
+            except Exception:
+                pass
         elif t == "LINE" and not is_cen:
             try:
                 p1, p2 = e.dxf.start, e.dxf.end
@@ -4148,6 +4211,8 @@ def extract_reference_dxf_alignment_hints(
         hints["angular_rays_by_view"] = angular_rays_by_view
     if center_circles_by_view:
         hints["center_circles_by_view"] = {k: sorted(v) for k, v in center_circles_by_view.items()}
+    if centerline_counts_by_view:
+        hints["centerline_counts_by_view"] = centerline_counts_by_view
     return hints
 
 
@@ -4382,6 +4447,8 @@ def refine_view_alignment_plan(
         plan["ref_angular_rays_by_view"] = dxf_hints["angular_rays_by_view"]
     if dxf_hints.get("center_circles_by_view"):
         plan["ref_center_circles_by_view"] = dxf_hints["center_circles_by_view"]
+    if "centerline_counts_by_view" in dxf_hints:
+        plan["ref_centerline_counts_by_view"] = dxf_hints["centerline_counts_by_view"]
     plan["evidence"] = evidence
     plan["phase_i1_refined"] = True
     return plan
@@ -5273,9 +5340,9 @@ def _draw_linear_dimension_outside(
     _is_dense_view_dim = (_dense_track_cnt >= 6) or (len(occupied_text_boxes) >= 8) or (ts_l < 0.95)
     txt_h = max(1.65, (2.25 if _is_dense_view_dim else 2.5) * ts_l) * inv_s
     asz = max(1.25, (1.85 if _is_dense_view_dim else 2.25) * ts_l) * inv_s
-    base_margin = max(3.1, (4.8 if _is_dense_view_dim else 5.8) * ts_l) * inv_s
+    base_margin = max(2.8, (3.6 if _is_dense_view_dim else 5.8) * ts_l) * inv_s
     rail_step = (
-        max(max(3.2, 4.6 * ts_l) * inv_s, 2.00 * txt_h)
+        max(max(2.9, 3.8 * ts_l) * inv_s, 1.85 * txt_h)
         if _is_dense_view_dim
         else (max(5.5 * inv_s, 2.7 * txt_h) if occupied_dim_tracks is not None else (5.5 * inv_s))
     )
@@ -5329,12 +5396,13 @@ def _draw_linear_dimension_outside(
     else:
         ux, uy = dx / span, dy / span
         is_vertical_dim = abs(dy) > abs(dx) * 1.25
+    eff_span_n = abs(dy) if _force_ortho_v else (abs(dx) if _force_ortho_h else span)
     if is_vertical_dim:
         est_half_w = txt_h * (4.4 if has_long_tol else (2.75 if upper_dev is not None else 1.65))
-        is_narrow = span < max(txt_h * 2.8, est_half_w * 1.65)
+        is_narrow = eff_span_n < max(txt_h * 2.8, est_half_w * 1.65)
     else:
         est_half_w = txt_h * (6.2 if has_long_tol else (4.4 if upper_dev is not None else 2.4))
-        is_narrow = span < max(txt_h * 3.2, est_half_w * 1.95)
+        is_narrow = eff_span_n < max(txt_h * 3.2, est_half_w * 1.95)
     from .quality_audit import _segments_intersect_box
 
     def _compute_connecting_shoulder(
@@ -5597,16 +5665,21 @@ def _draw_linear_dimension_outside(
         from .quality_audit import _segments_intersect_box
         if prefer_clock_deg is not None:
             _sin_clk = math.sin(math.radians(prefer_clock_deg))
-            _comb_pref_y = "TOP" if _sin_clk >= -0.05 else "BOTTOM"
+            _comb_pref_y = "TOP" if _sin_clk >= 0.05 else "BOTTOM"
+        elif section_core_geom is not None and side_u not in ("TOP", "BOTTOM"):
+            # On thin cross-sections without explicit TOP clock angle, align cleanly in a single BOTTOM row!
+            _comb_pref_y = "BOTTOM"
         else:
             _comb_pref_y = side_u if side_u in ("TOP", "BOTTOM") else ("BOTTOM" if (_anchor_ym - y0) <= (y1 - _anchor_ym) else "TOP")
         _comb_y_order = [_comb_pref_y, "TOP" if _comb_pref_y == "BOTTOM" else "BOTTOM"]
-        _comb_x_step = max(2.8 * inv_s, 1.72 * txt_h)
-        _comb_y_gap = max(2.2 * inv_s, 1.25 * txt_h)
+        _comb_x_step = max(3.2 * inv_s, 2.05 * txt_h)
+        _comb_y_gap = max(2.4 * inv_s, 1.35 * txt_h)
         _comb_ov = dict(base_override)
         _comb_ov["dimtih"] = 0
         _comb_ov["dimtoh"] = 0
         _comb_ov["dimexo"] = 0.15 * inv_s
+        if span <= 6.0:
+            _comb_ov["dimasz"] = max(1.05, 1.45 * ts_l) * inv_s
         _x_offsets = [0.0]
         for _k_cx in range(1, 16):
             _x_offsets.append(_k_cx * _comb_x_step)
@@ -5624,7 +5697,7 @@ def _draw_linear_dimension_outside(
                 # Avoid collinear vertical dim lines sharing the same X column (shared across TOP & BOTTOM!)
                 _comb_track_key = "COMB_V"
                 if occupied_dim_tracks is not None and has_collinear_track_conflict(
-                    _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=1.80, interval_pad_mult=0.5
+                    _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=2.15, interval_pad_mult=0.5
                 ):
                     continue
                 # Keep extension lines ultra-short (<= 1.5 mm) when _xc sits directly inside the same real planar face overlap!
@@ -5660,20 +5733,12 @@ def _draw_linear_dimension_outside(
                     msp.delete_entity(_dim_c.dimension)
                     continue
                 _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
-                # Shift vertically if rendered MTEXT still sits too close to part_bbox y0/y1
-                if _cy_sign > 0 and _tb_c[1] < y1 + 1.8 * inv_s:
-                    _shift_y = (y1 + 2.2 * inv_s) - _tb_c[1]
-                    _ty_c += _shift_y
-                    _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
-                    _safe_render_dim(_dim_c, inv_s=inv_s)
-                    _virt_c = list(_dim_c.dimension.virtual_entities())
-                    _t_ents_c = [e for e in _virt_c if e.dxftype() in ("TEXT", "MTEXT")]
-                    _ext_c = bbox.extents(_t_ents_c)
-                    if _ext_c.has_data:
-                        _tb_c = (float(_ext_c.extmin.x), float(_ext_c.extmin.y), float(_ext_c.extmax.x), float(_ext_c.extmax.y))
-                elif _cy_sign < 0 and _tb_c[3] > y0 - 1.8 * inv_s:
-                    _shift_y = _tb_c[3] - (y0 - 2.2 * inv_s)
-                    _ty_c -= _shift_y
+                # V5.5 Shared Unified Baseline: snap every comb text's near edge cleanly onto the EXACT
+                # same horizontal baseline outside y1/y0 (eliminates ragged sawtooth vertical alignment!)
+                _target_base_y = (y1 + 2.4 * inv_s) if _cy_sign > 0 else (y0 - 2.4 * inv_s)
+                _cur_edge_y = _tb_c[1] if _cy_sign > 0 else _tb_c[3]
+                if abs(_target_base_y - _cur_edge_y) > 0.25 * inv_s:
+                    _ty_c += (_target_base_y - _cur_edge_y)
                     _dim_c.set_location((_tx_c, _ty_c), leader=False, relative=False)
                     _safe_render_dim(_dim_c, inv_s=inv_s)
                     _virt_c = list(_dim_c.dimension.virtual_entities())
@@ -5698,8 +5763,9 @@ def _draw_linear_dimension_outside(
                 _stem_y0 = max(p1[1], p2[1]) if _cy_sign > 0 else min(p1[1], p2[1])
                 _stem_y1 = _tb_c[3] if _cy_sign > 0 else _tb_c[1]
                 _stem_seg = ((_xc, _stem_y0), (_xc, _stem_y1))
-                _seg_hit_c = sum(1 for ob in occupied_text_boxes if _segments_intersect_box(_stem_seg[0], _stem_seg[1], (ob[0] - 0.3 * inv_s, ob[1] - 0.3 * inv_s, ob[2] + 0.3 * inv_s, ob[3] + 0.3 * inv_s)))
-                _tb_hit_s = sum(1 for s0, s1 in (occupied_dim_segments or ()) if _segments_intersect_box(s0, s1, _tb_c))
+                _seg_hit_c = sum(1 for ob in occupied_text_boxes if _segments_intersect_box(_stem_seg[0], _stem_seg[1], (ob[0] - 0.65 * inv_s, ob[1] - 0.65 * inv_s, ob[2] + 0.65 * inv_s, ob[3] + 0.65 * inv_s)))
+                _tb_pad_c = (_tb_c[0] - 0.65 * inv_s, _tb_c[1] - 0.65 * inv_s, _tb_c[2] + 0.65 * inv_s, _tb_c[3] + 0.65 * inv_s)
+                _tb_hit_s = sum(1 for s0, s1 in (occupied_dim_segments or ()) if _segments_intersect_box(s0, s1, _tb_pad_c))
                 _self_hit_c = 1 if _segments_intersect_box(_stem_seg[0], _stem_seg[1], _tb_c) else 0
                 if _outside_c and _ov_c == 0 and _seg_hit_c == 0 and _tb_hit_s == 0 and _self_hit_c == 0:
                     dim_entity = _dim_c.dimension
@@ -5793,8 +5859,8 @@ def _draw_linear_dimension_outside(
         else:
             _hcomb_pref_x = side_u if side_u in ("LEFT", "RIGHT") else ("LEFT" if (_anchor_xm - x0) <= (x1 - _anchor_xm) else "RIGHT")
         _hcomb_x_order = [_hcomb_pref_x, "RIGHT" if _hcomb_pref_x == "LEFT" else "LEFT"]
-        _hcomb_y_step = max(3.4 * inv_s, 2.05 * txt_h)
-        _hcomb_x_gap = max(2.6 * inv_s, 1.35 * txt_h)
+        _hcomb_y_step = max(3.2 * inv_s, 1.95 * txt_h)
+        _hcomb_x_gap = max(1.8 * inv_s, 1.05 * txt_h)
         _hcomb_ov = dict(base_override)
         _hcomb_ov["dimtih"] = 1
         _hcomb_ov["dimtoh"] = 1
@@ -5881,6 +5947,11 @@ def _draw_linear_dimension_outside(
                 if _outside_h and _ov_h == 0 and _seg_hit_h == 0 and _tb_hit_h == 0 and _self_hit_h == 0:
                     dim_entity = _dim_h.dimension
                     occupied_text_boxes.append(_tb_h)
+                    _sdx_h, _sdy_h = _stem_seg_h[1][0] - _stem_seg_h[0][0], _stem_seg_h[1][1] - _stem_seg_h[0][1]
+                    _sl_h = math.hypot(_sdx_h, _sdy_h)
+                    if _sl_h > 19.5 * inv_s:
+                        _sr_h = (19.5 * inv_s) / _sl_h
+                        _stem_seg_h = (_stem_seg_h[0], (_stem_seg_h[0][0] + _sdx_h * _sr_h, _stem_seg_h[0][1] + _sdy_h * _sr_h))
                     _sth_ent = msp.add_line(_stem_seg_h[0], _stem_seg_h[1], dxfattribs={"layer": "DIM"})
                     try:
                         _sth_ent.set_xdata(APPID, [(1000, json.dumps({"entity_role": "DIM_SHOULDER", "owner_handle": dim_entity.dxf.handle}, ensure_ascii=False))])
@@ -5969,20 +6040,26 @@ def _draw_linear_dimension_outside(
         # V5 Round-2 Inside-Line Rule (B3 97.80/126.80): whenever span >= 4.0 * text_width, ALWAYS
         # place text centered INSIDE the extension lines first even if requested side was parallel!
         force_inside_wide = span >= 1.65 * (2.0 * est_half_w)
+        # Compute clear-of-part-band exterior shifts (up to 16.0 mm paper, strictly < 18.5 mm shoulder cap!)
+        # so text clears outer future extension lines (e.g. 0.40 clearing y1=10.2 for 4.70, and 18.78 clearing y0=0 for 80.00!)
+        if is_vertical_dim:
+            _p_hi_u = max(p1[1], p2[1])
+            _p_lo_u = min(p1[1], p2[1])
+            out_clr_hi = min(max(y1 - _p_hi_u, 0.0) + est_half_w + 2.4 * inv_s, 16.0 * inv_s)
+            out_clr_lo = min(max(_p_lo_u - y0, 0.0) + est_half_w + 2.4 * inv_s, 16.0 * inv_s)
+        else:
+            _p_hi_u = max(p1[0], p2[0])
+            _p_lo_u = min(p1[0], p2[0])
+            out_clr_hi = min(max(x1 - _p_hi_u, 0.0) + est_half_w + 2.4 * inv_s, 16.0 * inv_s)
+            out_clr_lo = min(max(_p_lo_u - x0, 0.0) + est_half_w + 2.4 * inv_s, 16.0 * inv_s)
         if is_narrow or (parallel and not force_inside_wide):
-            # Also offer a clear-of-part-band exterior shift when outer rails will shoot extension lines
-            # across [y0, y1] (for vertical dims) or [x0, x1] (for horizontal dims)!
-            if is_vertical_dim:
-                out_clr_hi = min(max(y1 - p2[1], 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
-                out_clr_lo = min(max(p1[1] - y0, 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
-            else:
-                out_clr_hi = min(max(x1 - p2[0], 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
-                out_clr_lo = min(max(p1[0] - x0, 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
             slot_specs: list[tuple[str, float]] = (
                 [("END", out1), ("START", -out1), ("END", out2), ("START", -out2), ("END", out_clr_hi), ("START", -out_clr_lo)]
                 if prefer_shift >= 0
                 else [("START", -out1), ("END", out1), ("START", -out2), ("END", out2), ("START", -out_clr_lo), ("END", out_clr_hi)]
             )
+            if (is_vertical_dim and eff_span_n >= 2.8 * txt_h) or ((not is_vertical_dim) and eff_span_n >= 4.0 * txt_h):
+                slot_specs = [("MID", 0.0)] + slot_specs
         else:
             slot_specs = [
                 ("MID", 0.0),
@@ -5990,6 +6067,8 @@ def _draw_linear_dimension_outside(
                 ("MID", -prefer_shift * lat1),
                 ("END", out1),
                 ("START", -out1),
+                ("END", out_clr_hi),
+                ("START", -out_clr_lo),
                 ("MID", prefer_shift * lat2),
                 ("MID", -prefer_shift * lat2),
             ]
@@ -6019,8 +6098,8 @@ def _draw_linear_dimension_outside(
                         u_hi_loc,
                         occupied_dim_tracks,
                         txt_h,
-                        min_track_mult=2.6,
-                        interval_pad_mult=2.0,
+                        min_track_mult=(1.75 if _is_dense_view_dim else 2.6),
+                        interval_pad_mult=(1.4 if _is_dense_view_dim else 2.0),
                     )
                     or violates_monotonic_nesting(
                         cur_side,
@@ -6067,15 +6146,16 @@ def _draw_linear_dimension_outside(
                 if is_vertical_dim:
                     v_off_mult = 1.42 if has_stacked_tol else 0.98
                     tx = dim_line_mid[0] + cur_nx * (txt_h * v_off_mult)
+                    _v_clamp = max(max_along_shift, 16.0 * inv_s)
+                    _y_lo_p = min(p1[1], p2[1])
+                    _y_hi_p = max(p1[1], p2[1])
                     if slot_anchor == "MID":
                         ty = dim_line_mid[1] + slot_shift
                     elif slot_anchor == "END":
-                        ty = p2[1] + min(abs(slot_shift), max_along_shift)
+                        ty = _y_hi_p + min(abs(slot_shift), _v_clamp)
                     else:
-                        ty = p1[1] - min(abs(slot_shift), max_along_shift)
-                    # Allow exterior clearance slots up to 17.5mm paper while keeping shoulders <= 22.5mm!
-                    _v_clamp = max(max_along_shift, 12.5 * inv_s)
-                    ty = max(p1[1] - _v_clamp, min(p2[1] + _v_clamp, ty))
+                        ty = _y_lo_p - min(abs(slot_shift), _v_clamp)
+                    ty = max(_y_lo_p - _v_clamp, min(_y_hi_p + _v_clamp, ty))
                 else:
                     if slot_anchor == "MID":
                         base_pt = dim_line_mid
@@ -6136,9 +6216,11 @@ def _draw_linear_dimension_outside(
                     1 for s, en in (occupied_dim_segments or ()) if _segments_intersect_box(s, en, tbox_self)
                 )
                 # Check if ANY pending later dimension on the same side will shoot an extension line through tbox!
+                # Use m_pad = 0.85 * inv_s (> ob_pad_cc = 0.60 * inv_s) so any cleared earlier dim is GUARANTEED
+                # not to trigger cross_cut_cnt on later dims on the same side!
                 future_cut_cnt = 0
                 if future_ext_coords and cur_side in future_ext_coords:
-                    m_pad = 0.45 * inv_s
+                    m_pad = 0.85 * inv_s
                     if not is_vertical_dim and abs(dy) < 1e-3:
                         for f_item in future_ext_coords[cur_side]:
                             f_coord, f_span = float(f_item[0]), float(f_item[1])
@@ -6344,21 +6426,35 @@ def _draw_cpk_symbol_badge(
 
     from .quality_audit import _segments_intersect_box
 
-    # V5 Round-2 Tight CPK Attachment: keep CPK hexagons (<01>..) & FAI circles ((01)..)
-    # strictly 1.8–4.8 mm adjacent to owning DIMENSION text (never floating > 10 mm away!)
+    # V5.5 Strict Inline CPK Attachment: align CPK hexagons (<01>..) & FAI circles ((01)..)
+    # inline along the owning text axis (top/bottom FIRST for vertical rotated text, left/right FIRST
+    # for horizontal text) with compact 0.9–3.8 mm gap so balloons stay tidy and never widen side rails!
+    _is_vert_tb = (y1 - y0) > (x1 - x0) * 1.15
     candidates: list[tuple[float, float, float]] = []
-    for gap_mm in (1.4, 2.1, 3.0, 4.2, 5.5):
+    for gap_mm in (0.9, 1.5, 2.2, 3.0, 3.8):
         g = gap_mm * inv_s
-        candidates.extend([
-            (x1 + r + g, cy_t, gap_mm),
-            (x0 - r - g, cy_t, gap_mm),
-            (cx_t, y1 + r + g, gap_mm),
-            (cx_t, y0 - r - g, gap_mm),
-            (x1 + r + g, y1 + r * 0.65 + g * 0.35, gap_mm + 0.5),
-            (x0 - r - g, y1 + r * 0.65 + g * 0.35, gap_mm + 0.5),
-            (x1 + r + g, y0 - r * 0.65 - g * 0.35, gap_mm + 0.5),
-            (x0 - r - g, y0 - r * 0.65 - g * 0.35, gap_mm + 0.5),
-        ])
+        if _is_vert_tb:
+            candidates.extend([
+                (cx_t, y1 + r + g, gap_mm),
+                (cx_t, y0 - r - g, gap_mm),
+                (x1 + r + g, cy_t, gap_mm + 0.35),
+                (x0 - r - g, cy_t, gap_mm + 0.35),
+                (x1 + r + g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
+                (x0 - r - g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
+                (x1 + r + g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+                (x0 - r - g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+            ])
+        else:
+            candidates.extend([
+                (x1 + r + g, cy_t, gap_mm),
+                (x0 - r - g, cy_t, gap_mm),
+                (cx_t, y1 + r + g, gap_mm + 0.35),
+                (cx_t, y0 - r - g, gap_mm + 0.35),
+                (x1 + r + g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
+                (x0 - r - g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
+                (x1 + r + g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+                (x0 - r - g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+            ])
 
     # Flatten future extension-line coordinates for soft/hard avoidance
     fut_x_coords: list[float] = []
@@ -6387,13 +6483,13 @@ def _draw_cpk_symbol_badge(
                 fut_cnt += sum(1 for fx in fut_x_coords if bbox_c[0] - 0.55 * inv_s <= fx <= bbox_c[2] + 0.55 * inv_s)
             if bcx > part_bbox[2] or bcx < part_bbox[0]:
                 fut_cnt += sum(1 for fy in fut_y_coords if bbox_c[1] - 0.55 * inv_s <= fy <= bbox_c[3] + 0.55 * inv_s)
-        far_pen = 6e4 if gap_est_mm > 4.5 else 0.0
+        far_pen = 6e4 if gap_est_mm > 3.2 else 0.0
         pen = on_body * 1e7 + ov_cnt * 1e6 + seg_cnt * 8e5 + far_pen + fut_cnt * 4e4 + gap_est_mm * 120.0 + idx_c * 2.0
         if pen < best_pen:
             best_pen = pen
             chosen_center = (bcx, bcy)
             chosen_box = bbox_c
-        if on_body == 0 and ov_cnt == 0 and seg_cnt == 0 and fut_cnt == 0 and gap_est_mm <= 4.0:
+        if on_body == 0 and ov_cnt == 0 and seg_cnt == 0 and fut_cnt == 0 and gap_est_mm <= 2.5:
             break
 
     bcx, bcy = chosen_center
@@ -6951,6 +7047,11 @@ def _draw_approved_process_callouts(
                         hub_hit_s = sum(1 for s0, s1 in occ_segs if _segments_intersect_box(s0, s1, ep_box))
                         hub_hit_b = sum(1 for ob in occ_boxes if _boxes_overlap(ep_box, ob, pad=1.2 * inv_s))
                         over_len_pen = 5e4 if ldr_len > dir_max_ldr + 1e-3 else 0.0
+                        horiz_bloat_c = 0.0
+                        if pw_b >= 1.45 * ph_b:
+                            _hx_exc = max(0.0, cbox[2] - (pbox[2] + 18.0 * inv_s)) + max(0.0, (pbox[0] - 18.0 * inv_s) - cbox[0])
+                            if _hx_exc > 0.0:
+                                horiz_bloat_c = (_hx_exc / inv_s) * 45.0
                         pen = (
                             (0.0 if outside_ok else 1e7)
                             + ov_b * 2e6
@@ -6958,6 +7059,7 @@ def _draw_approved_process_callouts(
                             + cut_l * 2e6
                             + br_cut_l * 1.4e6
                             + hub_hit_s * 1.8e6
+                            + horiz_bloat_c
                             + hub_hit_b * 2.0e6
                             + wrong_hemi_c
                             + over_len_pen
@@ -7036,7 +7138,8 @@ def _draw_circular_diameter(
     ts_d = max(0.70, min(1.0, float(typo_scale)))
     txt_h = max(1.75, 2.6 * ts_d) * inv_s
     asz = max(1.35, 2.05 * ts_d) * inv_s
-    max_leader_model = 34.0 * inv_s
+    _is_dense_diam = (ts_d < 0.95) or (len(occupied_text_boxes) >= 8)
+    max_leader_model = (17.5 if _is_dense_diam else 34.0) * inv_s
     eff_dec = max(0, min(4, int(decimal_places))) if decimal_places is not None else 2
     override: dict[str, Any] = {
         "dimlfac": 1.0,
@@ -7086,8 +7189,8 @@ def _draw_circular_diameter(
     has_tol_d = (not is_reference) and (upper_dev is not None and lower_dev is not None)
     est_diam_w = _est_cad_text_width(cad_text, 2.0 * radius)
     land_len = max(
-        9.5 * inv_s,
-        min((24.0 if has_tol_d else 16.5) * inv_s, est_diam_w + (2.4 if has_tol_d else 1.8) * inv_s),
+        (8.0 if _is_dense_diam else 9.5) * inv_s,
+        min(((18.5 if _is_dense_diam else 24.0) if has_tol_d else (13.5 if _is_dense_diam else 16.5)) * inv_s, est_diam_w + (1.8 if _is_dense_diam else (2.4 if has_tol_d else 1.8)) * inv_s),
     )
 
     # R2-3: Dynamic outside-body leader budget so inner-hub diameters cleanly clear outer blades/housing!
@@ -7131,7 +7234,7 @@ def _draw_circular_diameter(
             angle_deltas.append(-k_d * 15.0)
     from .quality_audit import _segments_intersect_box
 
-    diam_rings_mm = (0.0, 3.8, 7.8, 12.2, 17.0, 22.5) if ts_d < 0.95 else (0.0, 5.5, 11.0, 16.5, 23.0, 30.0, 38.0)
+    diam_rings_mm = (0.0, 2.8, 5.8, 9.2, 13.0, 17.5) if _is_dense_diam else (0.0, 5.5, 11.0, 16.5, 23.0, 30.0, 38.0)
     # Ring-outer / angle-inner search: always pick a short compact leader at a clean nearby angle
     # instead of launching a 50 mm fly-away leader that doubles the viewport bounding box!
     for ring_idx, ring_mm in enumerate(diam_rings_mm):
@@ -7152,9 +7255,9 @@ def _draw_circular_diameter(
             if is_circ_view:
                 exit_d = max(exit_d, _ray_exit_dist_circle(mpoint, cos_a, sin_a, (pcx_p, pcy_p), r_outer_circ + 4.5 * inv_s))
             bot_extra = ((txt_h * (2.4 if upper_dev is not None else 1.9)) / max(abs(sin_a), 0.35)) if sin_a < -0.25 else 0.0
-            base_out_r = max(radius + (3.6 if ts_d < 0.95 else 4.5) * inv_s, radius + exit_d + 1.4 * inv_s + bot_extra)
+            base_out_r = max(radius + (2.6 if _is_dense_diam else 4.5) * inv_s, radius + exit_d + (1.0 if _is_dense_diam else 1.4) * inv_s + bot_extra)
             min_exit_any = _min_dist_to_exit_box(mpoint, padded_pbox)
-            dir_r_cap = radius + max((20.0 if ts_d < 0.95 else 32.0) * inv_s, min_exit_any + 9.0 * inv_s, exit_d + 9.0 * inv_s)
+            dir_r_cap = radius + max((15.0 if _is_dense_diam else 32.0) * inv_s, min_exit_any + (6.5 if _is_dense_diam else 9.0) * inv_s, exit_d + (6.5 if _is_dense_diam else 9.0) * inv_s)
             land_dir = 1.0 if cos_a >= 0 else -1.0
             out_r = base_out_r + ring_mm * inv_s
             if ring_idx > 0 and out_r > dir_r_cap + 6.0 * inv_s and best_fb is not None and best_fb[0] < 1e5:
@@ -7236,6 +7339,11 @@ def _draw_circular_diameter(
                     1 for s0, s1 in dim_segs if _segments_intersect_box(s0, s1, tbox)
                 )
                 over_cap_pen = 5e4 if out_r > dir_r_cap + 1e-3 else 0.0
+                horiz_exc_d = 0.0
+                if _is_dense_diam and pw_p >= 1.45 * ph_p:
+                    _hx_d = max(0.0, tbox[2] - (part_bbox[2] + 22.0 * inv_s)) + max(0.0, (part_bbox[0] - 22.0 * inv_s) - tbox[0])
+                    if _hx_d > 0.0:
+                        horiz_exc_d = (_hx_d / inv_s) * 42.0
                 if (
                     outside_ok
                     and wrong_hemi_pen == 0.0
@@ -7244,6 +7352,7 @@ def _draw_circular_diameter(
                     and tbox_hit_by_existing_line == 0
                     and self_cut == 0
                     and out_r <= dir_r_cap + 1e-3
+                    and horiz_exc_d == 0.0
                 ):
                     occupied_text_boxes.append(tbox)
                     dim_entity = dim.dimension
@@ -7260,6 +7369,7 @@ def _draw_circular_diameter(
                     + tbox_hit_by_existing_line * 1e6
                     + wrong_hemi_pen
                     + over_cap_pen
+                    + horiz_exc_d
                     + ((out_r - radius) / inv_s) * 0.8
                     + step_idx * 2.5
                     + ring_idx * 4.5
@@ -9558,11 +9668,53 @@ def render_v3_drawing(
     if spec_tables_avoid_box is not None:
         fixed_avoid_boxes.append(spec_tables_avoid_box)
 
+    def _build_fine_auto_scales(s_lo: float, s_hi: float) -> list[float]:
+        """Generate up to 4 descending clean 0.05-step engineering ratios strictly inside (s_lo, s_hi)."""
+        cands_05: list[float] = []
+        if s_hi <= 1.0 + 1e-6:
+            inv_lo = int(round((1.0 / s_hi) * 20)) + 1
+            inv_hi = int(round((1.0 / s_lo) * 20)) - 1
+            for k in range(inv_lo, inv_hi + 1):
+                sv = 20.0 / float(k)
+                if s_lo + 1e-4 < sv < s_hi - 1e-4:
+                    cands_05.append(sv)
+        else:
+            k_hi = int(round(s_hi * 20)) - 1
+            k_lo = int(round(s_lo * 20)) + 1
+            for k in range(k_hi, k_lo - 1, -1):
+                sv = float(k) / 20.0
+                if s_lo + 1e-4 < sv < s_hi - 1e-4:
+                    cands_05.append(sv)
+        cands_05.sort(reverse=True)
+        if len(cands_05) <= 4:
+            return cands_05
+        # Prefer clean 0.1-step ratios when available, always covering the upper/mid/lower band!
+        idxs = [0, len(cands_05) // 3, (2 * len(cands_05)) // 3, len(cands_05) - 1]
+        return [cands_05[i] for i in dict.fromkeys(idxs)]
+
     attempt_idx = scale_idx
     allow_detail_b = True
     rendered_iso_vp = False
+    failed_hi_scale: float | None = None
+    active_fine_scale: float | None = None
+    fine_scale_queue: list[float] = []
+    fine_refine_done = False
+
+    def _step_down_scale() -> None:
+        nonlocal attempt_idx, allow_detail_b, failed_hi_scale, active_fine_scale
+        if active_fine_scale is not None:
+            if fine_scale_queue:
+                active_fine_scale = fine_scale_queue.pop(0)
+            else:
+                active_fine_scale = None
+            allow_detail_b = True
+        else:
+            failed_hi_scale = STANDARD_SCALES[attempt_idx]
+            attempt_idx -= 1
+            allow_detail_b = True
+
     while attempt_idx >= 0:
-        paper_scale = STANDARD_SCALES[attempt_idx]
+        paper_scale = active_fine_scale if active_fine_scale is not None else STANDARD_SCALES[attempt_idx]
         use_fine_lw = (total_vis_edge_est >= 140) or (paper_scale <= 0.85 and len(view_order) >= 4)
         doc = _setup_v3_document(paper_scale, fine_lineweight=use_fine_lw)
         msp = doc.modelspace()
@@ -9597,7 +9749,8 @@ def render_v3_drawing(
             tan_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
             part_max_dim_v = max(pbox[2] - pbox[0], pbox[3] - pbox[1], 1.0)
             if active_sec_vd is not None:
-                h_spacing = max(0.85, min(2.4, part_max_dim_v / 34.0))
+                part_min_dim_v = max(min(pbox[2] - pbox[0], pbox[3] - pbox[1]), 1.0)
+                h_spacing = max(0.70, min(2.2, part_max_dim_v / 36.0, part_min_dim_v * 0.14))
                 h_groups = active_sec_vd.get("hatch_groups") or []
                 sec_excl_boxes = active_sec_vd.get("unhatched_shaft_bboxes") or ()
                 if len(h_groups) > 1:
@@ -9641,6 +9794,14 @@ def render_v3_drawing(
                         if v == "section"
                         else str(active_sec_vd.get("sec_proj_view") or "top")
                     )
+                    _ref_cl_sec = eff_alignment_plan.get("ref_centerline_counts_by_view")
+                    _ac_sec = float(eff_alignment_plan.get("alignment_confidence") or eff_alignment_plan.get("confidence") or 0.0)
+                    _skip_sec_cl = (
+                        _ac_sec >= 0.75
+                        and isinstance(_ref_cl_sec, Mapping)
+                        and (v in _ref_cl_sec)
+                        and int(_ref_cl_sec.get(v, 1)) == 0
+                    )
                     _draw_aag_centerlines(
                         msp,
                         cylinders,
@@ -9653,6 +9814,7 @@ def render_v3_drawing(
                         flip_y=bool(active_sec_vd.get("flip_vertical")),
                         canonical_frame=active_frame,
                         visible_edges=vd.get("visible") or (),
+                        skip_side_axes=_skip_sec_cl,
                     )
                 sec_core_vis = active_sec_vd.get("section_core_visible") or []
                 if sec_core_vis:
@@ -9703,9 +9865,17 @@ def render_v3_drawing(
                     canonical_frame=active_frame,
                     visible_edges=vd.get("visible") or (),
                     skip_side_axes=(
-                        part_family.upper() == "HEATPIPE_TUBE"
-                        and isinstance(analysis.get("tube_spine"), Mapping)
-                        and bool((analysis.get("tube_spine") or {}).get("spine_polyline_3d"))
+                        (
+                            part_family.upper() == "HEATPIPE_TUBE"
+                            and isinstance(analysis.get("tube_spine"), Mapping)
+                            and bool((analysis.get("tube_spine") or {}).get("spine_polyline_3d"))
+                        )
+                        or (
+                            float(eff_alignment_plan.get("alignment_confidence") or eff_alignment_plan.get("confidence") or 0.0) >= 0.75
+                            and isinstance(eff_alignment_plan.get("ref_centerline_counts_by_view"), Mapping)
+                            and (v in (eff_alignment_plan.get("ref_centerline_counts_by_view") or {}))
+                            and int((eff_alignment_plan.get("ref_centerline_counts_by_view") or {}).get(v, 1)) == 0
+                        )
                     ),
                 )
                 if section_view_data is not None and v == section_view_data.get("parent_view"):
@@ -9850,19 +10020,6 @@ def render_v3_drawing(
 
             rail_counts: dict[str, int] = {}
             occupied_dim_tracks: dict[str, list[tuple[float, float, float]]] = {}
-            v_linear_count_v = 0
-            h_linear_count_v = 0
-            for _sc_v, _ic_v in items_in:
-                _ac_v = (_ic_v.get("anchors_by_view") or {}).get(anchor_v_override or v_key) or {}
-                if rot90_v and _ac_v and not _ac_v.get("rotate_90_ccw"):
-                    _ac_v = _rot90_ccw_anchor(_ac_v)
-                if _ac_v.get("p1") and _ac_v.get("p2"):
-                    _adx_v = abs(float(_ac_v["p2"][0]) - float(_ac_v["p1"][0]))
-                    _ady_v = abs(float(_ac_v["p2"][1]) - float(_ac_v["p1"][1]))
-                    if _ady_v > 1.25 * _adx_v:
-                        v_linear_count_v += 1
-                    elif _adx_v > 1.25 * _ady_v:
-                        h_linear_count_v += 1
             circ_angle_idx = 0
             anchor_lookup_v = anchor_v_override or ((sec_proj_view or "top") if is_section_like else v_key)
 
@@ -9898,6 +10055,25 @@ def render_v3_drawing(
                         syn_anc["center"] = [qc_f[0], qc_f[1]]
                     return syn_anc, (rot90_v if is_section_like else False), (flip_y_v if is_section_like else False)
                 return None, False, False
+
+            # V5.5 Fix: count vertical & horizontal linear dims AFTER resolving section anchor_lookup_v & rot90_v!
+            v_linear_count_v = 0
+            h_linear_count_v = 0
+            for _sc_v, _ic_v in items_in:
+                _ac_v, _r90_cnt, _fy_cnt = _get_view_anchor(_ic_v)
+                if not isinstance(_ac_v, dict):
+                    continue
+                if _r90_cnt and not _ac_v.get("rotate_90_ccw"):
+                    _ac_v = _rot90_ccw_anchor(_ac_v)
+                if _fy_cnt:
+                    _ac_v = _flip_y_anchor(_ac_v)
+                if _ac_v.get("p1") and _ac_v.get("p2"):
+                    _adx_v = abs(float(_ac_v["p2"][0]) - float(_ac_v["p1"][0]))
+                    _ady_v = abs(float(_ac_v["p2"][1]) - float(_ac_v["p1"][1]))
+                    if _ady_v > 1.25 * _adx_v:
+                        v_linear_count_v += 1
+                    elif _adx_v > 1.25 * _ady_v:
+                        h_linear_count_v += 1
 
             v_span_max_ord = max(pbox_v[2] - pbox_v[0], pbox_v[3] - pbox_v[1], 1.0)
             narrow_diam_thresh = 18.0 / max(eff_scale_v, 0.05)
@@ -10542,8 +10718,8 @@ def render_v3_drawing(
                         pbox_v[3] + 3.5 * inv_s,
                     )
                     min_exit_r = _min_dist_to_exit_box(p_hit, padded_pbox_r)
-                    cand_ang_r = [pref_ang_r + d for d in (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0)]
-                    extra_steps_mm = (0.0, 4.0, 8.5, 13.5, 19.0, 25.0)
+                    cand_ang_r = [pref_ang_r + d for d in (0.0, 30.0, -30.0, 60.0, -60.0, 90.0, -90.0, 120.0, -120.0, 150.0, -150.0, 180.0, 15.0, -15.0, 45.0, -45.0, 75.0, -75.0, 105.0, -105.0, 135.0, -135.0, 165.0, -165.0)]
+                    extra_steps_mm = (0.0, 4.0, 8.5, 13.5, 19.0, 25.0, 31.0)
                     chosen_ex, chosen_ey, chosen_tx, chosen_land_dx = p_hit[0] + 7.0 * inv_s, p_hit[1] + 7.0 * inv_s, p_hit[0] + 7.8 * inv_s, txt_w + 1.6 * inv_s
                     chosen_cbox: tuple[float, float, float, float] | None = None
                     best_penalty = 1e18
@@ -10565,7 +10741,7 @@ def render_v3_drawing(
                             bot_extra_r = ((txt_h + 1.4 * inv_s) / max(abs(sin_r), 0.35)) if sin_r < -0.25 else 0.0
                             base_r_step = max(5.0 * inv_s, exit_d_r + 1.5 * inv_s + bot_extra_r)
                             dir_cap_r = max(32.0 * inv_s, min_exit_r + 11.0 * inv_s, exit_d_r + 11.0 * inv_s)
-                        s_dirs_r = (1.0, -1.0) if abs(cos_r) < 0.40 else ((1.0,) if cos_r >= 0.0 else (-1.0,))
+                        s_dirs_r = (1.0, -1.0) if abs(cos_r) < 0.65 else ((1.0,) if cos_r >= 0.0 else (-1.0,))
                         for s_dir in s_dirs_r:
                             c_land = s_dir * (txt_w + 1.6 * inv_s)
                             for s_i, ex_mm in enumerate(extra_steps_mm):
@@ -10592,11 +10768,12 @@ def render_v3_drawing(
                                 else:
                                     outside_r = _is_box_clear_of_part(cbox, pbox_v, inv_s, pad_mm=3.5)
                                 box_ov = sum(1 for ob in occupied_boxes if _boxes_overlap(cbox, ob, pad=1.1 * inv_s))
-                                lp_pad = 1.45 * inv_s
+                                lp_pad = 2.25 * inv_s
                                 ldr_cut = sum(
                                     1 for ob in occupied_boxes
-                                    if _segments_intersect_box(p_hit, ep, (ob[0] - lp_pad, ob[1] - lp_pad, ob[2] + lp_pad, ob[3] + lp_pad))
-                                    or _segments_intersect_box(ep, lp, (ob[0] - lp_pad, ob[1] - lp_pad, ob[2] + lp_pad, ob[3] + lp_pad))
+                                    for _px_l, _py_l in ((lp_pad + 0.14 * (ob[2] - ob[0]), lp_pad + 0.14 * (ob[3] - ob[1])),)
+                                    if _segments_intersect_box(p_hit, ep, (ob[0] - _px_l, ob[1] - _py_l, ob[2] + _px_l, ob[3] + _py_l))
+                                    or _segments_intersect_box(ep, lp, (ob[0] - _px_l, ob[1] - _py_l, ob[2] + _px_l, ob[3] + _py_l))
                                 )
                                 txt_hit = sum(1 for s0, s1 in occupied_dim_segs if _segments_intersect_box(s0, s1, cbox))
                                 over_r = 5e4 if step_m > dir_cap_r + 1e-3 else 0.0
@@ -10959,9 +11136,13 @@ def render_v3_drawing(
                     min_iso_scale = 1.0 / 3.0
                 else:
                     min_iso_scale = 0.40 if max_part_dim_iso < 250.0 else (0.20 if max_part_dim_iso < 450.0 else 0.05)
-                next_scale_cand = STANDARD_SCALES[attempt_idx - 1] if attempt_idx > 0 else 0.0
+                next_scale_cand = (
+                    STANDARD_SCALES[attempt_idx]
+                    if active_fine_scale is not None
+                    else (STANDARD_SCALES[attempt_idx - 1] if attempt_idx > 0 else 0.0)
+                )
                 if (not allow_fallback_scale) and next_scale_cand >= min_iso_scale - 1e-4:
-                    # Step down standard scale cleanly while staying strictly above readable scale floor!
+                    # Step down cleanly while staying strictly above readable scale floor!
                     return None
 
             res_p = _layout_viewports_smart(
@@ -11005,10 +11186,9 @@ def render_v3_drawing(
             return res_p
 
         vp_specs = _build_true_vp_specs()
-        packed = _pack_specs(vp_specs, allow_fallback_scale=(attempt_idx == 0))
+        packed = _pack_specs(vp_specs, allow_fallback_scale=(attempt_idx == 0 and active_fine_scale is None))
         if packed is None:
-            attempt_idx -= 1
-            allow_detail_b = True
+            _step_down_scale()
             continue
 
         layout_name, paper_centers = packed
@@ -11192,11 +11372,10 @@ def render_v3_drawing(
                     detail_vp["label"] = f"DETAIL B ({format_standard_scale(eff_det_s)})"
                     detail_vp["model_center"] = (0.5 * (dx0 + dx1), 0.5 * (dy0 + dy1))
                     detail_vp["paper_size"] = (min(bay_w, tot_mw * eff_det_s), min(bay_h, tot_mh * eff_det_s))
-            if not _all_vps_valid(vp_specs + [detail_vp], include_notes=(attempt_idx > 0)):
+            if not _all_vps_valid(vp_specs + [detail_vp], include_notes=(attempt_idx > 0 or active_fine_scale is not None)):
                 # Expanding parent VP for DETAIL B callout bumped REVISIONS/TITLE_BLOCK/neighbor: step down scale!
-                if attempt_idx > 0:
-                    attempt_idx -= 1
-                    allow_detail_b = True
+                if attempt_idx > 0 or active_fine_scale is not None:
+                    _step_down_scale()
                     continue
             vp_specs.append(detail_vp)
         elif detail_plan and detail_plan.get("routed_items") and routed_detail_pv in view_offsets:
@@ -11206,10 +11385,27 @@ def render_v3_drawing(
             continue
 
         _is_il_strat = str(final_layout_strategy or "").endswith("_INTERLOCK")
-        if not _all_vps_valid(vp_specs, include_notes=(attempt_idx > 0), allow_interlock=_is_il_strat) and attempt_idx > 0:
-            attempt_idx -= 1
-            allow_detail_b = True
+        if not _all_vps_valid(vp_specs, include_notes=(attempt_idx > 0 or active_fine_scale is not None), allow_interlock=_is_il_strat) and (attempt_idx > 0 or active_fine_scale is not None):
+            _step_down_scale()
             continue
+
+        # V5.5 Continuous Auto-Scale Maximizer:
+        # When a complex/multi-view part stepped down from failed_hi_scale to a passing lower standard scale,
+        # probe up to 4 descending clean 0.05-step intermediate ratios in (paper_scale, failed_hi_scale)
+        # to maximize usable A3 area with zero collisions!
+        if (
+            active_fine_scale is None
+            and (not fine_refine_done)
+            and failed_hi_scale is not None
+            and (len(view_order) >= 4 or total_vis_edge_est >= 120)
+            and (0.25 <= paper_scale <= 1.75)
+        ):
+            fine_refine_done = True
+            fine_scale_queue = _build_fine_auto_scales(paper_scale, failed_hi_scale)
+            if fine_scale_queue:
+                active_fine_scale = fine_scale_queue.pop(0)
+                allow_detail_b = True
+                continue
 
         # V5.2 Sprint C3: Place un-dimensioned 3D ISO VIEW into the largest collision-free A3 corner bay
         # at independent scale <= paper_scale so it NEVER shrinks or crowds the orthographic cross!
