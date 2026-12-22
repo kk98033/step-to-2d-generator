@@ -4,7 +4,8 @@ import {
   ChevronRight, ChevronDown, AlertTriangle, BookOpen, ArrowLeft, 
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
   Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw, RefreshCw,
-  Cpu, Database, ExternalLink, FlaskConical, Activity, Upload, X, UserRound, ShieldCheck
+  Cpu, Database, ExternalLink, FlaskConical, Activity, Upload, X, UserRound, ShieldCheck,
+  Pencil, Check, Eye
 } from 'lucide-react';
 import axios from 'axios';
 import { AnalysisCache } from './analysisCache';
@@ -690,6 +691,34 @@ function WorkspaceApp({
   const [uploadMode, setUploadMode] = useState<'single' | 'diff'>('single');
   
   const [file, setFile] = useState<globalThis.File | null>(null);
+  const [uploadDisplayName, setUploadDisplayName] = useState<string>('');
+  const [duplicateUploadModal, setDuplicateUploadModal] = useState<{
+    existing: { id: string; name: string; source_filename?: string; created_at?: string };
+    message: string;
+  } | null>(null);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [editingModelName, setEditingModelName] = useState<string>('');
+  const [modelActionBusyId, setModelActionBusyId] = useState<string | null>(null);
+  const [modelActionError, setModelActionError] = useState<string | null>(null);
+  const [thumbBrokenIds, setThumbBrokenIds] = useState<Record<string, boolean>>({});
+  const [previewThumbModal, setPreviewThumbModal] = useState<{ name: string; url: string } | null>(null);
+  const [deleteModelModal, setDeleteModelModal] = useState<{
+    model: { id: string; name: string };
+    loadingImpact: boolean;
+    impact: {
+      personal_snapshots: number;
+      company_snapshots: number;
+      personal_cases: number;
+      render_history: number;
+      legacy_artifacts: number;
+      total_ref_records: number;
+      has_db_records: boolean;
+      can_delete_company_db: boolean;
+    } | null;
+    deleteDbRecords: boolean;
+    includeCompanyDb: boolean;
+    deleting: boolean;
+  } | null>(null);
   const [fileOld, setFileOld] = useState<globalThis.File | null>(null);
   const [fileNew, setFileNew] = useState<globalThis.File | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
@@ -2145,13 +2174,22 @@ function WorkspaceApp({
     } finally { setIsOpeningAnnotationResult(false); }
   };
 
-  const handleUpload = async () => {
+  const handleUpload = async (allowDuplicate = false) => {
     if (!file) return;
+    setDuplicateUploadModal(null);
+    setModelActionError(null);
     setStatus('uploading');
     const formData = new FormData();
     formData.append('file', file);
+    if (uploadDisplayName.trim()) {
+      formData.append('display_name', uploadDisplayName.trim());
+    }
+    if (allowDuplicate) {
+      formData.append('allow_duplicate', 'true');
+    }
     try {
       const res = await axios.post(`${API_BASE}/api/upload`, formData);
+      setUploadDisplayName('');
       setJobId(res.data.job_id);
       setQueuePosition(res.data.queue_position || 0);
       setActiveJobFilename(file.name);
@@ -2159,7 +2197,16 @@ function WorkspaceApp({
       setStatus('processing');
     } catch (err: any) {
       console.error(err);
-      const activeJob = err?.response?.data?.detail?.job;
+      const detail = err?.response?.data?.detail;
+      if (err?.response?.status === 409 && detail?.code === 'DUPLICATE_MODEL' && detail?.existing_model) {
+        setStatus('idle');
+        setDuplicateUploadModal({
+          existing: detail.existing_model,
+          message: detail.message || '系統中已存在完全相同的模型檔案',
+        });
+        return;
+      }
+      const activeJob = detail?.job;
       if (activeJob?.job_id) {
         setJobId(activeJob.job_id);
         setProgress(activeJob.progress || { current: 0, total: 0 });
@@ -2171,7 +2218,93 @@ function WorkspaceApp({
         return;
       }
       setStatus('error');
-      setProgressMsg(`上傳失敗: ${err?.response?.data?.detail?.message || err?.response?.data?.detail || err.message || String(err)}`);
+      setProgressMsg(`上傳失敗: ${detail?.message || detail || err.message || String(err)}`);
+    }
+  };
+
+  const refreshModelsList = async () => {
+    try {
+      const res = await axios.get(`${API_BASE}/api/models`);
+      setExistingModels(res.data.models || []);
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleConfirmRenameModel = async (modelId: string) => {
+    const clean = editingModelName.trim();
+    if (!clean) {
+      setModelActionError('模型名稱不可為空');
+      return;
+    }
+    setModelActionBusyId(modelId);
+    setModelActionError(null);
+    try {
+      await axios.patch(`${API_BASE}/api/models/${encodeURIComponent(modelId)}`, {
+        display_name: clean,
+      });
+      setExistingModels((prev) =>
+        prev.map((item) => (item.id === modelId ? { ...item, name: clean, display_name: clean } : item)),
+      );
+      setEditingModelId(null);
+      setEditingModelName('');
+    } catch (err: any) {
+      setModelActionError(err?.response?.data?.detail || err?.message || '修改模型名稱失敗');
+    } finally {
+      setModelActionBusyId(null);
+    }
+  };
+
+  const openDeleteModelDialog = async (model: { id: string; name: string }) => {
+    setModelActionError(null);
+    setDeleteModelModal({
+      model,
+      loadingImpact: true,
+      impact: null,
+      deleteDbRecords: false,
+      includeCompanyDb: false,
+      deleting: false,
+    });
+    try {
+      const res = await axios.get(`${API_BASE}/api/models/${encodeURIComponent(model.id)}/db-impact`);
+      const impact = res.data;
+      setDeleteModelModal((prev) =>
+        prev && prev.model.id === model.id
+          ? {
+              ...prev,
+              loadingImpact: false,
+              impact,
+              deleteDbRecords: false,
+              includeCompanyDb: false,
+            }
+          : prev,
+      );
+    } catch (err: any) {
+      setDeleteModelModal((prev) =>
+        prev && prev.model.id === model.id ? { ...prev, loadingImpact: false } : prev,
+      );
+      setModelActionError(err?.response?.data?.detail || '查詢資料庫關聯紀錄失敗，仍可刪除首頁模型檔');
+    }
+  };
+
+  const handleConfirmDeleteModel = async () => {
+    if (!deleteModelModal || deleteModelModal.deleting) return;
+    const { model, deleteDbRecords, includeCompanyDb } = deleteModelModal;
+    setDeleteModelModal((prev) => (prev ? { ...prev, deleting: true } : null));
+    setModelActionError(null);
+    try {
+      await axios.delete(`${API_BASE}/api/models/${encodeURIComponent(model.id)}`, {
+        params: {
+          delete_db_records: deleteDbRecords,
+          include_company_db: deleteDbRecords && includeCompanyDb,
+        },
+      });
+      setExistingModels((prev) => prev.filter((item) => item.id !== model.id));
+      setDeleteModelModal(null);
+      void refreshModelsList();
+    } catch (err: any) {
+      setModelActionError(err?.response?.data?.detail || err?.message || '刪除模型失敗');
+      setDeleteModelModal((prev) => (prev ? { ...prev, deleting: false } : null));
     }
   };
 
@@ -2277,8 +2410,19 @@ function WorkspaceApp({
           {uploadMode === 'single' ? (
             <>
               <p style={{ color: '#999', marginBottom: 32 }}>上傳 STEP 組合件模型，自動產出 2D 工程圖</p>
-              <label style={{ display: 'block', width: '100%', border: '2px dashed #333', borderRadius: 8, padding: 32, cursor: 'pointer', marginBottom: 16, transition: 'border-color 0.2s' }}>
-                <input type="file" style={{ display: 'none' }} accept=".stp,.step" onChange={(e) => setFile(e.target.files?.[0] || null)} />
+              <label style={{ display: 'block', width: '100%', border: '2px dashed #333', borderRadius: 8, padding: 28, cursor: 'pointer', marginBottom: 12, transition: 'border-color 0.2s', boxSizing: 'border-box' }}>
+                <input
+                  type="file"
+                  style={{ display: 'none' }}
+                  accept=".stp,.step"
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0] || null;
+                    setFile(picked);
+                    if (picked && !uploadDisplayName.trim()) {
+                      setUploadDisplayName(picked.name.replace(/\.(stp|step)$/i, ''));
+                    }
+                  }}
+                />
                 {file ? (
                   <span style={{ color: '#fff', fontWeight: 500 }}>{file.name}</span>
                 ) : (
@@ -2286,10 +2430,35 @@ function WorkspaceApp({
                 )}
               </label>
 
+              {file && (
+                <div style={{ textAlign: 'left', marginBottom: 14 }}>
+                  <label style={{ display: 'block', fontSize: 11, color: '#a3a3a3', marginBottom: 5 }}>
+                    自訂模型與圖面名稱（選填，預設使用檔名）
+                  </label>
+                  <input
+                    type="text"
+                    value={uploadDisplayName}
+                    onChange={(e) => setUploadDisplayName(e.target.value)}
+                    placeholder={file.name.replace(/\.(stp|step)$/i, '')}
+                    maxLength={200}
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: '#171717',
+                      border: '1px solid #404040',
+                      color: '#f5f5f5',
+                      fontSize: 13,
+                    }}
+                  />
+                </div>
+              )}
+
               <button
-                onClick={handleUpload}
+                onClick={() => handleUpload(false)}
                 disabled={!file}
-                style={{ width: '100%', background: file ? '#3B82F6' : '#333', color: '#fff', fontWeight: 500, padding: '12px 0', borderRadius: 8, border: 'none', cursor: file ? 'pointer' : 'not-allowed', fontSize: 15, marginBottom: 24 }}
+                style={{ width: '100%', background: file ? '#2563eb' : '#333', color: '#fff', fontWeight: 500, padding: '12px 0', borderRadius: 8, border: 'none', cursor: file ? 'pointer' : 'not-allowed', fontSize: 15, marginBottom: 24 }}
               >
                 上傳並處理新模型
               </button>
@@ -2321,21 +2490,349 @@ function WorkspaceApp({
           )}
 
           {existingModels.length > 0 && (
-            <div style={{ textAlign: 'left', borderTop: '1px solid #262626', paddingTop: 24 }}>
-              <h3 style={{ fontSize: 12, fontWeight: 600, color: '#666', marginBottom: 12, textTransform: 'uppercase', letterSpacing: 1 }}>直接載入已轉換的模型</h3>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 200, overflowY: 'auto' }}>
-                {existingModels.map((m: any) => (
-                  <button
-                    key={m.id}
-                    onClick={() => loadExistingModel(m.id)}
-                    style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left', padding: 12, borderRadius: 8, background: '#222', border: 'none', color: '#ccc', cursor: 'pointer', fontSize: 14 }}
-                    onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}
-                    onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#222'; }}
-                  >
-                    <Folder color="#60a5fa" size={18} />
-                    <span>{m.name}</span>
+            <div style={{ textAlign: 'left', borderTop: '1px solid #262626', paddingTop: 20 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                <h3 style={{ fontSize: 12, fontWeight: 600, color: '#a3a3a3', margin: 0, textTransform: 'uppercase', letterSpacing: 1 }}>
+                  直接載入已轉換的模型（{existingModels.length}）
+                </h3>
+              </div>
+              {modelActionError && (
+                <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 6, background: '#2a1717', border: '1px solid #7f1d1d', color: '#fca5a5', fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>{modelActionError}</span>
+                  <button type="button" onClick={() => setModelActionError(null)} style={{ background: 'none', border: 'none', color: '#fca5a5', cursor: 'pointer', padding: 0 }}>
+                    <X size={13} />
                   </button>
-                ))}
+                </div>
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto', paddingRight: 2 }}>
+                {existingModels.map((m: any) => {
+                  const isEditing = editingModelId === m.id;
+                  const isBusy = modelActionBusyId === m.id;
+                  const thumbUrl = m.thumbnail_url ? `${API_BASE}${m.thumbnail_url}` : '';
+                  const thumbBroken = Boolean(thumbBrokenIds[m.id]);
+                  return (
+                    <div
+                      key={m.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        padding: 8,
+                        borderRadius: 6,
+                        background: '#1c1c1c',
+                        border: '1px solid #2e2e2e',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        title={thumbBroken ? '開啟模型' : '預覽模型外觀縮圖'}
+                        onClick={() => {
+                          if (!thumbBroken && thumbUrl) {
+                            setPreviewThumbModal({ name: m.name, url: thumbUrl });
+                          } else {
+                            loadExistingModel(m.id);
+                          }
+                        }}
+                        style={{
+                          width: 72,
+                          height: 50,
+                          borderRadius: 4,
+                          overflow: 'hidden',
+                          background: '#14171c',
+                          border: '1px solid #333333',
+                          padding: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {thumbUrl && !thumbBroken ? (
+                          <img
+                            src={thumbUrl}
+                            alt={m.name}
+                            loading="lazy"
+                            onError={() => setThumbBrokenIds((prev) => ({ ...prev, [m.id]: true }))}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        ) : (
+                          <Folder color="#60a5fa" size={18} />
+                        )}
+                      </button>
+
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {isEditing ? (
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingModelName}
+                              onChange={(e) => setEditingModelName(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') handleConfirmRenameModel(m.id);
+                                if (e.key === 'Escape') {
+                                  setEditingModelId(null);
+                                  setEditingModelName('');
+                                }
+                              }}
+                              maxLength={200}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                padding: '5px 8px',
+                                borderRadius: 4,
+                                background: '#171717',
+                                border: '1px solid #2563eb',
+                                color: '#ffffff',
+                                fontSize: 13,
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleConfirmRenameModel(m.id)}
+                              title="儲存名稱"
+                              style={{ padding: '5px 7px', borderRadius: 4, background: '#2563eb', border: 'none', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                            >
+                              <Check size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => {
+                                setEditingModelId(null);
+                                setEditingModelName('');
+                              }}
+                              title="取消"
+                              style={{ padding: '5px 7px', borderRadius: 4, background: '#262626', border: '1px solid #404040', color: '#d4d4d4', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => loadExistingModel(m.id)}
+                            style={{
+                              width: '100%',
+                              textAlign: 'left',
+                              background: 'transparent',
+                              border: 'none',
+                              padding: '2px 0',
+                              cursor: 'pointer',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 2,
+                              minWidth: 0,
+                            }}
+                          >
+                            <span style={{ color: '#f5f5f5', fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {m.name}
+                            </span>
+                            <span style={{ color: '#737373', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {m.source_filename || m.raw_name || m.id}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+
+                      {!isEditing && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {!thumbBroken && thumbUrl && (
+                            <button
+                              type="button"
+                              title="放大預覽縮圖"
+                              onClick={() => setPreviewThumbModal({ name: m.name, url: thumbUrl })}
+                              style={{ padding: 6, borderRadius: 4, background: '#262626', border: '1px solid #333333', color: '#a3a3a3', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                            >
+                              <Eye size={13} />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            title="修改模型名稱"
+                            onClick={() => {
+                              setEditingModelId(m.id);
+                              setEditingModelName(m.name || '');
+                              setModelActionError(null);
+                            }}
+                            style={{ padding: 6, borderRadius: 4, background: '#262626', border: '1px solid #333333', color: '#d4d4d4', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            title="刪除模型"
+                            onClick={() => openDeleteModelDialog({ id: m.id, name: m.name })}
+                            style={{ padding: 6, borderRadius: 4, background: '#262626', border: '1px solid #3f2222', color: '#f87171', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Duplicate Upload Confirmation Modal */}
+          {duplicateUploadModal && (
+            <div style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+              <div style={{ width: '100%', maxWidth: 440, background: '#171717', border: '1px solid #333333', borderRadius: 8, padding: 20, textAlign: 'left', color: '#e5e5e5' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                  <AlertTriangle size={18} color="#f59e0b" />
+                  <h4 style={{ margin: 0, fontSize: 15, color: '#ffffff' }}>偵測到重複模型</h4>
+                </div>
+                <p style={{ margin: '0 0 12px', fontSize: 13, color: '#d4d4d4', lineHeight: 1.55 }}>
+                  {duplicateUploadModal.message}。直接開啟既有模型可避免重複運算與浪費空間。
+                </p>
+                <div style={{ padding: '8px 10px', borderRadius: 4, background: '#262626', border: '1px solid #333333', fontSize: 12, color: '#a3a3a3', marginBottom: 16 }}>
+                  既有模型：<strong style={{ color: '#f5f5f5' }}>{duplicateUploadModal.existing.name}</strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicateUploadModal(null)}
+                    style={{ padding: '7px 12px', borderRadius: 4, background: '#262626', border: '1px solid #404040', color: '#d4d4d4', fontSize: 12, cursor: 'pointer' }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpload(true)}
+                    style={{ padding: '7px 12px', borderRadius: 4, background: '#262626', border: '1px solid #525252', color: '#f5f5f5', fontSize: 12, cursor: 'pointer' }}
+                  >
+                    仍另存為新副本
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = duplicateUploadModal.existing.id;
+                      setDuplicateUploadModal(null);
+                      setFile(null);
+                      setUploadDisplayName('');
+                      void loadExistingModel(targetId);
+                    }}
+                    style={{ padding: '7px 14px', borderRadius: 4, background: '#2563eb', border: 'none', color: '#ffffff', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+                  >
+                    直接開啟既有模型
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Model Delete + DB Impact Modal */}
+          {deleteModelModal && (
+            <div style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+              <div style={{ width: '100%', maxWidth: 460, background: '#171717', border: '1px solid #333333', borderRadius: 8, padding: 20, textAlign: 'left', color: '#e5e5e5' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                  <Trash2 size={18} color="#f87171" />
+                  <h4 style={{ margin: 0, fontSize: 15, color: '#ffffff' }}>刪除模型確認</h4>
+                </div>
+                <p style={{ margin: '0 0 12px', fontSize: 13, color: '#d4d4d4', lineHeight: 1.55 }}>
+                  確定要從首頁刪除模型 <strong style={{ color: '#ffffff' }}>{deleteModelModal.model.name}</strong> 嗎？此操作將移除模型輸出與上傳檔案且無法復原。
+                </p>
+
+                {deleteModelModal.loadingImpact ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '10px 12px', borderRadius: 4, background: '#262626', fontSize: 12, color: '#a3a3a3', marginBottom: 14 }}>
+                    <Loader2 size={14} className="animate-spin" color="#60a5fa" />
+                    <span>正在檢查資料庫中是否已有此模型的儲存紀錄...</span>
+                  </div>
+                ) : deleteModelModal.impact?.has_db_records ? (
+                  <div style={{ padding: '10px 12px', borderRadius: 4, background: '#202020', border: '1px solid #333333', marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, color: '#fbbf24', fontWeight: 600 }}>
+                      偵測到資料庫中存有此模型的相關紀錄：
+                    </div>
+                    <div style={{ fontSize: 12, color: '#d4d4d4', lineHeight: 1.6 }}>
+                      {deleteModelModal.impact.personal_snapshots > 0 && <div>· 個人／客戶參考庫圖面：{deleteModelModal.impact.personal_snapshots} 筆</div>}
+                      {deleteModelModal.impact.personal_cases > 0 && <div>· 個人公差學習案例：{deleteModelModal.impact.personal_cases} 筆</div>}
+                      {deleteModelModal.impact.render_history > 0 && <div>· 出圖歷史快取紀錄：{deleteModelModal.impact.render_history} 筆</div>}
+                      {deleteModelModal.impact.company_snapshots > 0 && <div>· 公司共用參考庫圖面：{deleteModelModal.impact.company_snapshots} 筆</div>}
+                    </div>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#f5f5f5', cursor: 'pointer', paddingTop: 4 }}>
+                      <input
+                        type="checkbox"
+                        checked={deleteModelModal.deleteDbRecords}
+                        onChange={(e) =>
+                          setDeleteModelModal((prev) => (prev ? { ...prev, deleteDbRecords: e.target.checked } : null))
+                        }
+                      />
+                      <span>同時刪除資料庫中此模型的儲存紀錄（預設保留供未來參考）</span>
+                    </label>
+                    {deleteModelModal.deleteDbRecords && deleteModelModal.impact.company_snapshots > 0 && (
+                      deleteModelModal.impact.can_delete_company_db ? (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#fca5a5', cursor: 'pointer', paddingLeft: 20 }}>
+                          <input
+                            type="checkbox"
+                            checked={deleteModelModal.includeCompanyDb}
+                            onChange={(e) =>
+                              setDeleteModelModal((prev) => (prev ? { ...prev, includeCompanyDb: e.target.checked } : null))
+                            }
+                          />
+                          <span>連同公司共用參考庫紀錄一併刪除（管理員權限）</span>
+                        </label>
+                      ) : (
+                        <div style={{ fontSize: 11, color: '#a3a3a3', paddingLeft: 20 }}>
+                          註：公司共用參考庫紀錄受保護，將維持保留。
+                        </div>
+                      )
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ padding: '8px 10px', borderRadius: 4, background: '#262626', fontSize: 12, color: '#a3a3a3', marginBottom: 14 }}>
+                    資料庫中未發現此模型的額外儲存紀錄。
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                  <button
+                    type="button"
+                    disabled={deleteModelModal.deleting}
+                    onClick={() => setDeleteModelModal(null)}
+                    style={{ padding: '7px 12px', borderRadius: 4, background: '#262626', border: '1px solid #404040', color: '#d4d4d4', fontSize: 12, cursor: 'pointer' }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteModelModal.loadingImpact || deleteModelModal.deleting}
+                    onClick={handleConfirmDeleteModel}
+                    style={{ padding: '7px 14px', borderRadius: 4, background: '#b91c1c', border: 'none', color: '#ffffff', fontSize: 12, fontWeight: 600, cursor: 'pointer', opacity: deleteModelModal.deleting ? 0.65 : 1 }}
+                  >
+                    {deleteModelModal.deleting ? '刪除中...' : '確認刪除'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Thumbnail Enlarged Preview Modal */}
+          {previewThumbModal && (
+            <div
+              onClick={() => setPreviewThumbModal(null)}
+              style={{ position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(0,0,0,0.78)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{ background: '#171717', border: '1px solid #333333', borderRadius: 8, padding: 14, maxWidth: 520, width: '100%' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <strong style={{ fontSize: 13, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {previewThumbModal.name}
+                  </strong>
+                  <button type="button" onClick={() => setPreviewThumbModal(null)} style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer' }}>
+                    <X size={15} />
+                  </button>
+                </div>
+                <img
+                  src={previewThumbModal.url}
+                  alt={previewThumbModal.name}
+                  style={{ width: '100%', borderRadius: 4, border: '1px solid #262626', display: 'block', background: '#14171c' }}
+                />
               </div>
             </div>
           )}
@@ -2553,7 +3050,7 @@ function WorkspaceApp({
   const distinctPartKeys = Object.keys(partsMap).filter((k) => !isFullAssemblyPartId(k));
   const isMultiPartAssembly = distinctPartKeys.length > 1;
   const isFullAssemblySelected = isFullAssemblyPartId(selectedPart);
-  const fullAssemblyDisplayName = results?.tree?.name || results?.model_id || 'Assembly';
+  const fullAssemblyDisplayName = results?.display_name || results?.tree?.name || results?.model_id || 'Assembly';
   const handleSelectFullAssembly = (options?: { force?: boolean }) => {
     if (isAnyV3RenderLocked && !options?.force) return;
     setSelectedPart(FULL_ASSEMBLY_PART_ID);
@@ -2725,7 +3222,7 @@ function WorkspaceApp({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Layers size={15} color="#2563eb" />
                 <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                  智慧特徵標註 · V5.7 AAG 引擎（最新版）
+                  智慧特徵標註 · V5.8 AAG 引擎（最新版）
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -2761,7 +3258,7 @@ function WorkspaceApp({
             <V3AagWorkbenchPanel
               modelId={results?.model_id || results?.output_dir || jobId || ''}
               partId={selectedPart || ''}
-              partName={isFullAssemblySelected ? (results?.tree?.name || results?.model_id || 'FULL_ASSEMBLY') : (selectedPart || '')}
+              partName={isFullAssemblySelected ? fullAssemblyDisplayName : (selectedPart || '')}
               isAdmin={user.role === 'ADMIN'}
               candidateEngine={candidateEngine}
               onSelectEngine={(eid) => {

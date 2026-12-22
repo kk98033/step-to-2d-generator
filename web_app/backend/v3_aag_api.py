@@ -823,6 +823,20 @@ def _run_async_v3_analysis_job(
         _prune_terminal_v3_analysis_jobs()
 
 
+def _sanitize_analysis_for_role(result: Dict[str, Any], is_admin: bool) -> Dict[str, Any]:
+    """Strip personal drafter names (`drawn_by`) from non-admin API responses."""
+    if is_admin or not isinstance(result, dict):
+        return result
+    cleaned = dict(result)
+    sim = result.get("similar_drawings")
+    if isinstance(sim, list):
+        cleaned["similar_drawings"] = [
+            {k: v for k, v in item.items() if k != "drawn_by"} if isinstance(item, dict) else item
+            for item in sim
+        ]
+    return cleaned
+
+
 @router.post("/analyse/jobs")
 def submit_v3_analyse_job(
     body: Dict[str, Any] = Body(...),
@@ -848,12 +862,13 @@ def submit_v3_analyse_job(
             force_refresh=force_refresh,
         )
         assembly_hint = _compute_assembly_hint(result, part_id, svc)
+        safe_result = _sanitize_analysis_for_role(result, bool(getattr(current_user, "is_admin", False)))
         profile = svc.store.get_profile(current_user.id)
         return {
             "engine_id": ENGINE_ID,
             "model_id": model_id,
             "part_id": part_id,
-            **result,
+            **safe_result,
             "profile_preferences": {
                 "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
                 "default_render_theme": profile.get("default_render_theme", "dark"),
@@ -1111,12 +1126,13 @@ def analyse_part_v3(
         fn=_work,
     )
     assembly_hint = _compute_assembly_hint(result, part_id, svc)
+    safe_result = _sanitize_analysis_for_role(result, bool(getattr(current_user, "is_admin", False)))
     profile = svc.store.get_profile(current_user.id)
     return {
         "engine_id": ENGINE_ID,
         "model_id": model_id,
         "part_id": part_id,
-        **result,
+        **safe_result,
         "profile_preferences": {
             "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
             "default_render_theme": profile.get("default_render_theme", "dark"),
@@ -1440,7 +1456,8 @@ def _execute_v3_render_payload(
 
     files_urls: Dict[str, str] = {}
     for key, fname in (
-        ("dxf", "v3_multiview.dxf"),
+        ("dxf_paperspace", "v3_multiview.dxf"),
+        ("dxf_modelspace", "v3_multiview_modelspace.dxf"),
         ("svg", "v3_multiview.svg"),
         ("svg_dark", "v3_multiview_dark.svg"),
         ("svg_light", "v3_multiview_light.svg"),
@@ -1452,6 +1469,11 @@ def _execute_v3_render_payload(
         fp = out_dir / fname
         if fp.is_file():
             files_urls[key] = _file_url_from_output(bridge, fp)
+    # Default DXF download serves the AutoCAD Model+Paper unified sheet (falls back to PaperSpace)
+    if files_urls.get("dxf_modelspace"):
+        files_urls["dxf"] = files_urls["dxf_modelspace"]
+    elif files_urls.get("dxf_paperspace"):
+        files_urls["dxf"] = files_urls["dxf_paperspace"]
 
     eff_theme = str(res.get("render_theme") or params["render_theme"])
     rendered_views = list(res.get("rendered_views") or res.get("views") or [])

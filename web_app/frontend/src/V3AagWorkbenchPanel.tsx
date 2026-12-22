@@ -1451,6 +1451,7 @@ function V4DrawingViewport2D({
             <a
               href={result.files.dxf}
               download
+              title="下載 AutoCAD 雙空間標準 DXF（Model 與配置頁籤皆為完整 A3 圖面）"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -1466,6 +1467,28 @@ function V4DrawingViewport2D({
             >
               <Download size={13} />
               <span>下載 DXF</span>
+            </a>
+          )}
+          {result.files.dxf_paperspace && result.files.dxf_paperspace !== result.files.dxf && (
+            <a
+              href={result.files.dxf_paperspace}
+              download
+              title="下載傳統多視埠配置分頁版 DXF（AutoCAD Paper Space $TILEMODE=0）"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '5px 8px',
+                background: '#262626',
+                border: '1px solid #404040',
+                borderRadius: 4,
+                color: '#d4d4d4',
+                textDecoration: 'none',
+                fontSize: 11,
+              }}
+            >
+              <Download size={12} />
+              <span>配置版 DXF</span>
             </a>
           )}
           {result.files.pdf && (
@@ -1803,6 +1826,13 @@ export function V3AagWorkbenchPanel({
   simplifiedViewsRef.current = simplifiedViews;
   const partNameRef = useRef(partName);
   partNameRef.current = partName;
+  const [customDrawingTitle, setCustomDrawingTitle] = useState<string>(partName || partId);
+  const customDrawingTitleRef = useRef(customDrawingTitle);
+  customDrawingTitleRef.current = customDrawingTitle;
+
+  useEffect(() => {
+    setCustomDrawingTitle(partName || partId);
+  }, [modelId, partId, partName]);
 
   const triggerFullAssemblySwitch = useCallback((force = false) => {
     if (onSwitchToFullAssemblyRef.current) {
@@ -2166,7 +2196,7 @@ export function V3AagWorkbenchPanel({
         } else {
           res = await analyseV3PartQueued(modelId, partId, selectedCustomerId || null, {
             force_refresh: forceRefresh,
-            part_name: partNameRef.current || partId,
+            part_name: (customDrawingTitleRef.current || partNameRef.current || partId).trim() || partId,
             signal: controller.signal,
             onJobUpdate: (job) => {
               if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
@@ -2530,7 +2560,7 @@ export function V3AagWorkbenchPanel({
             {
               model_id: modelId,
               part_id: partId,
-              part_name: partNameRef.current || partId,
+              part_name: (customDrawingTitleRef.current || partNameRef.current || partId).trim() || partId,
               selections,
               customer_id: selectedCustomerId || null,
               material_process: finalMaterialProcess,
@@ -3071,7 +3101,7 @@ export function V3AagWorkbenchPanel({
         {
           model_id: modelId,
           part_id: partId,
-          part_name: partName || partId,
+          part_name: (customDrawingTitle || partName || partId).trim() || partId,
           selections,
           customer_id: selectedCustomerId || null,
           material_process: materialProcess,
@@ -3159,7 +3189,7 @@ export function V3AagWorkbenchPanel({
       const saved = await saveV3ToReferenceDb({
         model_id: modelId,
         part_id: partId,
-        part_name: partName || partId,
+        part_name: (customDrawingTitle || partName || partId).trim() || partId,
         selections: selections.length > 0 ? selections : undefined,
         target_db: saveRefTargetDb,
         customer_id: saveRefTargetDb === 'customer' ? (saveRefCustomerId || null) : null,
@@ -4081,6 +4111,19 @@ export function V3AagWorkbenchPanel({
                 )}
               </div>
 
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, gridColumn: '1 / -1' }}>
+                <span style={{ fontSize: 10, color: '#a3a3a3' }}>圖面標題欄名稱（PART NO.，重新生成即套用）</span>
+                <input
+                  type="text"
+                  aria-label="圖面標題欄名稱"
+                  value={customDrawingTitle}
+                  onChange={(e) => setCustomDrawingTitle(e.target.value)}
+                  placeholder={partName || partId}
+                  maxLength={120}
+                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 7px' }}
+                />
+              </div>
+
               <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <span style={{ fontSize: 10, color: '#a3a3a3' }}>材質 / 製程（自動套用製程公差）</span>
                 <select
@@ -4283,7 +4326,7 @@ export function V3AagWorkbenchPanel({
                                 onClick={() =>
                                   openRefPreviewModal({
                                     title: `${sd.source_label || (isCompany ? '公司原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
-                                    subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
+                                    subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${isAdmin && sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
                                     url: primaryUrl,
                                     altUrl,
                                     altLabel: altUrl ? '切換看公司原圖' : undefined,

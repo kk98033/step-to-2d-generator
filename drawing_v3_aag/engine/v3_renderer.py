@@ -7317,6 +7317,7 @@ def render_v3_drawing(
     scale_idx = min(STANDARD_SCALES.index(paper_scale) + 3, len(STANDARD_SCALES) - 1)
 
     final_dxf = output_dir / "v3_multiview.dxf"
+    modelspace_dxf = output_dir / "v3_multiview_modelspace.dxf"
     final_pdf = output_dir / "v3_multiview.pdf"
     final_svg = output_dir / "v3_multiview.svg"
     final_png = output_dir / "v3_multiview.png"
@@ -9450,7 +9451,12 @@ def render_v3_drawing(
             unmodeled_views=unmodeled_views_list,
             notes_layout_override=notes_layout_plan,
         )
+        from .autocad_dxf_exporter import (
+            export_autocad_modelspace_sheet_dxf,
+            polish_paperspace_dxf,
+        )
         normalize_dxf_doc_for_cjk_render(doc)
+        polish_paperspace_dxf(doc, sheet)
         doc.saveas(str(final_dxf))
 
         # Dual Dark + Light Theme Export (default render_theme="dark"!)
@@ -9481,12 +9487,22 @@ def render_v3_drawing(
             expect_circles=(total_circle_arcs > 0),
             unhatched_shaft_bboxes=shifted_shaft_boxes,
         )
+        try:
+            export_autocad_modelspace_sheet_dxf(
+                final_dxf,
+                modelspace_dxf,
+                vp_specs=vp_specs,
+                paper_scale=paper_scale,
+            )
+        except Exception as _ms_exc:
+            logger.warning("Failed to export AutoCAD ModelSpace unified DXF: %s", _ms_exc)
         final_view_boxes = view_part_bboxes
         break
 
     rendered_views = list(view_order) + (["iso"] if rendered_iso_vp and "iso" not in view_order else [])
     files_dict: dict[str, str] = {
         "dxf": str(final_dxf.resolve()),
+        "dxf_modelspace": str(modelspace_dxf.resolve()) if modelspace_dxf.is_file() else str(final_dxf.resolve()),
         "svg": str(final_svg.resolve()),
         "svg_dark": str(dark_svg.resolve()),
         "svg_light": str(light_svg.resolve()),

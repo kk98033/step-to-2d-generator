@@ -520,6 +520,8 @@ export interface V3RenderResult {
   part_name: string;
   files: {
     dxf?: string;
+    dxf_modelspace?: string;
+    dxf_paperspace?: string;
     svg?: string;
     svg_dark?: string;
     svg_light?: string;
@@ -1532,6 +1534,8 @@ export interface V4Parametric2DSheetResponse {
   passed: boolean;
   files: {
     dxf?: string;
+    dxf_modelspace?: string;
+    dxf_paperspace?: string;
     svg?: string;
     png?: string;
     verification_json?: string;

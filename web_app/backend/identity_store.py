@@ -238,6 +238,8 @@ owned_models = Table(
     Column("model_id", String(255), primary_key=True),
     Column("owner_user_id", String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
     Column("source_filename", String(500), nullable=True),
+    Column("display_name", String(500), nullable=True),
+    Column("file_sha256", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
@@ -427,6 +429,7 @@ class IdentityStore:
             ).digest()
             self._credential_cipher = Fernet(urlsafe_b64encode(derived))
         metadata.create_all(self.engine)
+        self._migrate_owned_models_columns()
         self._bootstrap_company_email_domains()
         self._bootstrap_admin()
         self._migrate_email_identities()
@@ -446,6 +449,18 @@ class IdentityStore:
         ):
             raise ValueError("A valid company email domain is required")
         return normalized
+
+    def _migrate_owned_models_columns(self) -> None:
+        """Idempotently add display_name and file_sha256 columns to existing owned_models tables."""
+        with self.engine.begin() as conn:
+            cols = {
+                row[1]
+                for row in conn.exec_driver_sql("PRAGMA table_info(owned_models)").fetchall()
+            }
+            if "display_name" not in cols:
+                conn.exec_driver_sql("ALTER TABLE owned_models ADD COLUMN display_name VARCHAR(500)")
+            if "file_sha256" not in cols:
+                conn.exec_driver_sql("ALTER TABLE owned_models ADD COLUMN file_sha256 VARCHAR(64)")
 
     def _bootstrap_company_email_domains(self) -> None:
         with self.engine.begin() as conn:
@@ -1142,17 +1157,158 @@ class IdentityStore:
             )
         return self.get_preferences(user_id)
 
-    def claim_model(self, model_id: str, owner_user_id: str, source_filename: Optional[str] = None) -> None:
+    def claim_model(
+        self,
+        model_id: str,
+        owner_user_id: str,
+        source_filename: Optional[str] = None,
+        display_name: Optional[str] = None,
+        file_sha256: Optional[str] = None,
+    ) -> None:
+        clean_display = (display_name or "").strip()[:200] or None
+        clean_hash = (file_sha256 or "").strip().lower()[:64] or None
         with self.engine.begin() as conn:
             row = conn.execute(select(owned_models).where(owned_models.c.model_id == model_id)).first()
             if row:
+                updates: Dict[str, Any] = {}
+                if clean_display and not row._mapping.get("display_name"):
+                    updates["display_name"] = clean_display
+                if clean_hash and not row._mapping.get("file_sha256"):
+                    updates["file_sha256"] = clean_hash
+                if updates:
+                    conn.execute(
+                        update(owned_models)
+                        .where(owned_models.c.model_id == model_id)
+                        .values(**updates)
+                    )
                 return
             conn.execute(insert(owned_models).values(
                 model_id=model_id,
                 owner_user_id=owner_user_id,
                 source_filename=source_filename,
+                display_name=clean_display,
+                file_sha256=clean_hash,
                 created_at=_utcnow(),
             ))
+
+    def find_duplicate_model(
+        self,
+        owner_user_id: str,
+        file_sha256: str,
+        output_root: Path,
+    ) -> Optional[Dict[str, Any]]:
+        clean_hash = (file_sha256 or "").strip().lower()
+        if not clean_hash:
+            return None
+        with self.engine.connect() as conn:
+            rows = conn.execute(
+                select(owned_models)
+                .where(
+                    owned_models.c.owner_user_id == owner_user_id,
+                    owned_models.c.file_sha256 == clean_hash,
+                )
+                .order_by(owned_models.c.created_at.desc())
+            ).fetchall()
+        for row in rows:
+            m = dict(row._mapping)
+            mid = str(m.get("model_id") or "")
+            if mid and (output_root / mid).is_dir():
+                if m.get("created_at"):
+                    m["created_at"] = m["created_at"].isoformat()
+                return m
+        return None
+
+    def list_model_metadata_map(self, user: CurrentUser) -> Dict[str, Dict[str, Any]]:
+        with self.engine.connect() as conn:
+            stmt = select(owned_models)
+            if not user.is_admin:
+                stmt = stmt.where(owned_models.c.owner_user_id == user.id)
+            rows = conn.execute(stmt).fetchall()
+        out: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            m = dict(row._mapping)
+            if m.get("created_at"):
+                m["created_at"] = m["created_at"].isoformat()
+            out[str(m["model_id"])] = m
+        return out
+
+    def rename_model(
+        self,
+        user: CurrentUser,
+        model_id: str,
+        display_name: str,
+    ) -> Dict[str, Any]:
+        if not self.can_access_model(user, model_id):
+            raise PermissionError("無權限修改此模型名稱")
+        clean_name = str(display_name or "").strip()
+        if not clean_name:
+            raise ValueError("模型名稱不可為空")
+        if len(clean_name) > 200:
+            raise ValueError("模型名稱過長（上限 200 字元）")
+        with self.engine.begin() as conn:
+            row = conn.execute(select(owned_models).where(owned_models.c.model_id == model_id)).first()
+            if row is None:
+                conn.execute(insert(owned_models).values(
+                    model_id=model_id,
+                    owner_user_id=user.id,
+                    source_filename=None,
+                    display_name=clean_name,
+                    file_sha256=None,
+                    created_at=_utcnow(),
+                ))
+            else:
+                conn.execute(
+                    update(owned_models)
+                    .where(owned_models.c.model_id == model_id)
+                    .values(display_name=clean_name)
+                )
+            self._audit_conn(
+                conn,
+                user.id,
+                "MODEL_RENAMED",
+                "MODEL",
+                model_id,
+                {"display_name": clean_name},
+            )
+        return {"model_id": model_id, "display_name": clean_name}
+
+    def count_model_artifacts(self, user: CurrentUser, model_id: str) -> int:
+        with self.engine.connect() as conn:
+            stmt = select(func.count(annotation_artifacts.c.id)).where(
+                annotation_artifacts.c.model_id == model_id
+            )
+            if not user.is_admin:
+                stmt = stmt.where(annotation_artifacts.c.owner_user_id == user.id)
+            return int(conn.execute(stmt).scalar() or 0)
+
+    def delete_model_record(
+        self,
+        user: CurrentUser,
+        model_id: str,
+        *,
+        delete_artifacts: bool = False,
+    ) -> Dict[str, int]:
+        if not self.can_access_model(user, model_id):
+            raise PermissionError("無權限刪除此模型")
+        deleted_artifacts = 0
+        with self.engine.begin() as conn:
+            if delete_artifacts:
+                art_stmt = delete(annotation_artifacts).where(annotation_artifacts.c.model_id == model_id)
+                if not user.is_admin:
+                    art_stmt = art_stmt.where(annotation_artifacts.c.owner_user_id == user.id)
+                deleted_artifacts = int(conn.execute(art_stmt).rowcount or 0)
+            deleted_models = int(
+                conn.execute(delete(owned_models).where(owned_models.c.model_id == model_id)).rowcount or 0
+            )
+            self._audit_conn(
+                conn,
+                user.id,
+                "MODEL_DELETED",
+                "MODEL",
+                model_id,
+                {"delete_artifacts": bool(delete_artifacts), "deleted_artifacts": deleted_artifacts},
+            )
+        return {"deleted_models": deleted_models, "deleted_artifacts": deleted_artifacts}
 
     def can_access_model(self, user: CurrentUser, model_id: str) -> bool:
         if user.is_admin:

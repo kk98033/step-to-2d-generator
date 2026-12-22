@@ -1241,3 +1241,192 @@ class V3PersonalizationStore:
             if cur.rowcount > 0:
                 self._bump_ref_state_version(conn, profile_id)
             return cur.rowcount > 0
+
+    def inspect_model_db_impact(
+        self,
+        model_id: str,
+        profile_id: str,
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        """Count persisted V3/V5 database records linked to ``model_id`` before deletion."""
+        mid = str(model_id or "").strip()
+        if not mid:
+            return {
+                "personal_snapshots": 0,
+                "company_snapshots": 0,
+                "personal_cases": 0,
+                "render_history": 0,
+                "total_ref_records": 0,
+                "can_delete_company_db": bool(is_admin),
+            }
+        with self._connect() as conn:
+            if is_admin:
+                p_snaps = conn.execute(
+                    "SELECT snapshot_id, render_id FROM v3_drawing_snapshots WHERE model_id = ? AND target_db != 'company' AND is_active = 1",
+                    (mid,),
+                ).fetchall()
+                hist_rows = conn.execute(
+                    "SELECT history_id, render_id FROM v3_render_history WHERE model_id = ?",
+                    (mid,),
+                ).fetchall()
+            else:
+                p_snaps = conn.execute(
+                    "SELECT snapshot_id, render_id FROM v3_drawing_snapshots WHERE model_id = ? AND profile_id = ? AND target_db != 'company' AND is_active = 1",
+                    (mid, profile_id),
+                ).fetchall()
+                hist_rows = conn.execute(
+                    "SELECT history_id, render_id FROM v3_render_history WHERE model_id = ? AND profile_id = ?",
+                    (mid, profile_id),
+                ).fetchall()
+            c_snaps = conn.execute(
+                "SELECT snapshot_id, render_id FROM v3_drawing_snapshots WHERE model_id = ? AND target_db = 'company' AND is_active = 1",
+                (mid,),
+            ).fetchall()
+            render_ids = {
+                str(r["render_id"])
+                for r in (*p_snaps, *c_snaps, *hist_rows)
+                if r["render_id"]
+            }
+            p_cases = 0
+            if render_ids:
+                placeholders = ",".join("?" for _ in render_ids)
+                if is_admin:
+                    p_cases = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM v3_personal_cases WHERE render_id IN ({placeholders})",
+                            tuple(render_ids),
+                        ).fetchone()[0]
+                        or 0
+                    )
+                else:
+                    p_cases = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM v3_personal_cases WHERE profile_id = ? AND render_id IN ({placeholders})",
+                            (profile_id, *tuple(render_ids)),
+                        ).fetchone()[0]
+                        or 0
+                    )
+        personal_snaps_cnt = len(p_snaps)
+        company_snaps_cnt = len(c_snaps)
+        render_hist_cnt = len(hist_rows)
+        return {
+            "personal_snapshots": personal_snaps_cnt,
+            "company_snapshots": company_snaps_cnt,
+            "personal_cases": p_cases,
+            "render_history": render_hist_cnt,
+            "total_ref_records": personal_snaps_cnt + company_snaps_cnt + p_cases,
+            "can_delete_company_db": bool(is_admin),
+        }
+
+    def delete_model_db_records(
+        self,
+        model_id: str,
+        profile_id: str,
+        *,
+        is_admin: bool = False,
+        include_company: bool = False,
+    ) -> dict[str, int]:
+        """Purge V3/V5 reference snapshots, cases, and render history linked to ``model_id``."""
+        mid = str(model_id or "").strip()
+        if not mid:
+            return {
+                "deleted_personal_snapshots": 0,
+                "deleted_company_snapshots": 0,
+                "deleted_personal_cases": 0,
+                "deleted_render_history": 0,
+            }
+        with self._connect() as conn:
+            if is_admin:
+                snap_rows = conn.execute(
+                    "SELECT render_id FROM v3_drawing_snapshots WHERE model_id = ?",
+                    (mid,),
+                ).fetchall()
+                hist_rows = conn.execute(
+                    "SELECT render_id FROM v3_render_history WHERE model_id = ?",
+                    (mid,),
+                ).fetchall()
+            else:
+                snap_rows = conn.execute(
+                    "SELECT render_id FROM v3_drawing_snapshots WHERE model_id = ? AND profile_id = ? AND target_db != 'company'",
+                    (mid, profile_id),
+                ).fetchall()
+                hist_rows = conn.execute(
+                    "SELECT render_id FROM v3_render_history WHERE model_id = ? AND profile_id = ?",
+                    (mid, profile_id),
+                ).fetchall()
+            render_ids = {
+                str(r["render_id"])
+                for r in (*snap_rows, *hist_rows)
+                if r["render_id"]
+            }
+
+            if is_admin:
+                del_p_snaps = int(
+                    conn.execute(
+                        "DELETE FROM v3_drawing_snapshots WHERE model_id = ? AND target_db != 'company'",
+                        (mid,),
+                    ).rowcount
+                    or 0
+                )
+                del_c_snaps = 0
+                if include_company:
+                    del_c_snaps = int(
+                        conn.execute(
+                            "DELETE FROM v3_drawing_snapshots WHERE model_id = ? AND target_db = 'company'",
+                            (mid,),
+                        ).rowcount
+                        or 0
+                    )
+                del_hist = int(
+                    conn.execute(
+                        "DELETE FROM v3_render_history WHERE model_id = ?",
+                        (mid,),
+                    ).rowcount
+                    or 0
+                )
+            else:
+                del_p_snaps = int(
+                    conn.execute(
+                        "DELETE FROM v3_drawing_snapshots WHERE model_id = ? AND profile_id = ? AND target_db != 'company'",
+                        (mid, profile_id),
+                    ).rowcount
+                    or 0
+                )
+                del_c_snaps = 0
+                del_hist = int(
+                    conn.execute(
+                        "DELETE FROM v3_render_history WHERE model_id = ? AND profile_id = ?",
+                        (mid, profile_id),
+                    ).rowcount
+                    or 0
+                )
+
+            del_cases = 0
+            if render_ids:
+                placeholders = ",".join("?" for _ in render_ids)
+                if is_admin:
+                    del_cases = int(
+                        conn.execute(
+                            f"DELETE FROM v3_personal_cases WHERE render_id IN ({placeholders})",
+                            tuple(render_ids),
+                        ).rowcount
+                        or 0
+                    )
+                else:
+                    del_cases = int(
+                        conn.execute(
+                            f"DELETE FROM v3_personal_cases WHERE profile_id = ? AND render_id IN ({placeholders})",
+                            (profile_id, *tuple(render_ids)),
+                        ).rowcount
+                        or 0
+                    )
+
+            if del_p_snaps or del_c_snaps or del_cases:
+                self._bump_ref_state_version(conn, profile_id, include_global=(del_c_snaps > 0))
+            return {
+                "deleted_personal_snapshots": del_p_snaps,
+                "deleted_company_snapshots": del_c_snaps,
+                "deleted_personal_cases": del_cases,
+                "deleted_render_history": del_hist,
+            }

@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import uuid
 import json
@@ -14,7 +15,7 @@ from typing import Dict, Any, List, Optional, Literal
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata as importlib_metadata
-from fastapi import FastAPI, UploadFile, File, Body, HTTPException, Header, Request, Depends
+from fastapi import FastAPI, UploadFile, File, Form, Body, HTTPException, Header, Request, Depends
 from fastapi.responses import Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -4883,7 +4884,13 @@ def run_job(job_id: str, file_path: str):
             output_dir_name,
             jobs[job_id]["owner_user_id"],
             jobs[job_id].get("filename"),
+            display_name=jobs[job_id].get("display_name"),
+            file_sha256=jobs[job_id].get("file_sha256"),
         )
+        try:
+            _ensure_model_thumbnail(Path(output_dir))
+        except Exception:
+            pass
         _schedule_experimental_shadow_analysis(
             job_id,
             file_path,
@@ -4902,6 +4909,8 @@ def run_job(job_id: str, file_path: str):
 @app.post("/api/upload")
 def upload_file(
     file: UploadFile = File(...),
+    display_name: Optional[str] = Form(default=None),
+    allow_duplicate: bool = Form(default=False),
     current_user: CurrentUser = Depends(require_user),
 ):
     _reject_heavy_work_during_exclusive_stress_test()
@@ -4910,11 +4919,69 @@ def upload_file(
     safe_filename = os.path.basename(file.filename or "")
     if not safe_filename or os.path.splitext(safe_filename)[1].lower() not in {".stp", ".step"}:
         raise HTTPException(status_code=400, detail="Only STEP/STP files are supported")
+    clean_display = (display_name or "").strip()[:200] or None
     model_name = os.path.splitext(safe_filename)[0]
     requested_model_id = f"{model_name}_{job_id[:8]}_batch"
+
     with jobs_lock:
         active = _active_job_for_user(current_user.id)
         if active:
+            active_id, active_job = active
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "ACTIVE_JOB_EXISTS",
+                    "message": "此帳號已有模型工作進行中",
+                    "job": _job_status_payload(active_id, active_job),
+                },
+            )
+
+    user_model_dir = os.path.join(MODELS_DIR, "_users", current_user.id, job_id)
+    os.makedirs(user_model_dir, exist_ok=True)
+    file_path = os.path.join(user_model_dir, safe_filename)
+
+    hasher = hashlib.sha256()
+    try:
+        with open(file_path, "wb") as buffer:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                buffer.write(chunk)
+    except Exception as exc:
+        shutil.rmtree(user_model_dir, ignore_errors=True)
+        raise HTTPException(status_code=500, detail="Failed to store uploaded STEP file") from exc
+
+    file_sha256 = hasher.hexdigest()
+    if not allow_duplicate:
+        dup = identity_store.find_duplicate_model(current_user.id, file_sha256, Path(OUTPUT_DIR))
+        if dup is not None:
+            shutil.rmtree(user_model_dir, ignore_errors=True)
+            dup_mid = str(dup["model_id"])
+            dup_name = (
+                dup.get("display_name")
+                or re.sub(r"_[0-9a-f]{8}_batch$", "", dup_mid, flags=re.IGNORECASE)
+                or dup_mid.replace("_batch", "")
+            )
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "DUPLICATE_MODEL",
+                    "message": f"系統中已存在完全相同的模型「{dup_name}」",
+                    "existing_model": {
+                        "id": dup_mid,
+                        "name": dup_name,
+                        "source_filename": dup.get("source_filename"),
+                        "created_at": dup.get("created_at"),
+                    },
+                },
+            )
+
+    with jobs_lock:
+        active = _active_job_for_user(current_user.id)
+        if active:
+            shutil.rmtree(user_model_dir, ignore_errors=True)
             active_id, active_job = active
             raise HTTPException(
                 status_code=409,
@@ -4931,6 +4998,8 @@ def upload_file(
             "current": 0,
             "message": "已接收工作，正在等待 CAD 處理資源...",
             "filename": safe_filename,
+            "display_name": clean_display,
+            "file_sha256": file_sha256,
             "owner_user_id": current_user.id,
             "requested_model_id": requested_model_id,
             "result": None,
@@ -4940,17 +5009,6 @@ def upload_file(
             "started_at": None,
         }
 
-    user_model_dir = os.path.join(MODELS_DIR, "_users", current_user.id, job_id)
-    os.makedirs(user_model_dir, exist_ok=True)
-    file_path = os.path.join(user_model_dir, safe_filename)
-    
-    try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    except Exception as exc:
-        _set_job_state(job_id, status="error", message=f"上傳檔案儲存失敗: {exc}", completed_at=_utc_iso())
-        raise HTTPException(status_code=500, detail="Failed to store uploaded STEP file") from exc
-        
     executor.submit(run_job, job_id, file_path)
     return {"job_id": job_id, "status": "queued", "queue_position": _queue_position(job_id)}
 
@@ -5051,10 +5109,12 @@ async def get_results(job_id: str, current_user: CurrentUser = Depends(require_u
             raise HTTPException(status_code=500, detail="Recovered model tree is missing")
         with open(tree_path, "r", encoding="utf-8") as tree_file:
             tree_data = json.load(tree_file)
+        reg = identity_store.model_registration(model_id)
         return {
             "tree": tree_data,
             "parts_map": build_parts_map(output_dir, model_id),
             "output_dir": model_id,
+            "display_name": (reg or {}).get("display_name"),
             "recovered_after_restart": True,
         }
     
@@ -5068,6 +5128,7 @@ async def get_results(job_id: str, current_user: CurrentUser = Depends(require_u
         "tree": job.get("result"),
         "parts_map": job.get("parts_map", {}),
         "output_dir": job.get("output_dir"),
+        "display_name": job.get("display_name"),
         "diff_result": job.get("diff_result"),
         "stats": job.get("stats"),
         "tree_old": job.get("tree_old"),
@@ -5135,7 +5196,13 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
             output_dir_name,
             jobs[job_id]["owner_user_id"],
             jobs[job_id].get("filename"),
+            display_name=jobs[job_id].get("display_name"),
+            file_sha256=jobs[job_id].get("file_sha256"),
         )
+        try:
+            _ensure_model_thumbnail(Path(output_dir))
+        except Exception:
+            pass
         _set_job_state(job_id, status="completed", message="3D 版本比對與差異報表產出完成", completed_at=_utc_iso())
         
     except Exception as e:
@@ -5203,11 +5270,177 @@ def compare_files(
     executor.submit(run_compare_job, job_id, old_path, new_path)
     return {"job_id": job_id, "status": "queued", "queue_position": _queue_position(job_id)}
 
+def _render_stl_isometric_thumbnail(stl_path: Path, thumb_path: Path, size: tuple[int, int] = (320, 220)) -> bool:
+    """Fast lightweight isometric silhouette/wireframe PNG renderer (~10-20 KB) from an STL file."""
+    import struct
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    data = stl_path.read_bytes()
+    if len(data) < 84:
+        return False
+    tri_count = struct.unpack_from("<I", data, 80)[0]
+    expected_bin_len = 84 + tri_count * 50
+    verts = None
+    if tri_count > 0 and abs(len(data) - expected_bin_len) <= 4:
+        # Binary STL fast path
+        step = max(1, tri_count // 4500)
+        rec_dtype = np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("attr", "<u2")])
+        arr = np.frombuffer(data, dtype=rec_dtype, offset=84, count=tri_count)[::step]
+        verts = arr["v"].astype(np.float64)
+        normals = arr["n"].astype(np.float64)
+    else:
+        # ASCII STL fallback
+        pts: list[list[float]] = []
+        for line in data.decode("utf-8", errors="ignore").splitlines():
+            s = line.strip()
+            if s.startswith("vertex "):
+                parts = s.split()
+                if len(parts) >= 4:
+                    try:
+                        pts.append([float(parts[1]), float(parts[2]), float(parts[3])])
+                    except ValueError:
+                        continue
+        n_tri = len(pts) // 3
+        if n_tri == 0:
+            return False
+        step = max(1, n_tri // 4500)
+        verts = np.array(pts[: n_tri * 3], dtype=np.float64).reshape(n_tri, 3, 3)[::step]
+        e1 = verts[:, 1] - verts[:, 0]
+        e2 = verts[:, 2] - verts[:, 0]
+        normals = np.cross(e1, e2)
+
+    if verts is None or len(verts) == 0:
+        return False
+
+    # Isometric projection basis (right, up, view_dir)
+    az = np.radians(38.0)
+    el = np.radians(26.0)
+    v_dir = np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)])
+    r_axis = np.array([-np.sin(az), np.cos(az), 0.0])
+    u_axis = np.cross(v_dir, r_axis)
+    u_axis /= max(float(np.linalg.norm(u_axis)), 1e-9)
+
+    flat = verts.reshape(-1, 3)
+    center = 0.5 * (flat.min(axis=0) + flat.max(axis=0))
+    rel = verts - center
+
+    px = np.einsum("ijk,k->ij", rel, r_axis)
+    py = np.einsum("ijk,k->ij", rel, u_axis)
+    pz = np.einsum("ijk,k->ij", rel, v_dir)
+
+    x_min, x_max = float(px.min()), float(px.max())
+    y_min, y_max = float(py.min()), float(py.max())
+    span_x = max(x_max - x_min, 1e-3)
+    span_y = max(y_max - y_min, 1e-3)
+    w, h = size
+    pad = 18.0
+    scale = min((w - 2 * pad) / span_x, (h - 2 * pad) / span_y)
+    ox = 0.5 * w - 0.5 * (x_min + x_max) * scale
+    oy = 0.5 * h + 0.5 * (y_min + y_max) * scale
+
+    sx = ox + px * scale
+    sy = oy - py * scale
+
+    # Painter's sort back-to-front + simple directional Lambert shading
+    depths = pz.mean(axis=1)
+    order = np.argsort(depths)
+    light = np.array([0.45, 0.35, 0.82])
+    light /= np.linalg.norm(light)
+    n_norm = np.linalg.norm(normals, axis=1, keepdims=True)
+    n_unit = np.where(n_norm > 1e-9, normals / np.maximum(n_norm, 1e-9), 0.0)
+    shade = np.clip(np.abs(np.einsum("ij,j->i", n_unit, light)), 0.18, 1.0)
+
+    img = Image.new("RGB", (w, h), (20, 23, 28))
+    draw = ImageDraw.Draw(img)
+    for idx in order:
+        sh = float(shade[idx])
+        c_r = int(56 + 118 * sh)
+        c_g = int(96 + 114 * sh)
+        c_b = int(146 + 96 * sh)
+        poly = [
+            (float(sx[idx, 0]), float(sy[idx, 0])),
+            (float(sx[idx, 1]), float(sy[idx, 1])),
+            (float(sx[idx, 2]), float(sy[idx, 2])),
+        ]
+        draw.polygon(poly, fill=(c_r, c_g, c_b))
+    thumb_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = thumb_path.with_name(f".{thumb_path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    img.save(str(tmp), format="PNG", optimize=True)
+    os.replace(tmp, thumb_path)
+    return True
+
+
+def _ensure_model_thumbnail(output_dir: Path, *, force: bool = False) -> Optional[Path]:
+    """Lazily generate and cache a lightweight 320x220 PNG thumbnail (~10-25 KB) for Home list cards."""
+    thumb_path = output_dir / "_thumbnail.png"
+    if (not force) and thumb_path.is_file() and thumb_path.stat().st_size > 400:
+        return thumb_path
+
+    # Priority 1: Fast isometric 3D render from _full_assembly.stl or largest part .stl (crisp 3D preview!)
+    parts_dir = output_dir / "_parts"
+    stl_candidate: Optional[Path] = None
+    if parts_dir.is_dir():
+        full_stl = parts_dir / "_full_assembly.stl"
+        if full_stl.is_file() and full_stl.stat().st_size > 84:
+            stl_candidate = full_stl
+        else:
+            stls = sorted(
+                (p for p in parts_dir.glob("*.stl") if p.is_file() and p.stat().st_size > 84),
+                key=lambda p: p.stat().st_size,
+                reverse=True,
+            )
+            if stls:
+                stl_candidate = stls[0]
+    if stl_candidate is not None:
+        try:
+            if _render_stl_isometric_thumbnail(stl_candidate, thumb_path):
+                return thumb_path
+        except Exception:
+            pass
+
+    # Priority 2: Downscale latest V5/V3 rendered dark PNG or existing overview PNG
+    png_candidates: list[Path] = []
+    v3_root = output_dir / "_v3_renders"
+    if v3_root.is_dir():
+        png_candidates.extend(
+            sorted(v3_root.rglob("v3_multiview_dark.png"), key=lambda p: p.stat().st_mtime, reverse=True)[:1]
+        )
+    if not png_candidates:
+        png_candidates.extend(
+            sorted(
+                (p for p in output_dir.glob("*.png") if p.name != "_thumbnail.png" and p.stat().st_size > 2000),
+                key=lambda p: p.stat().st_size,
+                reverse=True,
+            )[:1]
+        )
+    if png_candidates:
+        try:
+            from PIL import Image, ImageOps
+
+            with Image.open(png_candidates[0]) as src:
+                fit = ImageOps.contain(src.convert("RGB"), (320, 220))
+                canvas = Image.new("RGB", (320, 220), (20, 23, 28))
+                canvas.paste(fit, ((320 - fit.width) // 2, (220 - fit.height) // 2))
+                tmp = thumb_path.with_name(f".{thumb_path.name}.{uuid.uuid4().hex[:6]}.tmp")
+                canvas.save(str(tmp), format="PNG", optimize=True)
+                os.replace(tmp, thumb_path)
+                return thumb_path
+        except Exception:
+            pass
+    return None
+
+
+class ModelRenameRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=200)
+
+
 @app.get("/api/models")
 async def list_models(current_user: CurrentUser = Depends(require_user)):
-    """列出所有已生成的模型 (output 目錄下的資料夾)"""
+    """列出所有已生成的模型 (output 目錄下的資料夾)，含自訂名稱與縮圖 URL"""
     models = []
     accessible_ids = identity_store.accessible_model_ids(current_user)
+    meta_map = identity_store.list_model_metadata_map(current_user)
     if os.path.exists(OUTPUT_DIR):
         for item in os.listdir(OUTPUT_DIR):
             item_path = os.path.join(OUTPUT_DIR, item)
@@ -5216,12 +5449,177 @@ async def list_models(current_user: CurrentUser = Depends(require_user)):
                 and item.endswith("_batch")
                 and (accessible_ids is None or item in accessible_ids)
             ):
-                model_name = item.replace("_batch", "")
+                meta = meta_map.get(item) or {}
+                raw_name = item.replace("_batch", "")
+                clean_default = re.sub(r"_[0-9a-f]{8}$", "", raw_name, flags=re.IGNORECASE) or raw_name
+                display_name = (meta.get("display_name") or "").strip() or None
+                try:
+                    mtime = os.path.getmtime(item_path)
+                except OSError:
+                    mtime = 0.0
                 models.append({
                     "id": item,
-                    "name": model_name
+                    "name": display_name or clean_default,
+                    "display_name": display_name,
+                    "raw_name": raw_name,
+                    "source_filename": meta.get("source_filename"),
+                    "created_at": meta.get("created_at"),
+                    "thumbnail_url": f"/api/models/{item}/thumbnail",
+                    "_sort_ts": meta.get("created_at") or f"{mtime:020.3f}",
                 })
+    models.sort(key=lambda m: str(m.get("_sort_ts") or ""), reverse=True)
+    for m in models:
+        m.pop("_sort_ts", None)
     return {"models": models}
+
+
+@app.get("/api/models/{model_id}/thumbnail")
+async def get_model_thumbnail(
+    model_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    """取得模型輕量縮圖（320x220 PNG，約 10-25 KB，首次請求懶快取）"""
+    assert_model_access(current_user, model_id)
+    output_dir = Path(_safe_output_dir(model_id))
+    if not output_dir.is_dir():
+        raise HTTPException(status_code=404, detail="Model not found")
+    thumb = _ensure_model_thumbnail(output_dir)
+    if thumb is None or not thumb.is_file():
+        return Response(status_code=204)
+    return FileResponse(
+        str(thumb),
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=300"},
+    )
+
+
+@app.patch("/api/models/{model_id}")
+async def rename_model_endpoint(
+    model_id: str,
+    payload: ModelRenameRequest,
+    current_user: CurrentUser = Depends(require_user),
+):
+    """修改首頁模型顯示名稱（僅修改顯示名稱，不影響檔案路徑與既有關聯）"""
+    assert_model_access(current_user, model_id)
+    output_dir = _safe_output_dir(model_id)
+    if not os.path.isdir(output_dir):
+        raise HTTPException(status_code=404, detail="Model not found")
+    try:
+        updated = identity_store.rename_model(current_user, model_id, payload.display_name)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "status": "ok",
+        "id": model_id,
+        "name": updated["display_name"],
+        "display_name": updated["display_name"],
+    }
+
+
+@app.get("/api/models/{model_id}/db-impact")
+async def get_model_db_impact(
+    model_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    """查詢刪除模型前，資料庫中與此模型關聯的圖面、公差案例與歷史紀錄數量"""
+    assert_model_access(current_user, model_id)
+    output_dir = _safe_output_dir(model_id)
+    if not os.path.isdir(output_dir):
+        raise HTTPException(status_code=404, detail="Model not found")
+    from web_app.backend.v3_aag_api import get_v3_service
+
+    v3_impact = get_v3_service().store.inspect_model_db_impact(
+        model_id,
+        current_user.id,
+        is_admin=bool(current_user.is_admin),
+    )
+    legacy_artifacts = identity_store.count_model_artifacts(current_user, model_id)
+    return {
+        "model_id": model_id,
+        **v3_impact,
+        "legacy_artifacts": legacy_artifacts,
+        "has_db_records": bool(
+            v3_impact.get("total_ref_records", 0) > 0
+            or v3_impact.get("render_history", 0) > 0
+            or legacy_artifacts > 0
+        ),
+    }
+
+
+@app.delete("/api/models/{model_id}")
+async def delete_model_endpoint(
+    model_id: str,
+    delete_db_records: bool = False,
+    include_company_db: bool = False,
+    current_user: CurrentUser = Depends(require_user),
+):
+    """刪除模型輸出目錄與擁有紀錄，並依使用者選擇決定是否連同資料庫紀錄一併刪除"""
+    assert_model_access(current_user, model_id)
+    output_dir = _safe_output_dir(model_id)
+    if not os.path.isdir(output_dir):
+        raise HTTPException(status_code=404, detail="Model not found")
+
+    with jobs_lock:
+        for _, job in jobs.items():
+            if job.get("requested_model_id") == model_id and job.get("status") in {"queued", "processing", "finalizing"}:
+                raise HTTPException(status_code=409, detail="此模型目前正在處理中，請等待完成後再刪除")
+
+    reg = identity_store.model_registration(model_id)
+    # Remove output folder safely
+    try:
+        shutil.rmtree(output_dir)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"無法刪除模型檔案目錄: {exc}") from exc
+
+    # Clean up corresponding uploaded STEP file under MODELS_DIR/_users/<owner>/<uuid>/ if matched by job prefix
+    try:
+        owner_id = (reg or {}).get("owner_user_id") or current_user.id
+        m_prefix = re.search(r"_([0-9a-f]{8})_batch$", model_id, flags=re.IGNORECASE)
+        user_uploads_root = Path(MODELS_DIR) / "_users" / str(owner_id)
+        if m_prefix and user_uploads_root.is_dir():
+            short_id = m_prefix.group(1).lower()
+            for sub in user_uploads_root.iterdir():
+                if sub.is_dir() and sub.name.lower().startswith(short_id):
+                    shutil.rmtree(sub, ignore_errors=True)
+    except Exception:
+        pass
+
+    id_deleted = identity_store.delete_model_record(
+        current_user,
+        model_id,
+        delete_artifacts=bool(delete_db_records),
+    )
+
+    v3_deleted: Dict[str, int] = {
+        "deleted_personal_snapshots": 0,
+        "deleted_company_snapshots": 0,
+        "deleted_personal_cases": 0,
+        "deleted_render_history": 0,
+    }
+    if delete_db_records:
+        from web_app.backend.v3_aag_api import get_v3_service
+
+        svc = get_v3_service()
+        v3_deleted = svc.store.delete_model_db_records(
+            model_id,
+            current_user.id,
+            is_admin=bool(current_user.is_admin),
+            include_company=bool(include_company_db and current_user.is_admin),
+        )
+        svc.invalidate_analysis_cache(
+            profile_id=None if (include_company_db and current_user.is_admin) else current_user.id
+        )
+
+    return {
+        "status": "ok",
+        "model_id": model_id,
+        "deleted_db_records": bool(delete_db_records),
+        **id_deleted,
+        **v3_deleted,
+    }
+
 
 @app.get("/api/model/{model_id}")
 async def get_model(model_id: str, current_user: CurrentUser = Depends(require_user)):
@@ -5239,11 +5637,13 @@ async def get_model(model_id: str, current_user: CurrentUser = Depends(require_u
             tree_data = json.load(f)
             
     parts_map = build_parts_map(output_dir, model_id)
+    reg = identity_store.model_registration(model_id)
                 
     return {
         "tree": tree_data,
         "parts_map": parts_map,
-        "output_dir": model_id
+        "output_dir": model_id,
+        "display_name": (reg or {}).get("display_name"),
     }
 
 

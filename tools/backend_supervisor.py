@@ -36,15 +36,99 @@ class BackendSupervisor:
         self._lock = threading.RLock()
         self._process: subprocess.Popen[bytes] | None = None
         self._log_handle: Any = None
+        self._stopping = False
+        self._restarting = False
+        self._crash_restarts = 0
+        self._recent_crash_ts: list[float] = []
+        self._last_crash_at: str | None = None
+        self._last_exit_code: int | None = None
+        self._watchdog_thread: threading.Thread | None = None
 
     def status(self) -> dict[str, Any]:
         with self._lock:
             running = self._process is not None and self._process.poll() is None
             return {
-                "status": "ok", "backend_running": running,
+                "status": "ok",
+                "backend_running": running,
                 "backend_pid": self._process.pid if running else None,
                 "backend_port": self.backend_port,
+                "watchdog_enabled": True,
+                "crash_restarts": self._crash_restarts,
+                "last_crash_at": self._last_crash_at,
+                "last_exit_code": self._last_exit_code,
             }
+
+    def _log_watchdog(self, message: str) -> None:
+        try:
+            runtime_dir = REPO_ROOT / ".codex_runtime"
+            runtime_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            with (runtime_dir / "supervisor_watchdog.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"[{stamp}] {message}\n")
+        except Exception:
+            pass
+
+    def start_watchdog(self) -> None:
+        if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
+            return
+        self._watchdog_thread = threading.Thread(
+            target=self._watchdog_loop,
+            name="cad-supervisor-watchdog",
+            daemon=True,
+        )
+        self._watchdog_thread.start()
+
+    def _watchdog_loop(self) -> None:
+        backoffs = (1.0, 2.0, 5.0, 10.0)
+        while not self._stopping:
+            time.sleep(2.0)
+            if self._stopping:
+                break
+            crashed_code: int | None = None
+            with self._lock:
+                if (
+                    not self._restarting
+                    and not self._stopping
+                    and self._process is not None
+                    and self._process.poll() is not None
+                ):
+                    crashed_code = int(self._process.returncode or 0)
+                    self._process = None
+                    if self._log_handle is not None:
+                        try:
+                            self._log_handle.close()
+                        except Exception:
+                            pass
+                        self._log_handle = None
+            if crashed_code is None:
+                continue
+
+            now_ts = time.monotonic()
+            self._recent_crash_ts = [t for t in self._recent_crash_ts if now_ts - t <= 60.0]
+            self._recent_crash_ts.append(now_ts)
+            self._crash_restarts += 1
+            self._last_crash_at = datetime.now().isoformat(timespec="seconds")
+            self._last_exit_code = crashed_code
+
+            if len(self._recent_crash_ts) >= 5:
+                delay = 30.0
+                self._log_watchdog(
+                    f"Backend crashed {len(self._recent_crash_ts)} times in 60s (exit={crashed_code}); "
+                    f"cooling down {delay:.0f}s before restart #{self._crash_restarts}"
+                )
+            else:
+                delay = backoffs[min(len(self._recent_crash_ts) - 1, len(backoffs) - 1)]
+                self._log_watchdog(
+                    f"Backend exited unexpectedly (exit={crashed_code}); "
+                    f"auto-restarting in {delay:.1f}s (restart #{self._crash_restarts})"
+                )
+            time.sleep(delay)
+            if not self._stopping and not self._restarting:
+                try:
+                    info = self.start_backend()
+                    self._log_watchdog(f"Backend auto-restarted cleanly (pid={info.get('backend_pid')})")
+                except Exception as exc:
+                    self._log_watchdog(f"Backend auto-restart failed: {exc}")
 
     def start_backend(self) -> dict[str, Any]:
         with self._lock:
@@ -96,10 +180,14 @@ class BackendSupervisor:
                 self._log_handle = None
 
     def restart_after_response(self) -> None:
-        time.sleep(0.5)
-        self.stop_backend()
-        time.sleep(0.5)
-        self.start_backend()
+        self._restarting = True
+        try:
+            time.sleep(0.5)
+            self.stop_backend()
+            time.sleep(0.5)
+            self.start_backend()
+        finally:
+            self._restarting = False
 
 
 def handler_for(supervisor: BackendSupervisor):
@@ -154,11 +242,13 @@ def main() -> int:
     supervisor = BackendSupervisor(args.host, args.port, args.backend_host, args.backend_port)
     server = ThreadingHTTPServer((args.host, args.port), handler_for(supervisor))
     supervisor.start_backend()
+    supervisor.start_watchdog()
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         pass
     finally:
+        supervisor._stopping = True
         server.server_close()
         supervisor.stop_backend()
     return 0
