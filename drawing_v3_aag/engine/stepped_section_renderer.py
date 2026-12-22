@@ -1066,7 +1066,7 @@ def draw_stepped_cutting_plane_indicator(
             if lt > 0.5:
                 step_t = min(tick_len, 0.35 * lt)
                 t_end = (p_cur[0] + dx_t / lt * step_t, p_cur[1] + dy_t / lt * step_t)
-                msp.add_line(p_cur, t_end, dxfattribs={"layer": "CUTLINE", "lineweight": 50})
+                msp.add_line(p_cur, t_end, dxfattribs={"layer": "CUTLINE", "lineweight": 30})
 
     # Draw polarity-locked ISO 128/CNS arrows at BOTH ends on the EXACT SAME back side (-(ax_d, ay_d),
     # e.g. -Y below the cutline for +Y viewing) pointing strictly in +(ax_d, ay_d) INTO the cutline end ep!
@@ -1080,7 +1080,7 @@ def draw_stepped_cutting_plane_indicator(
         # Stem sits on the -(ax_d, ay_d) side (e.g. -Y below cutline) and arrowhead points strictly +(ax_d, ay_d) ONTO ep!
         tail = (ep[0] - ax_d * arrow_len, ep[1] - ay_d * arrow_len)
         tip = ep
-        msp.add_line(tail, tip, dxfattribs={"layer": "CUTLINE", "lineweight": 50})
+        msp.add_line(tail, tip, dxfattribs={"layer": "CUTLINE", "lineweight": 30})
         if occupied_segs is not None:
             occupied_segs.append((tail, tip))
         w1 = (tip[0] - ax_d * head + ay_d * head * 0.45, tip[1] - ay_d * head - ax_d * head * 0.45)

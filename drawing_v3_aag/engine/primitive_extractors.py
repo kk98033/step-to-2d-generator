@@ -518,18 +518,97 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 48) -> list[dict
                     "is_thin_wall": True,
                     "role": "CONCAVE_NOTCH_WIDTH",
                 })
-                # Also emit the transverse in-plane notch depth (e.g. 0.80mm depth of a 2.50mm keyway!)
+                # Also emit the true transverse in-plane notch depth (including adjacent corner fillets,
+                # floor cylinder/plane, and surrounding coaxial ring curvature so a 0.80mm ring notch with
+                # R0.2 corner fillets measures its exact 0.800mm radial depth instead of truncated 0.585mm!)
+                w_axis_idx = max((k for k in range(3) if k != thin_axis_idx), key=lambda k: abs(ax_n[k]))
+                lo_w_n = min(fa.center[w_axis_idx], fb.center[w_axis_idx])
+                hi_w_n = max(fa.center[w_axis_idx], fb.center[w_axis_idx])
+                w_mid_n = 0.5 * (lo_w_n + hi_w_n)
+                lo_z_n = max(fa.bbox_min[thin_axis_idx], fb.bbox_min[thin_axis_idx])
+                hi_z_n = min(fa.bbox_max[thin_axis_idx], fb.bbox_max[thin_axis_idx])
                 for tk in range(3):
                     if tk == thin_axis_idx or abs(ax_n[tk]) > 0.25:
                         continue
                     lo_t = max(fa.bbox_min[tk], fb.bbox_min[tk])
                     hi_t = min(fa.bbox_max[tk], fb.bbox_max[tk])
-                    dep_t = hi_t - lo_t
+                    if hi_t - lo_t < 0.20:
+                        continue
+                    eff_lo_t, eff_hi_t = lo_t, hi_t
+                    # 1. Include adjacent concave notch floor / R-fillet faces nestled inside [lo_w_n, hi_w_n].
+                    # If the notch floor is a coaxial CYLINDER (R >= 3.0), evaluate its EXACT radius at notch
+                    # centerline w_mid_n (e.g. R=13.000 -> -13.000, NOT the curved corner at -12.958!).
+                    floor_cyl_found = False
+                    for fc in aag.faces.values():
+                        if fc.solid_index != fa.solid_index or fc.face_id in (fa.face_id, fb.face_id):
+                            continue
+                        if fc.bbox_max[thin_axis_idx] < lo_z_n - 0.10 or fc.bbox_min[thin_axis_idx] > hi_z_n + 0.10:
+                            continue
+                        if fc.bbox_min[w_axis_idx] >= lo_w_n - 0.12 and fc.bbox_max[w_axis_idx] <= hi_w_n + 0.12:
+                            if fc.surface_type == "CYLINDER" and fc.area <= 6.0:
+                                r_fl = getattr(fc, "radius", None)
+                                ax_fl = getattr(fc, "axis_dir", None)
+                                ori_fl = getattr(fc, "axis_origin", None)
+                                if r_fl and float(r_fl) >= 3.0 and ax_fl is not None and ori_fl is not None and abs(ax_fl[thin_axis_idx]) >= 0.96:
+                                    if fc.bbox_min[tk] <= hi_t + 0.35 and fc.bbox_max[tk] >= lo_t - 0.35:
+                                        rv_fl = float(r_fl)
+                                        cw_fl, ct_fl = float(ori_fl[w_axis_idx]), float(ori_fl[tk])
+                                        if abs(w_mid_n - cw_fl) < rv_fl - 0.1:
+                                            sgn_fl = -1.0 if (fc.center[tk] < ct_fl) else 1.0
+                                            t_fl_mid = ct_fl + sgn_fl * math.sqrt(max(0.0, rv_fl * rv_fl - (w_mid_n - cw_fl) ** 2))
+                                            if t_fl_mid > eff_hi_t and (t_fl_mid - hi_t) <= 0.35:
+                                                eff_hi_t = t_fl_mid
+                                                floor_cyl_found = True
+                                            elif t_fl_mid < eff_lo_t and (lo_t - t_fl_mid) <= 0.35:
+                                                eff_lo_t = t_fl_mid
+                                                floor_cyl_found = True
+                    if not floor_cyl_found:
+                        for fc in aag.faces.values():
+                            if fc.solid_index != fa.solid_index or fc.face_id in (fa.face_id, fb.face_id):
+                                continue
+                            if fc.bbox_max[thin_axis_idx] < lo_z_n - 0.10 or fc.bbox_min[thin_axis_idx] > hi_z_n + 0.10:
+                                continue
+                            if fc.bbox_min[w_axis_idx] >= lo_w_n - 0.12 and fc.bbox_max[w_axis_idx] <= hi_w_n + 0.12:
+                                if fc.surface_type in ("CYLINDER", "PLANE") and fc.area <= 4.5:
+                                    if fc.bbox_min[tk] <= hi_t + 0.35 and fc.bbox_max[tk] >= lo_t - 0.35:
+                                        if fc.bbox_max[tk] > eff_hi_t and (fc.bbox_max[tk] - hi_t) <= 0.35:
+                                            eff_hi_t = fc.bbox_max[tk]
+                                        if fc.bbox_min[tk] < eff_lo_t and (lo_t - fc.bbox_min[tk]) <= 0.35:
+                                            eff_lo_t = fc.bbox_min[tk]
+                    # 2. Include surrounding coaxial cylindrical ring curvature at notch centerline w_mid_n
+                    for fc in aag.faces_by_type("CYLINDER"):
+                        if fc.solid_index != fa.solid_index:
+                            continue
+                        r_fc = getattr(fc, "radius", None)
+                        ax_fc = getattr(fc, "axis_dir", None)
+                        ori_fc = getattr(fc, "axis_origin", None)
+                        if not r_fc or float(r_fc) < 3.0 or ax_fc is None or ori_fc is None:
+                            continue
+                        if abs(ax_fc[thin_axis_idx]) < 0.96:
+                            continue
+                        if fc.bbox_max[thin_axis_idx] < lo_z_n - 0.10 or fc.bbox_min[thin_axis_idx] > hi_z_n + 0.10:
+                            continue
+                        r_v = float(r_fc)
+                        cw, ct = float(ori_fc[w_axis_idx]), float(ori_fc[tk])
+                        if abs(w_mid_n - cw) >= r_v - 0.15:
+                            continue
+                        for end_t, is_lo_end in ((lo_t, True), (hi_t, False)):
+                            r_chk = math.hypot(fa.center[w_axis_idx] - cw, end_t - ct)
+                            if abs(r_chk - r_v) <= 0.08:
+                                sgn_t = -1.0 if (end_t < ct) else 1.0
+                                t_at_mid = ct + sgn_t * math.sqrt(max(0.0, r_v * r_v - (w_mid_n - cw) ** 2))
+                                if is_lo_end and t_at_mid < eff_lo_t and (lo_t - t_at_mid) <= 0.35:
+                                    eff_lo_t = t_at_mid
+                                elif (not is_lo_end) and t_at_mid > eff_hi_t and (t_at_mid - hi_t) <= 0.35:
+                                    eff_hi_t = t_at_mid
+                    dep_t = eff_hi_t - eff_lo_t
                     if 0.30 <= dep_t <= 4.0:
-                        dp1 = list(p1_n)
-                        dp2 = list(p1_n)
-                        dp1[tk] = lo_t
-                        dp2[tk] = hi_t
+                        dp1 = list(mid_l)
+                        dp2 = list(mid_l)
+                        dp1[w_axis_idx] = w_mid_n
+                        dp2[w_axis_idx] = w_mid_n
+                        dp1[tk] = eff_lo_t
+                        dp2[tk] = eff_hi_t
                         t_ax = (1.0 if tk == 0 else 0.0, 1.0 if tk == 1 else 0.0, 1.0 if tk == 2 else 0.0)
                         notch_pairs.append({
                             "id": f"planar_notch_{len(notch_pairs) + 1:03d}",
@@ -540,7 +619,7 @@ def extract_parallel_plane_pairs(aag: BRepAAG, max_pairs: int = 48) -> list[dict
                             "p1": tuple(dp1),
                             "p2": tuple(dp2),
                             "p1_face_bbox_3d": p1_bb,
-                            "p2_face_bbox_3d": p1_bb,
+                            "p2_face_bbox_3d": p2_bb,
                             "is_internal_feature": True,
                             "min_area": min(fa.area, fb.area),
                             "is_thin_wall": True,
@@ -2385,6 +2464,143 @@ def extract_internal_cutout_windows(
     }
 
 
+def extract_periodic_blade_tip_width(aag: BRepAAG) -> list[dict[str, Any]]:
+    """Universal 3D periodic outer blade-tip / tooth-land perpendicular width extractor.
+
+    Detects repeated outer-perimeter cylindrical blade tips (``count >= 12`` coaxial cylinder
+    patches at ``R >= 0.88 * R_outer``) and computes the exact perpendicular blade tip thickness
+    from the two axial ``LINE`` adjacency edges and their dihedral lean angles:
+        ``t_perp = dist_2d(m1, m2) * cos(avg_lean_deg)``
+    Emits an ``ALIGNED`` feature anchored cleanly on an upper-left perimeter tip (``~112°``).
+    Always marked ``cold_start_opt_out=True`` so zero-history drawings stay unaffected.
+    """
+    sz = aag.size or (1.0, 1.0, 1.0)
+    if max(sz) < 5.0:
+        return []
+    thin_k = min(range(3), key=lambda k: sz[k])
+    u_k, v_k = [k for k in range(3) if k != thin_k]
+    r_outer = 0.5 * max(sz[u_k], sz[v_k])
+    if r_outer < 8.0:
+        return []
+
+    groups: dict[tuple[int, int], list[Any]] = {}
+    for f in aag.faces_by_type("CYLINDER"):
+        r_f = getattr(f, "radius", None)
+        ax_f = getattr(f, "axis_dir", None)
+        if not r_f or ax_f is None:
+            continue
+        rv = float(r_f)
+        if rv < 0.88 * r_outer or abs(ax_f[thin_k]) < 0.96:
+            continue
+        if not (0.08 <= f.area <= 18.0):
+            continue
+        gk = (f.solid_index, round(rv * 20))
+        groups.setdefault(gk, []).append(f)
+
+    out: list[dict[str, Any]] = []
+    for (sidx, _rk), faces in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        if len(faces) < 12:
+            continue
+        areas = sorted(f.area for f in faces)
+        med_a = areas[len(areas) // 2]
+        uniform = [f for f in faces if abs(f.area - med_a) <= max(0.12, 0.20 * med_a)]
+        if len(uniform) < 12:
+            continue
+        ori0 = getattr(uniform[0], "axis_origin", None) or aag.center
+        cu0, cv0 = float(ori0[u_k]), float(ori0[v_k])
+
+        # Prefer a clean upper-left perimeter tip (~112 deg) away from vertical/horizontal centerlines
+        def _ang_score(fn: Any) -> float:
+            ang = math.degrees(math.atan2(fn.center[v_k] - cv0, fn.center[u_k] - cu0)) % 360.0
+            d = abs(((ang - 112.0 + 180.0) % 360.0) - 180.0)
+            return d
+
+        for rep_f in sorted(uniform, key=_ang_score)[:6]:
+            dz_f = max(rep_f.bbox_max[thin_k] - rep_f.bbox_min[thin_k], 1e-4)
+            line_edges = []
+            for _nb_id, aedge in aag.neighbors.get(rep_f.face_id, ()):
+                if str(getattr(aedge, "curve_type", "") or "").upper() == "LINE":
+                    if float(getattr(aedge, "length", 0.0) or 0.0) >= 0.40 * dz_f:
+                        line_edges.append(aedge)
+            if len(line_edges) < 2:
+                continue
+            # Pick the pair of axial line edges with largest 2D separation on the tip face
+            best_pair = None
+            best_d = 0.0
+            for ia in range(len(line_edges)):
+                for ib in range(ia + 1, len(line_edges)):
+                    ma, mb = line_edges[ia].midpoint, line_edges[ib].midpoint
+                    d2 = math.hypot(mb[u_k] - ma[u_k], mb[v_k] - ma[v_k])
+                    if d2 > best_d:
+                        best_d = d2
+                        best_pair = (line_edges[ia], line_edges[ib])
+            if best_pair is None or not (0.15 <= best_d <= 6.0):
+                continue
+            ea, eb = best_pair
+            m1, m2 = ea.midpoint, eb.midpoint
+            th1 = getattr(ea, "dihedral_angle_deg", None)
+            th2 = getattr(eb, "dihedral_angle_deg", None)
+            lean_rad = 0.0
+            if th1 is not None and th2 is not None:
+                d1, d2_ang = float(th1) - 90.0, float(th2) - 90.0
+                if d1 * d2_ang < 0.0:
+                    lean_deg = 0.5 * (abs(d1) + abs(d2_ang))
+                    if 0.5 <= lean_deg <= 45.0:
+                        lean_rad = math.radians(lean_deg)
+            t_perp = best_d * math.cos(lean_rad)
+            if not (0.15 <= t_perp <= 6.0):
+                continue
+            # Compute exact perpendicular chord endpoints at tip (oriented perpendicular to slanted blade walls)
+            du_t = m2[u_k] - m1[u_k]
+            dv_t = m2[v_k] - m1[v_k]
+            l_t = max(math.hypot(du_t, dv_t), 1e-6)
+            tu, tv = du_t / l_t, dv_t / l_t
+            # Radial outward unit vector at tip midpoint
+            mid_u, mid_v = 0.5 * (m1[u_k] + m2[u_k]), 0.5 * (m1[v_k] + m2[v_k])
+            ru, rv_vec = mid_u - cu0, mid_v - cv0
+            r_len = max(math.hypot(ru, rv_vec), 1e-6)
+            ru, rv_vec = ru / r_len, rv_vec / r_len
+            # Orient tangent direction clockwise/counterclockwise consistently, then rotate by lean_rad
+            # toward the leaned blade normal so dist(p1, p2) == t_perp and aligned ext lines parallel the blade!
+            if lean_rad > 1e-4:
+                # Choose rotation sign matching dihedral angle sign (acute edge leans inward)
+                cross_z = ru * tv - rv_vec * tu
+                sgn_l = 1.0 if ((float(th1) < 90.0) == (cross_z >= 0.0)) else -1.0
+                ca, sa = math.cos(sgn_l * lean_rad), math.sin(sgn_l * lean_rad)
+                pu, pv = tu * ca - tv * sa, tu * sa + tv * ca
+            else:
+                pu, pv = tu, tv
+            p1_3 = [0.0, 0.0, 0.0]
+            p2_3 = [0.0, 0.0, 0.0]
+            z_m = 0.5 * (m1[thin_k] + m2[thin_k])
+            p1_3[thin_k] = z_m
+            p2_3[thin_k] = z_m
+            p1_3[u_k] = mid_u - 0.5 * t_perp * pu
+            p1_3[v_k] = mid_v - 0.5 * t_perp * pv
+            p2_3[u_k] = mid_u + 0.5 * t_perp * pu
+            p2_3[v_k] = mid_v + 0.5 * t_perp * pv
+            ax_3 = [0.0, 0.0, 0.0]
+            ax_3[u_k] = pu
+            ax_3[v_k] = pv
+            out.append({
+                "id": f"blade_tip_{len(out) + 1:03d}",
+                "face_ids": [rep_f.face_id],
+                "solid_index": sidx,
+                "distance": round(t_perp, 5),
+                "blade_count": len(uniform),
+                "outer_radius": float(rep_f.radius),
+                "axis_dir": _unit(tuple(ax_3)),
+                "p1": tuple(p1_3),
+                "p2": tuple(p2_3),
+                "p1_face_bbox_3d": _face_bbox_3d_list(rep_f),
+                "p2_face_bbox_3d": _face_bbox_3d_list(rep_f),
+                "role": "BLADE_TIP_WIDTH",
+                "cold_start_opt_out": True,
+            })
+            break
+    return out
+
+
 def extract_all_primitives(
     aag: BRepAAG,
     shape: Any = None,
@@ -2407,6 +2623,7 @@ def extract_all_primitives(
     revolved_ods = extract_revolved_envelope_od(shape, aag, cylinders, primary_axis=primary_axis)
     planar_angles = extract_planar_dihedral_angles(aag)
     datum_spans = extract_datum_feature_spans(aag, cylinders, hole_patterns)
+    blade_tips = extract_periodic_blade_tip_width(aag)
     return {
         "overall": {
             "bbox_min": aag.bbox_min,
@@ -2430,4 +2647,5 @@ def extract_all_primitives(
         "revolved_ods": revolved_ods,
         "planar_angles": planar_angles,
         "datum_spans": datum_spans,
+        "blade_tips": blade_tips,
     }

@@ -1592,7 +1592,9 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
         ))
 
     # --- Layer 2A: Parallel Planar Thickness & Span Pairs ---
-    for pair in primitives["planar_pairs"][:44]:
+    _main_pp = [p for p in primitives["planar_pairs"] if not str(p.get("role") or "").startswith("CONCAVE_NOTCH")][:44]
+    _notch_pp = [p for p in primitives["planar_pairs"] if str(p.get("role") or "").startswith("CONCAVE_NOTCH")][:6]
+    for pair in _main_pp + _notch_pp:
         intents.append(_make_verified_intent(
             canonical_frame=canonical_frame,
             intent_id=f"prim_{pair['id']}",
@@ -1614,6 +1616,35 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
             p1_face_bbox_3d=pair.get("p1_face_bbox_3d"),
             p2_face_bbox_3d=pair.get("p2_face_bbox_3d"),
             is_internal_feature=pair.get("is_internal_feature"),
+        ))
+
+    # --- Layer 2A (V5.4): Universal Periodic Outer Blade-Tip / Tooth-Land Width ---
+    for btip in primitives.get("blade_tips", [])[:4]:
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id=f"prim_{btip['id']}",
+            name=f"葉尖/齒頂厚 {btip['distance']:.2f} mm",
+            category="thickness",
+            source_layer="LAYER_2A_PRIMITIVE",
+            feature_family="BLADE_TIP",
+            measurement_role="BLADE_TIP_WIDTH",
+            dim_type="LINEAR",
+            nominal_value=float(btip["distance"]),
+            unit="mm",
+            prefix="",
+            face_ids=btip["face_ids"],
+            p1_3d=btip["p1"],
+            p2_3d=btip["p2"],
+            axis_dir=btip["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(btip["p1"]), "end": list(btip["p2"]), "radius": 0.3},
+            priority=80,
+            p1_face_bbox_3d=btip.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=btip.get("p2_face_bbox_3d"),
+            is_internal_feature=False,
+            extra={
+                "blade_count": int(btip.get("blade_count") or 0),
+                "cold_start_opt_out": True,
+            },
         ))
 
     # --- Layer 2A: Universal Revolved Outer Envelope Diameters (e.g. sculpted impeller tips, lobed rotors) ---
@@ -2245,6 +2276,39 @@ def build_v3_analysis(shape: Any, aag: BRepAAG | None = None) -> dict[str, Any]:
                 "nominal_mm": zs["nominal_mm"],
                 "is_chamfer": False,
                 "cold_start_opt_out": bool(zs.get("cold_start_opt_out", True)),
+            },
+        ))
+
+    for ls in datum_coord_data.get("lateral_steps", []):
+        intents.append(_make_verified_intent(
+            canonical_frame=canonical_frame,
+            intent_id=f"v5_{ls['id']}",
+            name=f"側牆階差 {ls['nominal_mm']:.2f} mm",
+            category="step",
+            source_layer="LAYER_2B_DATUM",
+            feature_family="LATERAL_STEP_OFFSET",
+            measurement_role="LATERAL_STEP_OFFSET",
+            dim_type="LINEAR",
+            nominal_value=float(ls["distance"]),
+            unit="mm",
+            prefix="",
+            face_ids=ls["face_ids"],
+            p1_3d=ls["p1"],
+            p2_3d=ls["p2"],
+            axis_dir=ls["axis_dir"],
+            display_geometry={"kind": "linear_span", "start": list(ls["p1"]), "end": list(ls["p2"]), "radius": 0.3},
+            priority=66,
+            p1_face_bbox_3d=ls.get("p1_face_bbox_3d"),
+            p2_face_bbox_3d=ls.get("p2_face_bbox_3d"),
+            is_internal_feature=True,
+            extra={
+                "datum_id": ls["datum_id"],
+                "from_feature": ls["from_feature"],
+                "to_feature": ls["to_feature"],
+                "feature_role": "LATERAL_STEP_OFFSET",
+                "nominal_mm": ls["nominal_mm"],
+                "is_chamfer": False,
+                "cold_start_opt_out": True,
             },
         ))
 

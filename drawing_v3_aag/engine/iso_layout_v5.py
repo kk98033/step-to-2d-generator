@@ -538,11 +538,15 @@ def layout_viewports_iso_cross_v5(
             ty_top = cy - 0.5 * ph_v - 1.0
             return (tcx_v - 0.5 * tw_v, ty_top - 3.6, tcx_v + 0.5 * tw_v, ty_top)
 
-        def _solve_interlock(slots: dict[str, tuple[int, int]]) -> tuple[str, list[tuple[float, float]]] | None:
+        def _solve_interlock(
+            slots: dict[str, tuple[int, int]],
+            *,
+            eff_gap_x_i: float = 4.8,
+            eff_gap_y_i: float = 5.4,
+            sub_pad_i: float = 3.2,
+        ) -> tuple[str, list[tuple[float, float]]] | None:
             cols_u = sorted({slots[v][0] for v in vnames_l})
             rows_u = sorted({slots[v][1] for v in vnames_l})
-            eff_gap_x_i = 2.6
-            eff_gap_y_i = 4.6
 
             # Compute per-column left/right & per-row top/bot around shared part center
             col_l = {c: max(0.5 * sizes[i][0] + offsets[i][0] for i, v in enumerate(vnames_l) if slots[v][0] == c) for c in cols_u}
@@ -659,7 +663,7 @@ def layout_viewports_iso_cross_v5(
                             if _rects_overlap(sb_c, placed_titles[prev_i], pad=1.6):
                                 return False, -1.0
                             for sb_p in placed_subs[prev_i]:
-                                if _rects_overlap(sb_c, sb_p, pad=2.0):
+                                if _rects_overlap(sb_c, sb_p, pad=sub_pad_i):
                                     return False, -1.0
                     placed_subs.append(subs_w)
                     placed_parts.append(pb_w)
@@ -706,10 +710,11 @@ def layout_viewports_iso_cross_v5(
                 return None
             return ("ISO_3RD_ANGLE_CROSS_INTERLOCK", best_c_i)
 
-        for slots_c in slot_candidates:
-            solved_il = _solve_interlock(slots_c)
-            if solved_il is not None:
-                return solved_il
+        for gx_try, gy_try, sp_try in ((5.0, 5.6, 3.4), (3.4, 4.8, 2.2), (2.6, 4.6, 2.0)):
+            for slots_c in slot_candidates:
+                solved_il = _solve_interlock(slots_c, eff_gap_x_i=gx_try, eff_gap_y_i=gy_try, sub_pad_i=sp_try)
+                if solved_il is not None:
+                    return solved_il
     return None
 
 

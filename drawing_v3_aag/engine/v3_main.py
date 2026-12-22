@@ -3268,8 +3268,10 @@ class V3EngineService:
                 # V5.2 Group-1/2 Universal Aligned-Frame Clock-Quadrant Spatial Disambiguation:
                 # BONUS-ONLY tie-breaker (NEVER adds a positive penalty that could let an approximate
                 # wrong-nominal match beat an exact 0.000 mm match like 59.31 beating 59.40 or 6.50 beating 6.55!).
-                if gt_orient == "ALIGNED" and i_role == "SUBBODY_OBB_SPAN":
-                    view_adj -= 0.006
+                if gt_orient == "ALIGNED" and i_role in ("SUBBODY_OBB_SPAN", "BLADE_TIP_WIDTH"):
+                    view_adj -= (0.014 if i_role == "BLADE_TIP_WIDTH" else 0.006)
+                elif src_vt_c in ("front", "back") and i_role in ("CONCAVE_NOTCH_WIDTH", "CONCAVE_NOTCH_DEPTH"):
+                    view_adj -= 0.008
                 g2d_ps = c.get("geometry_2d") if isinstance(c.get("geometry_2d"), dict) else {}
                 ps_tie = str(c.get("placement_side") or g2d_ps.get("placement_side") or "").strip().upper()
                 clk_ps = c.get("clock_angle_deg")

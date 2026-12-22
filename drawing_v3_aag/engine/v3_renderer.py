@@ -953,6 +953,8 @@ def _export_themed_artifacts(
     cfg = ez_draw_config.Configuration(
         background_policy=ez_draw_config.BackgroundPolicy.CUSTOM,
         custom_bg_color=bg_hex,
+        lineweight_scaling=1.0,
+        min_lineweight=0.05,
     )
     try:
         backend = SVGBackend()
@@ -1060,27 +1062,31 @@ def _setup_v3_document(paper_scale: float, *, fine_lineweight: bool = False) -> 
             doc.linetypes.add(name, pattern=pattern, description=desc)
 
     pitch_ltype = "V3_CENTER_PITCH" if "V3_CENTER_PITCH" in doc.linetypes else "V3_CENTER"
-    vis_lw = 18 if fine_lineweight else 35
-    hid_lw = 13 if fine_lineweight else 18
+    # V5.4 ISO 128-20 Lineweight Hierarchy: VISIBLE outline MUST stay >=2.2x thicker than DIM/CALLOUT/CENTER!
+    vis_lw = 20 if fine_lineweight else 30
+    dim_lw = 9 if fine_lineweight else 13
+    hair_lw = 5 if fine_lineweight else 9
+    cut_lw = 25 if fine_lineweight else 30
+    thm_lw = 13 if fine_lineweight else 18
     # Industrial CAD layers (ACI colors for AutoCAD + themed true-color overrides for PNG/PDF exports)
     layer_specs = [
         ("VISIBLE", 7, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_1", 7, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_2", 7, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_3", 7, "CONTINUOUS", vis_lw),
-        ("HIDDEN", 8, "V3_DASHED", hid_lw),
-        ("CENTER", 1, "V3_CENTER", 18),
-        ("CENTER_PITCH", 5, pitch_ltype, 18),
-        ("CUTLINE", 6, "V3_CENTER", 35),
-        ("DIM", 3, "CONTINUOUS", 20),
-        ("SECTION_HATCH", 6, "CONTINUOUS", 13),
-        ("BORDER", 4, "CONTINUOUS", 35),
-        ("TITLE", 4, "CONTINUOUS", 18),
-        ("NOTES", 2, "CONTINUOUS", 18),
-        ("CPK_SYMBOL", 2, "CONTINUOUS", 20),
-        ("CALLOUT", 3, "CONTINUOUS", 20),
-        ("THERMAL_HEAT", 1, "V3_DASHED", 20),
-        ("THERMAL_COOL", 5, "V3_DASHED", 20),
+        ("HIDDEN", 8, "V3_DASHED", hair_lw),
+        ("CENTER", 1, "V3_CENTER", hair_lw),
+        ("CENTER_PITCH", 5, pitch_ltype, hair_lw),
+        ("CUTLINE", 6, "V3_CENTER", cut_lw),
+        ("DIM", 3, "CONTINUOUS", dim_lw),
+        ("SECTION_HATCH", 6, "CONTINUOUS", dim_lw),
+        ("BORDER", 4, "CONTINUOUS", 30),
+        ("TITLE", 4, "CONTINUOUS", 15),
+        ("NOTES", 2, "CONTINUOUS", 15),
+        ("CPK_SYMBOL", 2, "CONTINUOUS", dim_lw),
+        ("CALLOUT", 3, "CONTINUOUS", dim_lw),
+        ("THERMAL_HEAT", 1, "V3_DASHED", thm_lw),
+        ("THERMAL_COOL", 5, "V3_DASHED", thm_lw),
     ]
     for lname, color, ltype, lweight in layer_specs:
         if lname in doc.layers:
@@ -5167,7 +5173,7 @@ def _add_filled_arrowhead(
         return None
     ux, uy = dx / seg_l, dy / seg_l
     px, py = -uy, ux
-    hw = size * 0.32
+    hw = size * 0.19
     b1 = (tip[0] - ux * size + px * hw, tip[1] - uy * size + py * hw)
     b2 = (tip[0] - ux * size - px * hw, tip[1] - uy * size - py * hw)
     return msp.add_solid([tip, b1, b2, b2], dxfattribs={"layer": layer})
@@ -5203,6 +5209,8 @@ def _draw_linear_dimension_outside(
     gt_raw_text: str | None = None,
     typo_scale: float = 1.0,
     thin_v_dim_count: int = 0,
+    thin_h_dim_count: int = 0,
+    prefer_clock_deg: float | None = None,
 ) -> Any:
     """Place a native 1:1 mm linear dimension STRICTLY outside part_bbox with zero text overlap
     and zero collinear dimension-line stacking conflicts."""
@@ -5241,7 +5249,14 @@ def _draw_linear_dimension_outside(
         if abs(dx) >= abs(dy):
             target_dir = (0.0, 1.0) if side_u == "RIGHT" else (0.0, -1.0)
         else:
-            target_dir = (1.0, 0.0) if side_u == "TOP" else (-1.0, 0.0)
+            _px_m_p = 0.5 * (p1[0] + p2[0])
+            _pw_p = max(part_bbox[2] - part_bbox[0], 1e-6)
+            if (_px_m_p - part_bbox[0]) <= 0.35 * _pw_p:
+                target_dir = (-1.0, 0.0)
+            elif (part_bbox[2] - _px_m_p) <= 0.35 * _pw_p:
+                target_dir = (1.0, 0.0)
+            else:
+                target_dir = (1.0, 0.0) if side_u == "TOP" else (-1.0, 0.0)
         if nx * target_dir[0] + ny * target_dir[1] < 0:
             nx, ny = -nx, -ny
     elif dot_n < 0:
@@ -5257,7 +5272,7 @@ def _draw_linear_dimension_outside(
     _dense_track_cnt = sum(len(v_tr) for v_tr in (occupied_dim_tracks or {}).values()) if isinstance(occupied_dim_tracks, Mapping) else 0
     _is_dense_view_dim = (_dense_track_cnt >= 6) or (len(occupied_text_boxes) >= 8) or (ts_l < 0.95)
     txt_h = max(1.65, (2.25 if _is_dense_view_dim else 2.5) * ts_l) * inv_s
-    asz = max(1.65, (2.25 if _is_dense_view_dim else 2.6) * ts_l) * inv_s
+    asz = max(1.25, (1.85 if _is_dense_view_dim else 2.25) * ts_l) * inv_s
     base_margin = max(3.1, (4.8 if _is_dense_view_dim else 5.8) * ts_l) * inv_s
     rail_step = (
         max(max(3.2, 4.6 * ts_l) * inv_s, 2.00 * txt_h)
@@ -5265,7 +5280,7 @@ def _draw_linear_dimension_outside(
         else (max(5.5 * inv_s, 2.7 * txt_h) if occupied_dim_tracks is not None else (5.5 * inv_s))
     )
     max_along_shift = max(9.5, 13.5 * ts_l) * inv_s
-    max_shoulder_len = max(12.5, 18.0 * ts_l) * inv_s
+    max_shoulder_len = 18.5 * inv_s
 
     eff_dec = max(0, min(4, int(decimal_places))) if decimal_places is not None else 2
     base_override: dict[str, Any] = {
@@ -5279,8 +5294,10 @@ def _draw_linear_dimension_outside(
         "dimtsz": 0.0,  # True closed-filled mechanical arrowheads (not architectural ticks)
         "dimblk": "",
         "dimgap": 0.65 * inv_s,
-        "dimexo": (0.15 * inv_s) if (section_core_geom is not None and span <= 8.0) else ((1.0 * inv_s) if anchor_scope == "LOCAL_FEATURE" else (0.65 * inv_s)),
-        "dimexe": 1.3 * inv_s,
+        "dimexo": (0.15 * inv_s) if (section_core_geom is not None and span <= 8.0) else ((0.85 * inv_s) if anchor_scope == "LOCAL_FEATURE" else (0.55 * inv_s)),
+        "dimexe": max(0.75, (1.05 if _is_dense_view_dim else 1.25) * ts_l) * inv_s,
+        "dimlwd": -1,   # Strictly BYLAYER so DIM hairline weight (0.09/0.13 mm) applies cleanly!
+        "dimlwe": -1,
         "dimtmove": 2,  # Move text freely; we draw crisp orthogonal shoulder lines when shifted outside span!
         "dimtad": 1,    # Text strictly ABOVE dimension line (never cut by dim line!)
         "dimclrd": 3,
@@ -5511,41 +5528,87 @@ def _draw_linear_dimension_outside(
         )
     )
     if _use_thin_v_comb:
-        # Gate-10 universal grounding guard: ONLY place a local comb dim at raw (p1, p2) when BOTH
-        # endpoints lie within <= 1.2 mm of actual visible geometry (prevents mid-air comb arrows over
-        # central cutouts/lugs when the wall only exists on outer flanges!).
-        _comb_vis_segs = list(((section_core_geom or {}).get("segments") if isinstance(section_core_geom, Mapping) else ()) or ())
-        if not _comb_vis_segs and isinstance(silhouette_pts, Mapping):
-            _comb_vis_segs = list(silhouette_pts.get("segments") or ())
-        if _comb_vis_segs:
-            def _comb_pt_grounded(q_pt: tuple[float, float]) -> bool:
-                qx_g, qy_g = q_pt
-                for sa_g, sb_g in _comb_vis_segs:
-                    dx_g, dy_g = sb_g[0] - sa_g[0], sb_g[1] - sa_g[1]
-                    l2_g = dx_g * dx_g + dy_g * dy_g
-                    if l2_g < 1e-10:
-                        dg = math.hypot(qx_g - sa_g[0], qy_g - sa_g[1])
-                    else:
-                        tg = max(0.0, min(1.0, ((qx_g - sa_g[0]) * dx_g + (qy_g - sa_g[1]) * dy_g) / l2_g))
-                        dg = math.hypot(qx_g - (sa_g[0] + tg * dx_g), qy_g - (sa_g[1] + tg * dy_g))
-                    if dg <= 1.20:
-                        return True
-                return False
-            if not (_comb_pt_grounded(p1) and _comb_pt_grounded(p2)):
+        # V5.4.1 Grounded Face-Overlap Stationing:
+        # Compute real planar face overlap [ov_x0, ov_x1] FIRST, find a grounded station (<= 1.2 mm
+        # from real visible HLR geometry) nearest to prefer_clock_deg (or raw _anchor_xm), and ONLY
+        # disable _use_thin_v_comb if NO grounded point exists along the real face overlap!
+        _ov_x0_c, _ov_x1_c = None, None
+        _sp1_c = eff_anchor_meta.get("p1_span_2d")
+        _sp2_c = eff_anchor_meta.get("p2_span_2d")
+        if (
+            isinstance(_sp1_c, (list, tuple)) and len(_sp1_c) >= 4
+            and isinstance(_sp2_c, (list, tuple)) and len(_sp2_c) >= 4
+        ):
+            _ox0_t = max(float(_sp1_c[0]), float(_sp2_c[0])) + ox
+            _ox1_t = min(float(_sp1_c[2]), float(_sp2_c[2])) + ox
+            if _ox1_t - _ox0_t >= 6.0:
+                _ov_x0_c, _ov_x1_c = _ox0_t, _ox1_t
+        _comb_vis_segs_v = list(((section_core_geom or {}).get("segments") if isinstance(section_core_geom, Mapping) else ()) or ())
+        if isinstance(silhouette_pts, Mapping) and silhouette_pts.get("segments"):
+            _comb_vis_segs_v.extend(silhouette_pts.get("segments") or ())
+
+        def _is_v_pt_grounded(q_pt: tuple[float, float]) -> bool:
+            if not _comb_vis_segs_v:
+                return True
+            qx_g, qy_g = q_pt
+            for sa_g, sb_g in _comb_vis_segs_v:
+                dx_g, dy_g = sb_g[0] - sa_g[0], sb_g[1] - sa_g[1]
+                l2_g = dx_g * dx_g + dy_g * dy_g
+                if l2_g < 1e-10:
+                    dg = math.hypot(qx_g - sa_g[0], qy_g - sa_g[1])
+                else:
+                    tg = max(0.0, min(1.0, ((qx_g - sa_g[0]) * dx_g + (qy_g - sa_g[1]) * dy_g) / l2_g))
+                    dg = math.hypot(qx_g - (sa_g[0] + tg * dx_g), qy_g - (sa_g[1] + tg * dy_g))
+                if dg <= 1.20:
+                    return True
+            return False
+
+        _comb_anchor_x = _anchor_xm
+        _comb_p1, _comb_p2 = p1, p2
+        _found_grounded_c = False
+        if _ov_x0_c is not None and _ov_x1_c is not None:
+            _pref_x_c = (
+                0.5 * (x0 + x1) + 0.36 * _strip_pw * math.cos(math.radians(prefer_clock_deg))
+                if prefer_clock_deg is not None
+                else _anchor_xm
+            )
+            _pref_x_c = max(_ov_x0_c + 1.0, min(_ov_x1_c - 1.0, _pref_x_c))
+            # Probe _pref_x_c first, then scan outward along the SAME real planar face for nearest grounded station
+            _cands_gx = [_pref_x_c]
+            for _step_gx in (3.0, 6.0, 10.0, 15.0, 22.0, 30.0):
+                if _pref_x_c + _step_gx <= _ov_x1_c - 0.8:
+                    _cands_gx.append(_pref_x_c + _step_gx)
+                if _pref_x_c - _step_gx >= _ov_x0_c + 0.8:
+                    _cands_gx.append(_pref_x_c - _step_gx)
+            for _gx in _cands_gx:
+                if _is_v_pt_grounded((_gx, p1[1])) and _is_v_pt_grounded((_gx, p2[1])):
+                    _comb_anchor_x = _gx
+                    _comb_p1 = (_gx, p1[1])
+                    _comb_p2 = (_gx, p2[1])
+                    _found_grounded_c = True
+                    break
+        if not _found_grounded_c:
+            if _is_v_pt_grounded(p1) and _is_v_pt_grounded(p2):
+                _found_grounded_c = True
+            else:
                 _use_thin_v_comb = False
 
     if _use_thin_v_comb:
         from .quality_audit import _segments_intersect_box
-        _comb_pref_y = side_u if side_u in ("TOP", "BOTTOM") else ("BOTTOM" if (_anchor_ym - y0) <= (y1 - _anchor_ym) else "TOP")
+        if prefer_clock_deg is not None:
+            _sin_clk = math.sin(math.radians(prefer_clock_deg))
+            _comb_pref_y = "TOP" if _sin_clk >= -0.05 else "BOTTOM"
+        else:
+            _comb_pref_y = side_u if side_u in ("TOP", "BOTTOM") else ("BOTTOM" if (_anchor_ym - y0) <= (y1 - _anchor_ym) else "TOP")
         _comb_y_order = [_comb_pref_y, "TOP" if _comb_pref_y == "BOTTOM" else "BOTTOM"]
-        _comb_x_step = max(3.4 * inv_s, 1.95 * txt_h)
-        _comb_y_gap = max(2.6 * inv_s, 1.35 * txt_h)
+        _comb_x_step = max(2.8 * inv_s, 1.72 * txt_h)
+        _comb_y_gap = max(2.2 * inv_s, 1.25 * txt_h)
         _comb_ov = dict(base_override)
         _comb_ov["dimtih"] = 0
         _comb_ov["dimtoh"] = 0
         _comb_ov["dimexo"] = 0.15 * inv_s
         _x_offsets = [0.0]
-        for _k_cx in range(1, 12):
+        for _k_cx in range(1, 16):
             _x_offsets.append(_k_cx * _comb_x_step)
             _x_offsets.append(-_k_cx * _comb_x_step)
         _comb_placed = False
@@ -5553,24 +5616,35 @@ def _draw_linear_dimension_outside(
         for _cy_idx, _cy_side in enumerate(_comb_y_order):
             _cy_sign = 1.0 if _cy_side == "TOP" else -1.0
             for _cx_idx, _dx_c in enumerate(_x_offsets):
-                _xc = _anchor_xm + _dx_c
+                _xc = _comb_anchor_x + _dx_c
                 if _xc < x0 - 16.0 * inv_s or _xc > x1 + 16.0 * inv_s:
                     continue
-                if abs(_xc - _anchor_xm) > max(22.0 * inv_s, 0.30 * _strip_pw):
+                if abs(_xc - _comb_anchor_x) > max(26.0 * inv_s, 0.36 * _strip_pw):
                     continue
                 # Avoid collinear vertical dim lines sharing the same X column (shared across TOP & BOTTOM!)
                 _comb_track_key = "COMB_V"
                 if occupied_dim_tracks is not None and has_collinear_track_conflict(
-                    _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=1.85, interval_pad_mult=0.5
+                    _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=1.80, interval_pad_mult=0.5
                 ):
                     continue
+                # Keep extension lines ultra-short (<= 1.5 mm) when _xc sits directly inside the same real planar face overlap!
+                _use_p1_c, _use_p2_c = _comb_p1, _comb_p2
+                if (
+                    _ov_x0_c is not None and _ov_x1_c is not None
+                    and (_ov_x0_c + 0.5) <= _xc <= (_ov_x1_c - 0.5)
+                    and abs(_xc - _comb_p1[0]) > 1.2
+                ):
+                    _loc_x1 = max(_ov_x0_c + 0.4, min(_ov_x1_c - 0.4, _xc - (1.2 if _xc > _comb_anchor_x else -1.2)))
+                    if _is_v_pt_grounded((_loc_x1, p1[1])) and _is_v_pt_grounded((_loc_x1, p2[1])):
+                        _use_p1_c = (_loc_x1, p1[1])
+                        _use_p2_c = (_loc_x1, p2[1])
                 _d_mid = (_xc, _anchor_ym)
                 _tx_c = _xc - txt_h * (1.25 if has_stacked_tol else 0.88)
                 _ty_c = (y1 + _comb_y_gap + est_half_w) if _cy_sign > 0 else (y0 - _comb_y_gap - est_half_w)
                 _dim_c = msp.add_linear_dim(
                     base=_d_mid,
-                    p1=p1,
-                    p2=p2,
+                    p1=_use_p1_c,
+                    p2=_use_p2_c,
                     angle=90.0,
                     text=cad_text,
                     dimstyle="EZDXF",
@@ -5630,6 +5704,11 @@ def _draw_linear_dimension_outside(
                 if _outside_c and _ov_c == 0 and _seg_hit_c == 0 and _tb_hit_s == 0 and _self_hit_c == 0:
                     dim_entity = _dim_c.dimension
                     occupied_text_boxes.append(_tb_c)
+                    _sdx_v, _sdy_v = _stem_seg[1][0] - _stem_seg[0][0], _stem_seg[1][1] - _stem_seg[0][1]
+                    _sl_v = math.hypot(_sdx_v, _sdy_v)
+                    if _sl_v > 19.5 * inv_s:
+                        _sr_v = (19.5 * inv_s) / _sl_v
+                        _stem_seg = (_stem_seg[0], (_stem_seg[0][0] + _sdx_v * _sr_v, _stem_seg[0][1] + _sdy_v * _sr_v))
                     _st_ent = msp.add_line(_stem_seg[0], _stem_seg[1], dxfattribs={"layer": "DIM"})
                     try:
                         _st_ent.set_xdata(APPID, [(1000, json.dumps({"entity_role": "DIM_SHOULDER", "owner_handle": dim_entity.dxf.handle}, ensure_ascii=False))])
@@ -5637,7 +5716,7 @@ def _draw_linear_dimension_outside(
                         pass
                     if occupied_dim_segments is not None:
                         occupied_dim_segments.append(_stem_seg)
-                    final_p1_use, final_p2_use = p1, p2
+                    final_p1_use, final_p2_use = _use_p1_c, _use_p2_c
                     final_side_used = _comb_track_key
                     final_track_coord = _xc
                     u_lo_track, u_hi_track = y0, y1
@@ -5648,6 +5727,175 @@ def _draw_linear_dimension_outside(
                     _comb_best = (_c_pen, _xc, _tx_c, _ty_c, _cy_side, _d_mid, _tb_c)
                 msp.delete_entity(_dim_c.dimension)
             if _comb_placed:
+                break
+
+    # V5.4 90°-Dual Vertical Thin-Strip Horizontal Comb Placer (_use_thin_h_comb):
+    # Exact 90° dual of _use_thin_v_comb for elongated vertical side views (ph >= 4.0 * pw, e.g. LEFT/RIGHT):
+    # anchors horizontal Z-step / thickness dims locally at their feature's OWN Y station and pokes text
+    # cleanly LEFT or RIGHT with short vertical extension lines (eliminating full-height vertical green bars
+    # slicing through the entire vertical part!).
+    _use_thin_h_comb = (
+        dim_entity is None
+        and is_axis_aligned
+        and (not is_vertical_dim)
+        and (not is_overall_ns)
+        and (_strip_ph >= 4.0 * _strip_pw)
+        and (thin_h_dim_count >= 3 and span <= 1.25 * _strip_pw)
+    )
+    if _use_thin_h_comb:
+        _comb_vis_segs_h = list(((section_core_geom or {}).get("segments") if isinstance(section_core_geom, Mapping) else ()) or ())
+        if not _comb_vis_segs_h and isinstance(silhouette_pts, Mapping):
+            _comb_vis_segs_h = list(silhouette_pts.get("segments") or ())
+
+        def _is_h_pt_grounded(q_pt: tuple[float, float]) -> bool:
+            if not _comb_vis_segs_h:
+                return True
+            qx_g, qy_g = q_pt
+            for sa_g, sb_g in _comb_vis_segs_h:
+                dx_g, dy_g = sb_g[0] - sa_g[0], sb_g[1] - sa_g[1]
+                l2_g = dx_g * dx_g + dy_g * dy_g
+                if l2_g < 1e-10:
+                    dg = math.hypot(qx_g - sa_g[0], qy_g - sa_g[1])
+                else:
+                    tg = max(0.0, min(1.0, ((qx_g - sa_g[0]) * dx_g + (qy_g - sa_g[1]) * dy_g) / l2_g))
+                    dg = math.hypot(qx_g - (sa_g[0] + tg * dx_g), qy_g - (sa_g[1] + tg * dy_g))
+                if dg <= 1.20:
+                    return True
+            return False
+
+        if not (_is_h_pt_grounded(p1) and _is_h_pt_grounded(p2)):
+            _use_thin_h_comb = False
+
+    if _use_thin_h_comb:
+        from .quality_audit import _segments_intersect_box
+        _ov_y0_h, _ov_y1_h = None, None
+        _sp1_h = eff_anchor_meta.get("p1_span_2d")
+        _sp2_h = eff_anchor_meta.get("p2_span_2d")
+        if (
+            isinstance(_sp1_h, (list, tuple)) and len(_sp1_h) >= 4
+            and isinstance(_sp2_h, (list, tuple)) and len(_sp2_h) >= 4
+        ):
+            _oy0_t = max(float(_sp1_h[1]), float(_sp2_h[1])) + oy
+            _oy1_t = min(float(_sp1_h[3]), float(_sp2_h[3])) + oy
+            if _oy1_t - _oy0_t >= 6.0:
+                _ov_y0_h, _ov_y1_h = _oy0_t, _oy1_t
+        _hcomb_anchor_y = _anchor_ym
+        _hcomb_p1, _hcomb_p2 = p1, p2
+        if _ov_y0_h is not None and _ov_y1_h is not None and prefer_clock_deg is not None:
+            _tgt_y_h = 0.5 * (y0 + y1) + 0.44 * _strip_ph * math.sin(math.radians(prefer_clock_deg))
+            _tgt_y_h = max(_ov_y0_h + 1.0, min(_ov_y1_h - 1.0, _tgt_y_h))
+            if _is_h_pt_grounded((p1[0], _tgt_y_h)) and _is_h_pt_grounded((p2[0], _tgt_y_h)):
+                _hcomb_anchor_y = _tgt_y_h
+                _hcomb_p1 = (p1[0], _tgt_y_h)
+                _hcomb_p2 = (p2[0], _tgt_y_h)
+        if prefer_clock_deg is not None:
+            _hcomb_pref_x = "LEFT" if math.cos(math.radians(prefer_clock_deg)) <= 0.10 else "RIGHT"
+        else:
+            _hcomb_pref_x = side_u if side_u in ("LEFT", "RIGHT") else ("LEFT" if (_anchor_xm - x0) <= (x1 - _anchor_xm) else "RIGHT")
+        _hcomb_x_order = [_hcomb_pref_x, "RIGHT" if _hcomb_pref_x == "LEFT" else "LEFT"]
+        _hcomb_y_step = max(3.4 * inv_s, 2.05 * txt_h)
+        _hcomb_x_gap = max(2.6 * inv_s, 1.35 * txt_h)
+        _hcomb_ov = dict(base_override)
+        _hcomb_ov["dimtih"] = 1
+        _hcomb_ov["dimtoh"] = 1
+        _hcomb_ov["dimexo"] = 0.15 * inv_s
+        _y_offsets = [0.0]
+        for _k_hy in range(1, 16):
+            _y_offsets.append(_k_hy * _hcomb_y_step)
+            _y_offsets.append(-_k_hy * _hcomb_y_step)
+        _hcomb_placed = False
+        for _hx_side in _hcomb_x_order:
+            _hx_sign = 1.0 if _hx_side == "RIGHT" else -1.0
+            for _dy_h in _y_offsets:
+                _yc = _hcomb_anchor_y + _dy_h
+                if _yc < y0 - 12.0 * inv_s or _yc > y1 + 12.0 * inv_s:
+                    continue
+                if abs(_yc - _hcomb_anchor_y) > max(26.0 * inv_s, 0.36 * _strip_ph):
+                    continue
+                _hcomb_track_key = "COMB_H"
+                if occupied_dim_tracks is not None and has_collinear_track_conflict(
+                    _hcomb_track_key, _yc, x0, x1, occupied_dim_tracks, txt_h, min_track_mult=1.80, interval_pad_mult=0.5
+                ):
+                    continue
+                _use_p1_h, _use_p2_h = _hcomb_p1, _hcomb_p2
+                if (
+                    _ov_y0_h is not None and _ov_y1_h is not None
+                    and (_ov_y0_h + 0.5) <= _yc <= (_ov_y1_h - 0.5)
+                    and abs(_yc - _hcomb_p1[1]) > 1.2
+                ):
+                    _loc_y1 = max(_ov_y0_h + 0.4, min(_ov_y1_h - 0.4, _yc - (1.2 if _yc > _hcomb_anchor_y else -1.2)))
+                    if _is_h_pt_grounded((p1[0], _loc_y1)) and _is_h_pt_grounded((p2[0], _loc_y1)):
+                        _use_p1_h = (p1[0], _loc_y1)
+                        _use_p2_h = (p2[0], _loc_y1)
+                _d_mid_h = (_anchor_xm, _yc)
+                _tx_h = (x1 + _hcomb_x_gap + est_half_w) if _hx_sign > 0 else (x0 - _hcomb_x_gap - est_half_w)
+                _ty_h = _yc + txt_h * (0.95 if has_stacked_tol else 0.65)
+                _dim_h = msp.add_linear_dim(
+                    base=_d_mid_h,
+                    p1=_use_p1_h,
+                    p2=_use_p2_h,
+                    angle=0.0,
+                    text=cad_text,
+                    dimstyle="EZDXF",
+                    override=dict(_hcomb_ov),
+                    dxfattribs={"layer": "DIM"},
+                )
+                _dim_h.set_location((_tx_h, _ty_h), leader=False, relative=False)
+                _safe_render_dim(_dim_h, inv_s=inv_s)
+                _virt_h = list(_dim_h.dimension.virtual_entities())
+                _t_ents_h = [e for e in _virt_h if e.dxftype() in ("TEXT", "MTEXT")]
+                _ext_h = bbox.extents(_t_ents_h)
+                if not _ext_h.has_data:
+                    msp.delete_entity(_dim_h.dimension)
+                    continue
+                _tb_h = (float(_ext_h.extmin.x), float(_ext_h.extmin.y), float(_ext_h.extmax.x), float(_ext_h.extmax.y))
+                if _hx_sign > 0 and _tb_h[0] < x1 + 1.8 * inv_s:
+                    _tx_h += (x1 + 2.2 * inv_s) - _tb_h[0]
+                    _dim_h.set_location((_tx_h, _ty_h), leader=False, relative=False)
+                    _safe_render_dim(_dim_h, inv_s=inv_s)
+                    _ext_h = bbox.extents([e for e in _dim_h.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")])
+                    if _ext_h.has_data:
+                        _tb_h = (float(_ext_h.extmin.x), float(_ext_h.extmin.y), float(_ext_h.extmax.x), float(_ext_h.extmax.y))
+                elif _hx_sign < 0 and _tb_h[2] > x0 - 1.8 * inv_s:
+                    _tx_h -= _tb_h[2] - (x0 - 2.2 * inv_s)
+                    _dim_h.set_location((_tx_h, _ty_h), leader=False, relative=False)
+                    _safe_render_dim(_dim_h, inv_s=inv_s)
+                    _ext_h = bbox.extents([e for e in _dim_h.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")])
+                    if _ext_h.has_data:
+                        _tb_h = (float(_ext_h.extmin.x), float(_ext_h.extmin.y), float(_ext_h.extmax.x), float(_ext_h.extmax.y))
+                if _tb_h[1] < _yc + 0.30 * inv_s:
+                    _ty_h += (_yc + 0.42 * inv_s) - _tb_h[1]
+                    _dim_h.set_location((_tx_h, _ty_h), leader=False, relative=False)
+                    _safe_render_dim(_dim_h, inv_s=inv_s)
+                    _ext_h = bbox.extents([e for e in _dim_h.dimension.virtual_entities() if e.dxftype() in ("TEXT", "MTEXT")])
+                    if _ext_h.has_data:
+                        _tb_h = (float(_ext_h.extmin.x), float(_ext_h.extmin.y), float(_ext_h.extmax.x), float(_ext_h.extmax.y))
+                _outside_h = _is_box_clear_of_part(_tb_h, part_bbox, inv_s, pad_mm=1.6)
+                _ov_h = sum(1 for ob in occupied_text_boxes if _boxes_overlap(_tb_h, ob, pad=0.75 * inv_s))
+                _stem_x0 = max(_use_p1_h[0], _use_p2_h[0]) if _hx_sign > 0 else min(_use_p1_h[0], _use_p2_h[0])
+                _stem_x1 = _tb_h[2] if _hx_sign > 0 else _tb_h[0]
+                _stem_seg_h = ((_stem_x0, _yc), (_stem_x1, _yc))
+                _seg_hit_h = sum(1 for ob in occupied_text_boxes if _segments_intersect_box(_stem_seg_h[0], _stem_seg_h[1], (ob[0] - 0.3 * inv_s, ob[1] - 0.3 * inv_s, ob[2] + 0.3 * inv_s, ob[3] + 0.3 * inv_s)))
+                _tb_hit_h = sum(1 for s0, s1 in (occupied_dim_segments or ()) if _segments_intersect_box(s0, s1, _tb_h))
+                _self_hit_h = 1 if _segments_intersect_box(_stem_seg_h[0], _stem_seg_h[1], _tb_h) else 0
+                if _outside_h and _ov_h == 0 and _seg_hit_h == 0 and _tb_hit_h == 0 and _self_hit_h == 0:
+                    dim_entity = _dim_h.dimension
+                    occupied_text_boxes.append(_tb_h)
+                    _sth_ent = msp.add_line(_stem_seg_h[0], _stem_seg_h[1], dxfattribs={"layer": "DIM"})
+                    try:
+                        _sth_ent.set_xdata(APPID, [(1000, json.dumps({"entity_role": "DIM_SHOULDER", "owner_handle": dim_entity.dxf.handle}, ensure_ascii=False))])
+                    except Exception:
+                        pass
+                    if occupied_dim_segments is not None:
+                        occupied_dim_segments.append(_stem_seg_h)
+                    final_p1_use, final_p2_use = _use_p1_h, _use_p2_h
+                    final_side_used = _hcomb_track_key
+                    final_track_coord = _yc
+                    u_lo_track, u_hi_track = x0, x1
+                    _hcomb_placed = True
+                    break
+                msp.delete_entity(_dim_h.dimension)
+            if _hcomb_placed:
                 break
 
     for s_idx, cur_side in enumerate(() if dim_entity is not None else side_candidates):
@@ -5722,10 +5970,18 @@ def _draw_linear_dimension_outside(
         # place text centered INSIDE the extension lines first even if requested side was parallel!
         force_inside_wide = span >= 1.65 * (2.0 * est_half_w)
         if is_narrow or (parallel and not force_inside_wide):
+            # Also offer a clear-of-part-band exterior shift when outer rails will shoot extension lines
+            # across [y0, y1] (for vertical dims) or [x0, x1] (for horizontal dims)!
+            if is_vertical_dim:
+                out_clr_hi = min(max(y1 - p2[1], 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
+                out_clr_lo = min(max(p1[1] - y0, 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
+            else:
+                out_clr_hi = min(max(x1 - p2[0], 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
+                out_clr_lo = min(max(p1[0] - x0, 0.0) + est_half_w + 1.8 * inv_s, 12.5 * inv_s)
             slot_specs: list[tuple[str, float]] = (
-                [("END", out1), ("START", -out1), ("END", out2), ("START", -out2)]
+                [("END", out1), ("START", -out1), ("END", out2), ("START", -out2), ("END", out_clr_hi), ("START", -out_clr_lo)]
                 if prefer_shift >= 0
-                else [("START", -out1), ("END", out1), ("START", -out2), ("END", out2)]
+                else [("START", -out1), ("END", out1), ("START", -out2), ("END", out2), ("START", -out_clr_lo), ("END", out_clr_hi)]
             )
         else:
             slot_specs = [
@@ -5817,8 +6073,9 @@ def _draw_linear_dimension_outside(
                         ty = p2[1] + min(abs(slot_shift), max_along_shift)
                     else:
                         ty = p1[1] - min(abs(slot_shift), max_along_shift)
-                    # Hard clamp relative to span endpoints so shoulders never exceed <=18mm!
-                    ty = max(p1[1] - max_along_shift, min(p2[1] + max_along_shift, ty))
+                    # Allow exterior clearance slots up to 17.5mm paper while keeping shoulders <= 22.5mm!
+                    _v_clamp = max(max_along_shift, 12.5 * inv_s)
+                    ty = max(p1[1] - _v_clamp, min(p2[1] + _v_clamp, ty))
                 else:
                     if slot_anchor == "MID":
                         base_pt = dim_line_mid
@@ -5915,6 +6172,11 @@ def _draw_linear_dimension_outside(
                 ):
                     occupied_text_boxes.append(tbox)
                     for sh_p1, sh_p2 in shoulder_segs:
+                        _sh_dx, _sh_dy = sh_p2[0] - sh_p1[0], sh_p2[1] - sh_p1[1]
+                        _sh_l = math.hypot(_sh_dx, _sh_dy)
+                        if _sh_l > 19.5 * inv_s:
+                            _sh_r = (19.5 * inv_s) / _sh_l
+                            sh_p2 = (sh_p1[0] + _sh_dx * _sh_r, sh_p1[1] + _sh_dy * _sh_r)
                         sh_e = msp.add_line(sh_p1, sh_p2, dxfattribs={"layer": "DIM"})
                         try:
                             sh_e.set_xdata(APPID, [(1000, json.dumps({"entity_role": "DIM_SHOULDER", "owner_handle": dim.dimension.dxf.handle}, ensure_ascii=False))])
@@ -5989,6 +6251,11 @@ def _draw_linear_dimension_outside(
             ftbox = (float(ext.extmin.x), float(ext.extmin.y), float(ext.extmax.x), float(ext.extmax.y))
             occupied_text_boxes.append(ftbox)
             for sh_p1, sh_p2 in _compute_connecting_shoulder(ftbox, fb_mid, fb_n[0], fb_n[1], p1, p2):
+                _sh_dx, _sh_dy = sh_p2[0] - sh_p1[0], sh_p2[1] - sh_p1[1]
+                _sh_l = math.hypot(_sh_dx, _sh_dy)
+                if _sh_l > 19.5 * inv_s:
+                    _sh_r = (19.5 * inv_s) / _sh_l
+                    sh_p2 = (sh_p1[0] + _sh_dx * _sh_r, sh_p1[1] + _sh_dy * _sh_r)
                 if not _segments_intersect_box(sh_p1, sh_p2, ftbox):
                     sh_e = msp.add_line(sh_p1, sh_p2, dxfattribs={"layer": "DIM"})
                     try:
@@ -6768,7 +7035,7 @@ def _draw_circular_diameter(
     inv_s = 1.0 / max(paper_scale, 0.05)
     ts_d = max(0.70, min(1.0, float(typo_scale)))
     txt_h = max(1.75, 2.6 * ts_d) * inv_s
-    asz = max(1.75, 2.6 * ts_d) * inv_s
+    asz = max(1.35, 2.05 * ts_d) * inv_s
     max_leader_model = 34.0 * inv_s
     eff_dec = max(0, min(4, int(decimal_places))) if decimal_places is not None else 2
     override: dict[str, Any] = {
@@ -6786,6 +7053,8 @@ def _draw_circular_diameter(
         "dimtih": 0,
         "dimtoh": 1,   # Keep exterior diameter text horizontal for crisp readability
         "dimtmove": 2,
+        "dimlwd": -1,
+        "dimlwe": -1,
         "dimclrd": 3,
         "dimclre": 3,
         "dimclrt": 3,
@@ -7089,12 +7358,14 @@ def _draw_angular_dimension(
         "dimadec": eff_adec,
         "dimazin": 0,
         "dimtxt": txt_h,
-        "dimasz": 2.6 * inv_s,
+        "dimasz": 2.05 * inv_s,
         "dimtsz": 0.0,
         "dimblk": "",
-        "dimgap": 0.7 * inv_s,
-        "dimexo": 0.4 * inv_s,
-        "dimexe": 1.4 * inv_s,
+        "dimgap": 0.65 * inv_s,
+        "dimexo": 0.35 * inv_s,
+        "dimexe": 1.15 * inv_s,
+        "dimlwd": -1,
+        "dimlwe": -1,
         "dimtmove": 2,
         "dimtad": 1,
         "dimtih": 1,
@@ -7670,15 +7941,32 @@ def _cap_and_balance_thin_view_linears(
             deduped.append(e)
 
         # Balance ONLY entries without an explicit reference placement_side (never flip GT BOTTOM -> TOP!)
+        # Respect strong physical side affinity: never fling a feature anchored within the outer 28% of
+        # one end all the way across the part to the opposite side (eliminates full-width interior lines!).
         free_entries = [e for e in deduped if not e["has_ref_ps"]]
         if len(free_entries) >= 4:
-            deduped_pos = sorted(free_entries, key=lambda e: (e[coord_key], e["nom"]))
-            n_low = min(max_per_side, len(deduped_pos) // 2)
-            if len(deduped_pos) - n_low > max_per_side:
-                n_low = len(deduped_pos) - max_per_side
-            for idx_e, e in enumerate(deduped_pos):
-                assigned = side_low if idx_e < n_low else side_high
-                side_overrides[id(e["pair"][0])] = assigned
+            ax_lo = pbox[0] if coord_key == "mx" else pbox[1]
+            ax_hi = pbox[2] if coord_key == "mx" else pbox[3]
+            ax_sp = max(ax_hi - ax_lo, 1e-6)
+            low_aff = [e for e in free_entries if (e[coord_key] - ax_lo) <= 0.28 * ax_sp]
+            high_aff = [e for e in free_entries if (ax_hi - e[coord_key]) <= 0.28 * ax_sp and e not in low_aff]
+            mid_aff = [e for e in free_entries if e not in low_aff and e not in high_aff]
+            if (low_aff or high_aff) and len(low_aff) <= max_per_side and len(high_aff) <= max_per_side:
+                for e in low_aff:
+                    side_overrides[id(e["pair"][0])] = side_low
+                for e in high_aff:
+                    side_overrides[id(e["pair"][0])] = side_high
+                rem_low = max(0, min(max_per_side - len(low_aff), (len(free_entries) // 2) - len(low_aff)))
+                for idx_m, e in enumerate(sorted(mid_aff, key=lambda x: (x[coord_key], x["nom"]))):
+                    side_overrides[id(e["pair"][0])] = side_low if idx_m < rem_low else side_high
+            else:
+                deduped_pos = sorted(free_entries, key=lambda e: (e[coord_key], e["nom"]))
+                n_low = min(max_per_side, len(deduped_pos) // 2)
+                if len(deduped_pos) - n_low > max_per_side:
+                    n_low = len(deduped_pos) - max_per_side
+                for idx_e, e in enumerate(deduped_pos):
+                    assigned = side_low if idx_e < n_low else side_high
+                    side_overrides[id(e["pair"][0])] = assigned
         for e in deduped:
             kept_indexed.append((e["orig_idx"], e["pair"]))
 
@@ -9563,13 +9851,18 @@ def render_v3_drawing(
             rail_counts: dict[str, int] = {}
             occupied_dim_tracks: dict[str, list[tuple[float, float, float]]] = {}
             v_linear_count_v = 0
+            h_linear_count_v = 0
             for _sc_v, _ic_v in items_in:
                 _ac_v = (_ic_v.get("anchors_by_view") or {}).get(anchor_v_override or v_key) or {}
                 if rot90_v and _ac_v and not _ac_v.get("rotate_90_ccw"):
                     _ac_v = _rot90_ccw_anchor(_ac_v)
                 if _ac_v.get("p1") and _ac_v.get("p2"):
-                    if abs(float(_ac_v["p2"][1]) - float(_ac_v["p1"][1])) > 1.25 * abs(float(_ac_v["p2"][0]) - float(_ac_v["p1"][0])):
+                    _adx_v = abs(float(_ac_v["p2"][0]) - float(_ac_v["p1"][0]))
+                    _ady_v = abs(float(_ac_v["p2"][1]) - float(_ac_v["p1"][1]))
+                    if _ady_v > 1.25 * _adx_v:
                         v_linear_count_v += 1
+                    elif _adx_v > 1.25 * _ady_v:
+                        h_linear_count_v += 1
             circ_angle_idx = 0
             anchor_lookup_v = anchor_v_override or ((sec_proj_view or "top") if is_section_like else v_key)
 
@@ -9944,6 +10237,8 @@ def render_v3_drawing(
                         gt_raw_text=sel_gt_raw_txt,
                         typo_scale=sheet_typo_scale,
                         thin_v_dim_count=v_linear_count_v,
+                        thin_h_dim_count=h_linear_count_v,
+                        prefer_clock_deg=ref_clock_deg,
                     )
                 elif mode == "ANGULAR_RAYS":
                     c = anchor.get("center") or [0.0, 0.0]

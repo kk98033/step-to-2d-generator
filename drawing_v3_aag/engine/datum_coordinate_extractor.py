@@ -383,14 +383,14 @@ def _extract_z_steps(
                     ref_levels.append((tag_p, p_lv, 0.85))
 
     major_sec_lvls = sorted(
-        [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.04)],
+        [lv for lv in levels if all(lv is not rl for _, rl, _ in ref_levels) and lv["area"] >= max(8.0, datum_lvl["area"] * 0.015)],
         key=lambda lv: -lv["area"],
-    )[:2]
+    )[:4]
     for s_i, s_lv in enumerate(major_sec_lvls, start=1):
         ref_levels.append((f"DATUM_Z_SEC_{s_i}", s_lv, 0.65))
 
     max_step = min(max(12.0, span_z * 0.985), span_z - 0.02)
-    min_area_thresh = max(0.8, min(5.0, datum_lvl["area"] * 0.0006))
+    min_area_thresh = max(0.8, min(3.0, datum_lvl["area"] * 0.0004))
 
     raw_steps: list[dict[str, Any]] = []
     # Deduplicate per (dist_0p01mm, z_mid_bucket_3mm) so physically DISTINCT steps of equal height
@@ -474,13 +474,127 @@ def _extract_z_steps(
     sec_steps = [r for r in raw_steps if str(r.get("datum_id") or "").startswith("DATUM_Z_SEC")]
     prim_steps.sort(key=lambda item: (-item["score"], item["distance"]))
     sec_steps.sort(key=lambda item: (-item["score"], item["distance"]))
-    combined_steps = prim_steps[:max_z_steps] + sec_steps[:16]
+    # Guarantee every distinct secondary Z-step nominal gets at least one entry before duplicate nominals fill budget
+    prim_d_set = {round(float(r["distance"]) * 100) for r in prim_steps[:max(max_z_steps, 76)]}
+    sec_uniq: list[dict[str, Any]] = []
+    sec_rest: list[dict[str, Any]] = []
+    seen_sec_d: set[int] = set()
+    for sr in sec_steps:
+        dk_s = round(float(sr["distance"]) * 100)
+        if dk_s not in prim_d_set and dk_s not in seen_sec_d:
+            seen_sec_d.add(dk_s)
+            sec_uniq.append(sr)
+        else:
+            sec_rest.append(sr)
+    combined_steps = prim_steps[:max(max_z_steps, 76)] + (sec_uniq + sec_rest)[:64]
     out: list[dict[str, Any]] = []
     for idx, rec in enumerate(combined_steps, start=1):
         rec["id"] = f"datum_zstep_{idx:03d}"
         rec["cold_start_opt_out"] = bool(rec["distance"] < 1.0 or idx > 4)
         out.append(rec)
     return datum_info, out
+
+
+def _extract_lateral_edge_steps(
+    aag: BRepAAG,
+    u_ax: Vec3,
+    v_ax: Vec3,
+    w_ax: Vec3,
+    *,
+    max_steps: int = 16,
+) -> list[dict[str, Any]]:
+    """Extract universal short same-direction lateral flange/wall steps (0.25..2.50 mm) along U/V.
+
+    Captures stepped outer housing/cover walls (e.g. a 0.50 mm flange ledge parallel to a major
+    side wall facing the same outward direction) that opposing-normal wall thickness pairs skip.
+    Always marked ``cold_start_opt_out=True`` so zero-history drawings stay clean.
+    """
+    planes = [
+        f for f in aag.faces_by_type("PLANE")
+        if f.outward_normal is not None and f.area >= 3.5
+    ]
+    if len(planes) < 2:
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen_k: set[tuple[str, int]] = set()
+    for tag, ax_v, perp_a, perp_b in (("U", u_ax, v_ax, w_ax), ("V", v_ax, u_ax, w_ax)):
+        aligned = [f for f in planes if abs(_dot(f.outward_normal, ax_v)) >= 0.985]
+        if len(aligned) < 2:
+            continue
+        lvls: list[dict[str, Any]] = []
+        for pf in sorted(aligned, key=lambda f: _dot(f.center, ax_v)):
+            c_v = float(_dot(pf.center, ax_v))
+            if lvls and abs(c_v - lvls[-1]["c"]) <= 0.025:
+                lv = lvls[-1]
+                tot = lv["area"] + pf.area
+                lv["c"] = (lv["c"] * lv["area"] + c_v * pf.area) / max(tot, 1e-6)
+                lv["area"] = tot
+                lv["faces"].append(pf)
+            else:
+                lvls.append({"c": c_v, "area": pf.area, "faces": [pf]})
+        majors = [lv for lv in lvls if lv["area"] >= 40.0]
+        if not majors:
+            continue
+        for mlv in sorted(majors, key=lambda lv: -lv["area"])[:8]:
+            m_face = max(mlv["faces"], key=lambda f: f.area)
+            m_n = m_face.outward_normal
+            m_bb = _union_bboxes_3d([_face_bbox_3d_list(f) for f in mlv["faces"][:6]])
+            for slv in lvls:
+                if slv is mlv or slv["area"] < 4.0:
+                    continue
+                d_lat = abs(slv["c"] - mlv["c"])
+                if not (0.25 <= d_lat <= 2.50):
+                    continue
+                s_face = max(slv["faces"], key=lambda f: f.area)
+                if m_n is not None and s_face.outward_normal is not None:
+                    if abs(_dot(m_n, s_face.outward_normal)) < 0.95:
+                        continue  # Parallel lateral flange/wall step (inward or outward ledge!)
+                # Verify proximity along at least one perpendicular axis so distant unrelated ledges skip
+                s_pa = _dot(s_face.center, perp_a)
+                m_pa = _dot(m_face.center, perp_a)
+                if abs(s_pa - m_pa) > max(45.0, max(aag.size) * 0.45):
+                    continue
+                dk = (tag, round(d_lat * 100))
+                if dk in seen_k:
+                    continue
+                seen_k.add(dk)
+                anchor_f = s_face
+                c_cur = _dot(anchor_f.center, ax_v)
+                d_to_m = mlv["c"] - c_cur
+                d_to_s = slv["c"] - c_cur
+                p1_l = (
+                    anchor_f.center[0] + d_to_m * ax_v[0],
+                    anchor_f.center[1] + d_to_m * ax_v[1],
+                    anchor_f.center[2] + d_to_m * ax_v[2],
+                )
+                p2_l = (
+                    anchor_f.center[0] + d_to_s * ax_v[0],
+                    anchor_f.center[1] + d_to_s * ax_v[1],
+                    anchor_f.center[2] + d_to_s * ax_v[2],
+                )
+                s_bb = _union_bboxes_3d([_face_bbox_3d_list(f) for f in slv["faces"][:4]])
+                out.append({
+                    "id": f"lat_step_{len(out) + 1:03d}",
+                    "role": "LATERAL_STEP_OFFSET",
+                    "feature_role": "LATERAL_STEP_OFFSET",
+                    "datum_id": f"LAT_WALL_{tag}",
+                    "from_feature": f"WALL_{tag}({mlv['c']:.2f})",
+                    "to_feature": f"LEDGE_{tag}({slv['c']:.2f})",
+                    "nominal_mm": round(d_lat, 4),
+                    "distance": d_lat,
+                    "axis_dir": ax_v,
+                    "p1": p1_l,
+                    "p2": p2_l,
+                    "p1_face_bbox_3d": m_bb,
+                    "p2_face_bbox_3d": s_bb,
+                    "is_internal_feature": True,
+                    "face_ids": list(dict.fromkeys([s_face.face_id, m_face.face_id])),
+                    "score": min(slv["area"], 80.0) + min(mlv["area"] * 0.05, 25.0),
+                    "cold_start_opt_out": True,
+                })
+    out.sort(key=lambda r: (-r["score"], r["distance"]))
+    return out[:max_steps]
 
 
 def _extract_assembly_subbody_features(
@@ -788,14 +902,14 @@ def extract_datum_coordinates(
     """Extract universal 3D datum-axis / datum-hole orthogonal coordinates & Z-step heights."""
     max_dim = max(aag.size)
     if max_dim < 1.0:
-        return {"datum_axes": [], "z_datum": None, "coordinates": [], "z_steps": [], "oblique_subbodies": []}
+        return {"datum_axes": [], "z_datum": None, "coordinates": [], "z_steps": [], "lateral_steps": [], "oblique_subbodies": []}
 
     cls = classification or {}
     part_fam = str(cls.get("part_family") or "").upper()
 
     # Skip lateral datum grids on simple pure axisymmetric turned shafts (handled by shaft chain)
     if part_fam == "SHAFT":
-        return {"datum_axes": [], "z_datum": None, "coordinates": [], "z_steps": [], "oblique_subbodies": []}
+        return {"datum_axes": [], "z_datum": None, "coordinates": [], "z_steps": [], "lateral_steps": [], "oblique_subbodies": []}
 
     w_ax = _choose_hole_axis(aag, cylinders, classification)
     u_ax, v_ax, w_ax = _aligned_plane_basis(w_ax, canonical_frame)
@@ -1282,7 +1396,8 @@ def extract_datum_coordinates(
                 cand_vecs.append((hi_c - lo_c, uv))
         if cand_vecs:
             thin_ax_vec = min(cand_vecs, key=lambda x: x[0])[1]
-    z_datum, z_steps = _extract_z_steps(aag, thin_ax_i, thin_ax_vec=thin_ax_vec, max_z_steps=max_z_steps)
+    z_datum, z_steps = _extract_z_steps(aag, thin_ax_i, thin_ax_vec=thin_ax_vec, max_z_steps=max(max_z_steps, 76))
+    lateral_steps = _extract_lateral_edge_steps(aag, u_ax, v_ax, w_ax)
 
     datum_axes_meta = [
         {
@@ -1304,5 +1419,6 @@ def extract_datum_coordinates(
         "z_datum": z_datum,
         "coordinates": coords,
         "z_steps": z_steps,
+        "lateral_steps": lateral_steps,
         "oblique_subbodies": oblique_bodies,
     }
