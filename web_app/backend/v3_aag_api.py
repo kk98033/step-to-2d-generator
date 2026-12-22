@@ -236,7 +236,7 @@ def list_available_engines(current_user: CurrentUser = Depends(require_user)):
             "archived": False,
             "is_default": True,
             "admin_only": False,
-            "description": "B-Rep AAG 幾何拓樸引擎 · 3,090 張公司歷史圖庫 · 個人／客戶持續學習公差推薦",
+            "description": "B-Rep AAG 幾何拓樸引擎（V5.5 連續自動比例・ISO 128-20 線寬・參考圖對齊）· 公司歷史圖庫 · 個人／客戶持續學習公差推薦",
         }
     ]
     if getattr(current_user, "is_admin", False):

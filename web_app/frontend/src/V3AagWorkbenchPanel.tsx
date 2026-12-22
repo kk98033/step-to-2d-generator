@@ -1802,7 +1802,7 @@ export function V3AagWorkbenchPanel({
       } catch (err: any) {
         if (isStale() || isRequestAborted(err)) return;
         setAnalysis(null);
-        setErrorMsg(extractApiError(err, 'V3 AAG 幾何分析失敗，請稍後再試。'));
+        setErrorMsg(extractApiError(err, 'V5.5 AAG 幾何分析失敗，請稍後再試。'));
         setIsLoadingAnalysis(false);
         setIsLoadingMesh(false);
         setAutoGenStep(0);
@@ -3067,7 +3067,7 @@ export function V3AagWorkbenchPanel({
               <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
                 {(
                   [
-                    ['v3_aag', 'V3 AAG'],
+                    ['v3_aag', 'V5.5 AAG'],
                     ['experimental_v026', 'V2 [Archive]'],
                     ['legacy_smart', 'V1 [Archive]'],
                   ] as const
@@ -3093,7 +3093,7 @@ export function V3AagWorkbenchPanel({
               </div>
             ) : (
               <span style={{ fontSize: 10, padding: '3px 7px', borderRadius: 4, background: '#172554', border: '1px solid #2563eb', color: '#bfdbfe', fontWeight: 600 }}>
-                V3 AAG 最新版
+                V5.5 AAG 最新版
               </span>
             )}
 
@@ -3126,7 +3126,7 @@ export function V3AagWorkbenchPanel({
               type="button"
               onClick={() => { void loadPartV3({ forceRefresh: true }); }}
               disabled={isPartBusy}
-              title="強制重新解析此零件 V3 AAG 分析（清除快取）"
+              title="強制重新解析此零件 V5.5 AAG 分析（清除快取）"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -4476,8 +4476,8 @@ export function V3AagWorkbenchPanel({
             {isRendering ? <Loader2 size={15} className="animate-spin" /> : <FileOutput size={15} />}
             <span>
               {isRendering
-                ? 'V3 AAG 正在生成 1:1 工程圖並執行碰撞稽核...'
-                : `生成 V3 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
+                ? 'V5.5 AAG 正在生成 1:1 工程圖並執行 14-Gate 碰撞稽核...'
+                : `生成 V5.5 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
             </span>
           </button>
         </div>

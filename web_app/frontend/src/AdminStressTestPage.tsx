@@ -179,7 +179,7 @@ type HostProfile = {
 };
 
 function engineDisplayName(engine?: string): string {
-  if (engine === 'v3_aag') return 'V3 AAG 引擎（最新版）';
+  if (engine === 'v3_aag') return 'V5.5 AAG 引擎（最新版）';
   if (engine === 'experimental_v026') return 'V2 實驗引擎 [Archive]';
   if (engine === 'legacy_smart') return 'V1 舊版引擎 [Archive]';
   return engine || '—';
@@ -595,7 +595,7 @@ export default function AdminStressTestPage() {
               {selectedFixture && <div style={{ ...muted, marginTop: -4, marginBottom: 12, wordBreak: 'break-all' }}>{selectedFixture.relative_path}</div>}
               <label style={labelStyle}>繪圖引擎
                 <select value={engine} onChange={event => setEngine(event.target.value as typeof engine)} disabled={running} style={{ ...fieldStyle, width: '100%', marginTop: 6 }}>
-                  <option value="v3_aag">V3 AAG 引擎（最新版 · 建議）</option>
+                  <option value="v3_aag">V5.5 AAG 引擎（最新版 · 建議）</option>
                   <option value="experimental_v026">V2 實驗繪圖引擎 [Archive]</option>
                   <option value="legacy_smart">V1 舊版繪圖引擎 [Archive]</option>
                 </select>

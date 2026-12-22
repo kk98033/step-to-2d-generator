@@ -2931,7 +2931,7 @@ function WorkspaceApp({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Layers size={15} color="#2563eb" />
                 <span style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f5' }}>
-                  智慧特徵標註 · V3 AAG 引擎（最新版）
+                  智慧特徵標註 · V5.5 AAG 引擎（最新版）
                 </span>
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -3589,7 +3589,7 @@ function WorkspaceApp({
                     {user.role === 'ADMIN' ? (
                       <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}>
                         {([
-                          ['v3_aag', 'V3 AAG'],
+                          ['v3_aag', 'V5.5 AAG'],
                           ['experimental_v026', 'V2 [Archive]'],
                           ['legacy_smart', 'V1 [Archive]'],
                         ] as const).map(([engineId, label], idx) => (
