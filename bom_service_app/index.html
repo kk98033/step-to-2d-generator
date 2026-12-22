@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DrawBridge BOM</title>
+<style>
+*{box-sizing:border-box}body{font:14px/1.5 "Noto Sans TC","Microsoft JhengHei",sans-serif;margin:0;color:#1d252c;background:#f3f5f6}
+header{background:#171717;color:#fff;padding:0 20px;height:52px;display:flex;align-items:center;gap:24px}header b{font-size:17px}header a{color:#bcd5e8;margin-left:auto;font-size:13px}
+nav button{background:none;border:0;border-bottom:3px solid transparent;color:#c9d1d7;font:inherit;height:52px;padding:0 12px;cursor:pointer}nav button[aria-selected=true]{color:#fff;border-color:#3b82f6}
+main{padding:16px 20px}.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+select,input,.btn{font:inherit;padding:6px 10px;border:1px solid #aab5bd;border-radius:4px;background:#fff;color:inherit;max-width:100%}.btn{cursor:pointer;text-decoration:none;display:inline-block}.btn.p{background:#2563eb;border-color:#2563eb;color:#fff}.btn:focus-visible,select:focus-visible,input:focus-visible,nav button:focus-visible{outline:2px solid #3b82f6;outline-offset:1px}
+.split{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px}.list{background:#fff;border:1px solid #cdd5da;max-height:calc(100vh - 150px);overflow:auto}.list button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #e6eaed;background:none;font:inherit;padding:8px 10px;cursor:pointer}.list button:hover{background:#f0f4f7}.list button[aria-current=true]{background:#dbe9fb}
+small,.mut{color:#5b6870}h2{font-size:18px;margin:0 0 6px}h3{font-size:15px;margin:16px 0 4px}.wrap{overflow-x:auto}table{border-collapse:collapse;background:#fff;width:100%}th,td{border:1px solid #cdd5da;padding:4px 8px;text-align:left;vertical-align:top}th{background:#e8edf0;white-space:nowrap}
+.ok{background:#e6f3e2}.bad{background:#fbe6e3}.warn{background:#fdf3d7}#msg{color:#a3261b;min-height:0}.meta{display:flex;gap:4px 24px;flex-wrap:wrap;margin:4px 0 10px}ul{margin:4px 0;padding-left:20px}td button{font:inherit;border:0;background:none;color:#1d4ed8;cursor:pointer;padding:0;text-align:left}
+@media(max-width:800px){.split{grid-template-columns:1fr}.list{max-height:240px}header{flex-wrap:wrap;height:auto;gap:8px;padding:8px 12px}nav button{height:38px}main{padding:12px}}
+</style></head><body>
+<header><b>DrawBridge BOM</b><nav role="tablist" id="nav"></nav><a href="/">回 DrawBridge</a></header>
+<main><div id="msg" role="alert"></div><div id="view"></div></main>
+<script>
+const $=i=>document.getElementById(i),E=encodeURIComponent,BASE=location.pathname.startsWith('/bom')?'/bom/':'/';
+function el(t,a,...k){const e=document.createElement(t);for(const[n,v]of Object.entries(a||{})){if(n.startsWith('on'))e[n]=v;else if(v!==false&&v!=null)e.setAttribute(n,v===true?'':v)}k.flat().forEach(x=>x!=null&&x!==false&&e.append(x));return e}
+async function api(u,o){$('msg').textContent='';let r;try{r=await fetch(BASE+'api/bom/'+u,o)}catch{$('msg').textContent='連不上服務，請確認連線後再試';throw 0}
+ if(!r.ok){const j=await r.json().catch(()=>({}));$('msg').textContent=typeof j.detail=='string'?j.detail:'發生錯誤（'+r.status+'）';if(r.status==401)$('msg').append('　',el('a',{href:BASE=='/'?'http://'+location.hostname+':8000/':'/'},'前往登入'));throw 0}return r.json()}
+const dl=(u,t)=>el('a',{class:'btn',href:BASE+'api/bom/'+u},t);
+const table=(h,rows)=>el('div',{class:'wrap'},el('table',{},el('thead',{},el('tr',{},h.map(x=>el('th',{scope:'col'},x)))),el('tbody',{},rows.map(([c,k])=>el('tr',{class:k||false},c.map(x=>el('td',{},x??'')))))));
+const opt=(v,t,s)=>el('option',{value:v,selected:s},t);
+let P=[],ADMIN=false,cur=null;
+const TABS={list:['BOM 清單',tabList],search:['料號搜尋',tabSearch],compare:['版本比較',tabCompare],model:['3D 對帳',tabModel]};
+function go(k,...a){[...$('nav').children].forEach(b=>b.setAttribute('aria-selected',b.dataset.k==k));$('view').replaceChildren();$('msg').textContent='';return TABS[k][1]($('view'),...a)}
+const FAM={FAN:'風扇',MODULE:'模組',NB:'筆電模組',NONNB:'筆電以外模組',LIQUID:'液水冷'};
+const vname=v=>(v.revision||'無版次')+(v.uploaded?'（網頁上傳）':'')+'　'+v.filename;
+
+function tabList(root,open){const q=el('input',{type:'search',placeholder:'產品料號、案名、客戶','aria-label':'篩選產品',oninput:draw}),fam=el('select',{'aria-label':'產品線',onchange:draw},opt('','全部產品線'),[...new Set(P.map(p=>p.family).filter(Boolean))].map(f=>opt(f,FAM[f]||f))),list=el('div',{class:'list'}),out=el('div');
+ root.append(el('div',{class:'bar'},q,fam,ADMIN&&uploader()),el('div',{class:'split'},list,out));
+ function draw(){const w=q.value.toUpperCase();const r=P.filter(p=>(!fam.value||p.family==fam.value)&&(p.product_no+p.case+p.customer+p.title).toUpperCase().includes(w));
+  list.replaceChildren(...r.map(p=>el('button',{'aria-current':p.versions.some(v=>v.id==cur)?'true':false,onclick:()=>show(p.versions[0].id)},el('b',{},p.product_no),' ',p.versions[0].revision,el('br'),el('small',{},`${p.case||p.title}・${p.versions.length} 個版本`))));if(!r.length)list.append(el('p',{class:'mut',style:'padding:10px'},'沒有符合的產品'))}
+ async function show(id){const d=await api('doc/'+id);cur=id;draw();const p=P.find(p=>p.versions.some(v=>v.id==id)),i=p.versions.findIndex(v=>v.id==id),prev=p.versions[i+1];out.replaceChildren();
+  out.append(el('div',{class:'bar'},el('select',{'aria-label':'BOM 版次',onchange:e=>show(e.target.value)},p.versions.map(v=>opt(v.id,vname(v),v.id==id))),dl('file/'+id,'下載原檔'),prev&&el('button',{class:'btn',onclick:()=>go('compare',p.product_no,prev.id,id)},'和上一版比較（'+prev.revision+'）'),
+   ADMIN&&d.uploaded_at&&el('button',{class:'btn',onclick:async()=>{if(confirm('移除這份上傳的 BOM？\n'+d.filename)){await api('doc/'+id,{method:'DELETE',headers:{'X-DrawBridge-BOM':'1'}});cur=null;await load();go('list')}}},'移除這份')));
+  if(d.checks.length)out.append(el('div',{class:'warn',style:'padding:8px 12px'},el('b',{},`檢查發現 ${d.checks.length} 項`),el('ul',{},d.checks.slice(0,20).map(c=>el('li',{},c)))));
+  d.sheets.forEach(s=>{out.append(el('h2',{},s.title||d.filename),el('div',{class:'meta'},...[['客戶',s.customer],['機種',s.machine],['文件編號',s.doc_no],['版次',d.revision],...Object.entries(s.sign).map(([k,v])=>[{Approval:'核准',Checked:'審查',Design:'設計',Drawn:'製圖'}[k],v])].filter(x=>x[1]).map(([k,v])=>el('span',{},el('span',{class:'mut'},k+' '),v))));
+   s.sections.forEach(b=>{out.append(el('h3',{},`${b.label}（${b.rows.length}）`));if(b.rows.length)out.append(table(b.columns.map(c=>c[1]),b.rows.map(r=>[b.columns.map(([k])=>k=='part_no'&&r[k]?el('button',{title:'查哪些產品用到',onclick:()=>go('search',r[k])},r[k]):r[k])])))});
+   if(s.ecn.length)out.append(el('h3',{},'版次紀錄'),table(['版次','ECN 編號','日期','設計','審查','核准'],s.ecn.map(e=>[[e.rev,e.ecn,e.date,e.design,e.checked,e.approval]])))})}
+ draw();if(open||cur)show(open||cur).catch(()=>{});else out.append(el('p',{class:'mut'},'從左邊選一個產品'))}
+
+function uploader(){const f=el('input',{type:'file',accept:'.xls,.xlsx',style:'display:none',onchange:async()=>{const x=f.files[0];f.value='';if(!x)return;const r=await api('upload?filename='+E(x.name),{method:'POST',body:x,headers:{'X-DrawBridge-BOM':'1','Content-Type':'application/octet-stream'}});await load();go('list',r.id);$('msg').textContent=r.status=='exists'?'這份 BOM 之前就在庫裡，已為你開啟':`已加入 ${r.product_no} ${r.revision}，共 ${r.rows} 列`}});return el('label',{class:'btn p'},'上傳 BOM',f)}
+
+function tabSearch(root,q0){const q=el('input',{type:'search',size:32,placeholder:'料號、品名、規格或廠商','aria-label':'搜尋',value:q0||''}),all=el('input',{type:'checkbox'}),out=el('div');
+ const run=async e=>{e&&e.preventDefault();if(!q.value.trim())return;const u=`search?q=${E(q.value)}&all=${all.checked}`,r=await api(u);out.replaceChildren(el('div',{class:'bar'},el('span',{},`${r.products} 個產品、${r.total} 列`+(r.total>r.rows.length?`，畫面顯示前 ${r.rows.length} 列`:'')),r.total>0&&dl(u+'&export=true','下載 Excel')));
+  if(r.total)out.append(table(['產品料號','案件','版次','區塊','代號','料號','品名','規格／製程','數量','廠商'],r.rows.map(x=>[[el('button',{onclick:()=>go('list',x.doc)},x.product_no),x.case,x.revision,x.section,x.item,x.part_no,x.name,x.spec,x.qty,x.supplier]])))};
+ root.append(el('form',{class:'bar',onsubmit:run},q,el('label',{},all,' 包含舊版'),el('button',{class:'btn p'},'搜尋')),out);q.focus();if(q0)run()}
+
+function tabCompare(root,pno,a0,b0){const many=P.filter(p=>p.versions.length>1),p=el('select',{'aria-label':'產品',onchange:()=>fill()},many.map(x=>opt(x.product_no,`${x.product_no}　${x.case}`,x.product_no==pno))),a=el('select',{'aria-label':'舊版',onchange:run}),b=el('select',{'aria-label':'新版',onchange:run}),out=el('div');
+ function fill(x,y){const v=many.find(m=>m.product_no==p.value).versions;a.replaceChildren(...v.map((d,i)=>opt(d.id,vname(d),x?d.id==x:i==1)));b.replaceChildren(...v.map((d,i)=>opt(d.id,vname(d),y?d.id==y:i==0)));run()}
+ async function run(){const u=`compare?a=${a.value}&b=${b.value}`,r=await api(u),n=k=>r.rows.filter(x=>x.kind==k).length;out.replaceChildren(el('div',{class:'bar'},el('span',{},`新增 ${n('新增')}、刪除 ${n('刪除')}、修改 ${n('修改')}、相同 ${r.same}`),dl(u+'&export=true','下載 Excel')));
+  if(r.rows.length)out.append(table(['變更','區塊','代號','料號','品名','數量','差異'],r.rows.map(x=>[[x.kind,x.section,x.item,x.part_no,x.name,x.qty,x.changes.map(c=>el('div',{},`${c.field}：${c.old||'（空）'} → ${c.new||'（空）'}`))].map(v=>Array.isArray(v)?el('div',{},v):v),{新增:'ok',刪除:'bad',修改:'warn'}[x.kind]])));else out.append(el('p',{},'兩個版本的料件內容相同'))}
+ root.append(el('div',{class:'bar'},p,a,'→',b),out);if(many.length)fill(a0,b0)}
+
+async function tabModel(root,m0){const ms=await api('models'),out=el('div');if(!ms.length){root.append(el('p',{},'你的帳號還沒有已轉檔的模型。先在 DrawBridge 上傳 STEP，完成後再回來對帳。'));return}
+ const m=el('select',{'aria-label':'模型',onchange:()=>run()},ms.map(x=>opt(x,x.replace(/_batch$/,''),x==m0))),d=el('select',{'aria-label':'BOM',onchange:()=>run(d.value)});root.append(el('div',{class:'bar'},m,'對',d),out);
+ async function run(doc){const u=`reconcile/${E(m.value)}`+(doc?`?doc=${doc}`:''),r=await api(u);out.replaceChildren();if(!r.bom){d.replaceChildren();out.append(el('p',{},'找不到含有這個模型料號的 BOM。請確認 STEP 檔名或零件名稱有帶料號。'));return}
+  d.replaceChildren(...r.candidates.map(c=>opt(c.id,`${c.product_no} ${c.revision}　${c.case}`,c.id==r.bom.id)));const n={};r.rows.forEach(x=>n[x.status]=(n[x.status]||0)+1);
+  out.append(el('div',{class:'bar'},el('span',{},Object.entries(n).map(([k,v])=>`${k} ${v}`).join('、')),dl(`reconcile/${E(m.value)}?doc=${r.bom.id}&export=true`,'下載 Excel'),el('button',{class:'btn',onclick:()=>go('list',r.bom.id)},'看這份 BOM')),r.top&&el('p',{class:'mut'},`模型對應料號 ${r.top}，只檢查組成它的料件。`)||'',
+   table(['結果','3D 零件','料號','品名','BOM 數量','3D 數量','BOM 3D版別','3D 檔名版別'],r.rows.map(x=>[[x.status,x.part_3d,x.part_no,x.name,x.qty_bom,x.qty_3d||'',x.rev_bom,x.rev_3d],x.status=='相符'?'ok':x.status.startsWith('BOM 有')?'bad':'warn'])))}
+ run()}
+async function load(){P=await api('products')}
+(async()=>{Object.entries(TABS).forEach(([k,[t]])=>$('nav').append(el('button',{role:'tab','data-k':k,onclick:()=>go(k)},t)));ADMIN=(await api('me')).admin;await load();const m=new URLSearchParams(location.search).get('model');m?go('model',m):go('list')})().catch(e=>{if(e)console.error(e)})
+</script></body></html>

@@ -2322,6 +2322,16 @@ function WorkspaceApp({
               </a>
             </>
           )}
+          <a
+            href="/bom/"
+            target="_blank"
+            rel="noopener"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, width: '100%', boxSizing: 'border-box', margin: '16px 0 20px', padding: '10px 14px', background: '#262626', border: '1px solid #444', borderRadius: 6, color: '#dbeafe', textDecoration: 'none', fontSize: 14, fontWeight: 600 }}
+          >
+            <Database size={17} />
+            <span>BOM 表</span>
+            <ExternalLink size={14} />
+          </a>
           {/* Mode Toggle */}
           <div style={{ display: 'flex', background: '#222', borderRadius: 8, padding: 4, marginBottom: 24 }}>
             <button onClick={() => setUploadMode('single')} style={{ flex: 1, padding: '8px 0', borderRadius: 6, border: 'none', background: uploadMode === 'single' ? '#3B82F6' : 'transparent', color: uploadMode === 'single' ? '#fff' : '#888', fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s' }}>單一模型轉換</button>
@@ -2821,6 +2831,9 @@ function WorkspaceApp({
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: '#888' }}>
           <CheckCircle size={16} color="#22c55e" />
           <span>處理完成 ({distinctPartKeys.length || Object.keys(partsMap).length} 零件)</span>
+          <a href={`/bom/?model=${encodeURIComponent(results?.model_id || results?.output_dir || '')}`} target="_blank" rel="noopener" style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', borderRadius: 4, color: '#fff', textDecoration: 'none', fontSize: 13 }}>
+            <Database size={14} /> BOM 表
+          </a>
           <button onClick={resetToHome} style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 16, padding: '6px 12px', background: '#333', border: 'none', borderRadius: 4, color: '#fff', cursor: 'pointer', fontSize: 13, transition: 'background 0.2s' }} onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#444'; }} onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = '#333'; }}>
             <Home size={14} /> 返回首頁
           </button>
