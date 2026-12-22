@@ -58,7 +58,8 @@ def _resolve_v4_db_path() -> Tuple[Path, bool]:
     env_v4 = os.environ.get("CAD_V4_HISTORICAL_DB", "").strip()
     if env_v4:
         p = Path(env_v4)
-        is_sbx = "sandbox" in str(p).lower() or p.resolve() != DEFAULT_V3_HIST_DB.resolve()
+        lab_mode = os.environ.get("CAD_V4_LAB_MODE", "").strip().lower() in {"1", "true", "yes", "on"}
+        is_sbx = lab_mode or ("sandbox" in str(p).lower())
         return (p, is_sbx)
     sandbox_v5_db = _DEFAULT_SANDBOX_DIR / "v5_historical_tolerances.db"
     if sandbox_v5_db.is_file():
