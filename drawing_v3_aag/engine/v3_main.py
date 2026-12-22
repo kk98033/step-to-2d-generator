@@ -4502,11 +4502,9 @@ class V3EngineService:
                 t_m = str((pc_o.get("text") if isinstance(pc_o, dict) else pc_o) or "")
                 if any(k in t_m for k in ("基準軸", "基準面", "DATUM")):
                     return 0
-                if any(k in t_m for k in ("通孔", "非通孔", "盲孔", "溢錫槽", "溝槽", "條碼", "BARCODE")):
+                if any(k in t_m for k in ("條碼", "BARCODE")):
                     return 1
-                if any(k in t_m for k in ("方向", "不銲接", "加熱瓦數", "Grease", "補土槽", "烤漆")):
-                    return 2
-                return 3
+                return 2
             proc_callouts.sort(key=_pc_prio_m)
 
         # FIX 6D: Filter short view-callout echoes (e.g. '1 拔出強度測試方向', '1 單面黑色烤漆') out of all_notes

@@ -5498,8 +5498,9 @@ def _draw_linear_dimension_outside(
         and is_vertical_dim
         and (not is_overall_ns)
         and (_strip_pw >= 5.5 * _strip_ph)
+        and (thin_v_dim_count >= 3)
         and (
-            (_strip_pw >= 10.0 * _strip_ph and thin_v_dim_count >= 3 and span <= 1.20 * _strip_ph)
+            (_strip_pw >= 10.0 * _strip_ph and span <= 1.20 * _strip_ph)
             or (span <= 0.62 * _strip_ph and _dist_to_h_end >= max(1.35 * _strip_ph, 8.0, 0.18 * _strip_pw))
         )
     )
@@ -5527,8 +5528,8 @@ def _draw_linear_dimension_outside(
                     continue
                 if abs(_xc - _anchor_xm) > max(22.0 * inv_s, 0.30 * _strip_pw):
                     continue
-                # Avoid collinear vertical dim lines sharing the same X column
-                _comb_track_key = f"COMB_{_cy_side}"
+                # Avoid collinear vertical dim lines sharing the same X column (shared across TOP & BOTTOM!)
+                _comb_track_key = "COMB_V"
                 if occupied_dim_tracks is not None and has_collinear_track_conflict(
                     _comb_track_key, _xc, y0, y1, occupied_dim_tracks, txt_h, min_track_mult=1.85, interval_pad_mult=0.5
                 ):
