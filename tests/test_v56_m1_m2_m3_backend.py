@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import sys
 import threading
 import time
@@ -236,7 +237,7 @@ def test_m2_async_queue_per_account_lock_and_cache_hit(tmp_path):
 
         # Give worker thread a moment to enter processing
         time.sleep(0.15)
-        st1 = v3_aag_api.get_v3_render_job_status(r1["job_id"], current_user=u_a)
+        st1 = asyncio.run(v3_aag_api.get_v3_render_job_status(r1["job_id"], current_user=u_a))
         assert st1["status"] in ("queued", "processing"), f"Unexpected job1 state: {st1}"
 
         # User A tries a 2nd concurrent render -> MUST be rejected with 409!
@@ -255,7 +256,7 @@ def test_m2_async_queue_per_account_lock_and_cache_hit(tmp_path):
         gate_event.set()
         for jid, usr in ((r1["job_id"], u_a), (r_b["job_id"], u_b), (r_c["job_id"], u_c)):
             for _ in range(80):
-                st = v3_aag_api.get_v3_render_job_status(jid, current_user=usr)
+                st = asyncio.run(v3_aag_api.get_v3_render_job_status(jid, current_user=usr))
                 if st["status"] == "completed":
                     break
                 time.sleep(0.05)

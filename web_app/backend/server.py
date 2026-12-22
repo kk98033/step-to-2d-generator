@@ -3698,8 +3698,21 @@ def _get_frontend_build_id() -> str:
     return digest
 
 
+@app.on_event("startup")
+async def _raise_anyio_thread_limiter():
+    """Prevent 80+ concurrent engineers from starving FastAPI's default 40-thread pool."""
+    try:
+        import anyio
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        target = max(int(os.environ.get("CAD_ANYIO_THREAD_TOKENS", "128")), 64)
+        if limiter.total_tokens < target:
+            limiter.total_tokens = target
+    except Exception:
+        pass
+
+
 @app.get("/api/system/status")
-def system_status(current_user: CurrentUser = Depends(require_user)):
+async def system_status(current_user: CurrentUser = Depends(require_user)):
     """Authenticated aggregate counters only; no names, IPs, jobs or models."""
     summary = presence_service.snapshot()["summary"]
     with jobs_lock:

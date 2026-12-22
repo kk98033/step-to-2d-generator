@@ -222,6 +222,10 @@ class V3PersonalizationStore:
                     ON v3_render_history (profile_id, model_id, part_id, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_v3_rh_cache
                     ON v3_render_history (profile_id, model_id, part_id, render_cache_key);
+                CREATE TABLE IF NOT EXISTS v3_meta (
+                    meta_key TEXT PRIMARY KEY,
+                    meta_val INTEGER NOT NULL DEFAULT 1
+                );
                 CREATE TABLE IF NOT EXISTS v3_demonstration_rules (
                     rule_id TEXT PRIMARY KEY,
                     profile_id TEXT NOT NULL,
@@ -289,6 +293,62 @@ class V3PersonalizationStore:
                 (_utc_now(),),
             )
 
+    def _bump_ref_state_version(
+        self,
+        conn: sqlite3.Connection,
+        profile_id: str | None = None,
+        *,
+        include_global: bool = False,
+    ) -> None:
+        """Increment monotonic reference-state version (NEVER called by v3_render_history writes)."""
+        keys: list[str] = []
+        if profile_id:
+            keys.append(f"ref_ver:{profile_id}")
+        if include_global or not profile_id:
+            keys.append("ref_ver:__global__")
+        for k in keys:
+            conn.execute(
+                """
+                INSERT INTO v3_meta (meta_key, meta_val) VALUES (?, 1)
+                ON CONFLICT(meta_key) DO UPDATE SET meta_val = meta_val + 1
+                """,
+                (k,),
+            )
+
+    def get_ref_state_version(self, profile_id: str = "default_engineer") -> tuple[int, int]:
+        """Return (profile_ref_ver, global_ref_ver) for exact analysis cache invalidation."""
+        pk = f"ref_ver:{profile_id}"
+        gk = "ref_ver:__global__"
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT meta_key, meta_val FROM v3_meta WHERE meta_key IN (?, ?)",
+                (pk, gk),
+            ).fetchall()
+        vals = {str(r["meta_key"]): int(r["meta_val"]) for r in rows}
+        return (vals.get(pk, 0), vals.get(gk, 0))
+
+    def has_demonstration_rules(
+        self,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+    ) -> bool:
+        with self._connect() as conn:
+            if customer_id:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM v3_demonstration_rules
+                    WHERE profile_id = ? AND (customer_id = ? OR customer_id IS NULL OR customer_id = '')
+                    LIMIT 1
+                    """,
+                    (profile_id, customer_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT 1 FROM v3_demonstration_rules WHERE profile_id = ? LIMIT 1",
+                    (profile_id,),
+                ).fetchone()
+        return row is not None
+
     # --- Profile & Preferences ---
     def get_profile(self, profile_id: str = "default_engineer") -> dict[str, Any]:
         with self._connect() as conn:
@@ -348,6 +408,7 @@ class V3PersonalizationStore:
                 """,
                 (dname, fmt, mat, cid, rmode, rtheme, aload, _utc_now(), profile_id),
             )
+            self._bump_ref_state_version(conn, profile_id)
         return self.get_profile(profile_id)
 
     # --- Customers ---
@@ -376,6 +437,7 @@ class V3PersonalizationStore:
                 "INSERT INTO v3_customers (customer_id, profile_id, name, notes, created_at) VALUES (?, ?, ?, ?, ?)",
                 (cid, profile_id, clean, notes, now),
             )
+            self._bump_ref_state_version(conn, profile_id)
             row = conn.execute("SELECT * FROM v3_customers WHERE customer_id = ?", (cid,)).fetchone()
             return dict(row)
 
@@ -424,6 +486,7 @@ class V3PersonalizationStore:
                     "UPDATE v3_personal_cases SET adopted_count = adopted_count + 1, last_used_at = ?, part_name = ?, render_id = CASE WHEN ? != '' THEN ? ELSE render_id END, snapshot_id = CASE WHEN ? != '' THEN ? ELSE snapshot_id END WHERE case_id = ?",
                     (now, part_name, render_id, render_id, snapshot_id, snapshot_id, cid),
                 )
+                self._bump_ref_state_version(conn, profile_id, include_global=(tdb == "company"))
                 row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
                 return self._hydrate_case(dict(row))
 
@@ -443,6 +506,7 @@ class V3PersonalizationStore:
                     tol_json, source_drawing or part_name, render_id, ckey, snapshot_id, tdb, now, now,
                 ),
             )
+            self._bump_ref_state_version(conn, profile_id, include_global=(tdb == "company"))
             row = conn.execute("SELECT * FROM v3_personal_cases WHERE case_id = ?", (cid,)).fetchone()
             return self._hydrate_case(dict(row))
 
@@ -496,6 +560,8 @@ class V3PersonalizationStore:
                     """,
                     (profile_id, target_db, customer_id, canonical_part_key),
                 )
+            if cur.rowcount > 0:
+                self._bump_ref_state_version(conn, profile_id, include_global=(target_db == "company"))
             return int(cur.rowcount)
 
     def delete_personal_case(self, case_id: str, profile_id: str = "default_engineer") -> bool:
@@ -504,6 +570,8 @@ class V3PersonalizationStore:
                 "DELETE FROM v3_personal_cases WHERE case_id = ? AND profile_id = ?",
                 (case_id, profile_id),
             )
+            if cur.rowcount > 0:
+                self._bump_ref_state_version(conn, profile_id)
             return cur.rowcount > 0
 
     # --- Feature Selection Habits (Auto-Precheck + Preferred View/Side + Customer Scopes) ---
@@ -601,6 +669,7 @@ class V3PersonalizationStore:
                             """,
                             (profile_id, customer_id, part_family, role, inc_sel, inc_shown, inc_inst, pview, pside, now),
                         )
+            self._bump_ref_state_version(conn, profile_id)
 
     def get_habit_defaults(
         self,
@@ -715,6 +784,7 @@ class V3PersonalizationStore:
                     now,
                 ),
             )
+            self._bump_ref_state_version(conn, profile_id, include_global=(tdb == "company"))
             return {
                 "snapshot_id": sid,
                 "part_name": part_name,
@@ -801,12 +871,18 @@ class V3PersonalizationStore:
                 "UPDATE v3_render_history SET saved_to_ref_db = '', saved_snapshot_id = '' WHERE saved_snapshot_id = ?",
                 (snapshot_id,),
             )
+            self._bump_ref_state_version(
+                conn,
+                str(row["profile_id"]),
+                include_global=(row["target_db"] == "company"),
+            )
             return True
 
     def reset_personal_habits(self, profile_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM v3_selection_habits WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM v3_customer_selection_habits WHERE profile_id = ?", (profile_id,))
+            self._bump_ref_state_version(conn, profile_id)
 
     def find_similar_drawings(
         self,
@@ -1103,6 +1179,7 @@ class V3PersonalizationStore:
                     """,
                     (preferred_view, preferred_side, fit_function, tol_json, now, rid),
                 )
+                self._bump_ref_state_version(conn, profile_id)
                 row = conn.execute("SELECT * FROM v3_demonstration_rules WHERE rule_id = ?", (rid,)).fetchone()
                 return self._hydrate_demo_rule(dict(row))
 
@@ -1122,6 +1199,7 @@ class V3PersonalizationStore:
                     preferred_side, fit_function, tol_json, now, now,
                 ),
             )
+            self._bump_ref_state_version(conn, profile_id)
             row = conn.execute("SELECT * FROM v3_demonstration_rules WHERE rule_id = ?", (rid,)).fetchone()
             return self._hydrate_demo_rule(dict(row))
 
@@ -1160,4 +1238,6 @@ class V3PersonalizationStore:
                 "DELETE FROM v3_demonstration_rules WHERE rule_id = ? AND profile_id = ?",
                 (rule_id, profile_id),
             )
+            if cur.rowcount > 0:
+                self._bump_ref_state_version(conn, profile_id)
             return cur.rowcount > 0

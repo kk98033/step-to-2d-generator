@@ -60,6 +60,8 @@ export interface V3RenderHistoryItem {
 
 export interface V3RenderJobStatus {
   job_id: string;
+  kind?: 'analysis' | 'annotation';
+  operation?: string;
   status: 'queued' | 'processing' | 'finalizing' | 'completed' | 'error';
   stage?: string;
   progress: number;
@@ -801,8 +803,8 @@ export async function renderV3Drawing(
   });
 }
 
-export async function renderV3DrawingQueued(
-  payload: Parameters<typeof renderV3Drawing>[0],
+export async function pollV3RenderJobById(
+  initialJob: V3RenderJobStatus,
   options?: {
     signal?: AbortSignal;
     onJobUpdate?: (job: V3RenderJobStatus) => void;
@@ -815,19 +817,7 @@ export async function renderV3DrawingQueued(
   };
 
   return withV3JobActivity(async () => {
-    let job: V3RenderJobStatus;
-    try {
-      const res = await axios.post<V3RenderJobStatus>('/api/v3/render/jobs', payload, { signal });
-      job = res.data;
-    } catch (err: any) {
-      if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
-        job = err.response.data.detail.job as V3RenderJobStatus;
-        notify(job);
-        throw err;
-      }
-      throw err;
-    }
-
+    let job = initialJob;
     notify(job);
     if (job.status === 'completed' && job.result) {
       setTimeout(() => emitV3RenderQueueStatus(null), 2600);
@@ -838,7 +828,6 @@ export async function renderV3DrawingQueued(
       throw new Error(job.error || job.message || 'V5.5 出圖失敗');
     }
 
-    // Poll until completed or error
     while (true) {
       if (signal?.aborted) {
         throw new axios.CanceledError('Request aborted');
@@ -864,9 +853,207 @@ export async function renderV3DrawingQueued(
   });
 }
 
-export async function getActiveV3RenderJob(): Promise<{ active: boolean; job: V3RenderJobStatus | null }> {
-  const res = await axios.get<{ active: boolean; job: V3RenderJobStatus | null }>('/api/v3/render/jobs/active');
+export async function renderV3DrawingQueued(
+  payload: Parameters<typeof renderV3Drawing>[0],
+  options?: {
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+  },
+): Promise<V3RenderResult> {
+  const signal = options?.signal;
+  const notify = (job: V3RenderJobStatus | null) => {
+    if (job) options?.onJobUpdate?.(job);
+    emitV3RenderQueueStatus(job);
+  };
+
+  let job: V3RenderJobStatus;
+  try {
+    const res = await axios.post<V3RenderJobStatus>('/api/v3/render/jobs', payload, { signal });
+    job = res.data;
+  } catch (err: any) {
+    if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
+      const existingJob = err.response.data.detail.job as V3RenderJobStatus;
+      notify(existingJob);
+      // Same model+part already queued/processing (e.g. F5 refresh or rapid double-click) -> seamlessly attach & resume!
+      if (existingJob.model_id === payload.model_id && existingJob.part_id === payload.part_id) {
+        return pollV3RenderJobById(existingJob, options);
+      }
+      throw err;
+    }
+    throw err;
+  }
+
+  return pollV3RenderJobById(job, options);
+}
+
+export async function getActiveV3RenderJob(
+  signal?: AbortSignal,
+): Promise<{ active: boolean; job: V3RenderJobStatus | null }> {
+  const res = await axios.get<{ active: boolean; job: V3RenderJobStatus | null }>('/api/v3/render/jobs/active', {
+    signal,
+  });
   return res.data;
+}
+
+export async function getActiveV3AnalysisJob(
+  signal?: AbortSignal,
+): Promise<{ active: boolean; job: V3RenderJobStatus | null }> {
+  const res = await axios.get<{ active: boolean; job: V3RenderJobStatus | null }>('/api/v3/analysis/jobs/active', {
+    signal,
+  });
+  return res.data;
+}
+
+export async function pollV3AnalysisJobById<T>(
+  initialJob: Omit<V3RenderJobStatus, 'result'> & { result?: unknown },
+  options?: {
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+    keepQueueBadgeOnComplete?: boolean;
+  },
+): Promise<T> {
+  const signal = options?.signal;
+  const notify = (j: (Omit<V3RenderJobStatus, 'result'> & { result?: unknown }) | null) => {
+    const asStatus = j as V3RenderJobStatus | null;
+    if (asStatus) options?.onJobUpdate?.(asStatus);
+    emitV3RenderQueueStatus(asStatus);
+  };
+
+  return withV3JobActivity(async () => {
+    let job: Omit<V3RenderJobStatus, 'result'> & { result?: unknown } = initialJob;
+    if (!job.cache_hit) {
+      notify(job);
+    }
+    if (job.status === 'completed' && job.result !== undefined) {
+      if (!options?.keepQueueBadgeOnComplete && !job.cache_hit) {
+        setTimeout(() => emitV3RenderQueueStatus(null), 1200);
+      }
+      return job.result as T;
+    }
+    if (job.status === 'error') {
+      setTimeout(() => emitV3RenderQueueStatus(null), 3500);
+      throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
+    }
+
+    while (true) {
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+      const poll = await axios.get<Omit<V3RenderJobStatus, 'result'> & { result?: T }>(
+        `/api/v3/analysis/jobs/${encodeURIComponent(job.job_id)}`,
+        { signal },
+      );
+      job = poll.data;
+      notify(job);
+      if (job.status === 'completed' && job.result !== undefined) {
+        if (!options?.keepQueueBadgeOnComplete) {
+          setTimeout(() => emitV3RenderQueueStatus(null), 1200);
+        }
+        return job.result as T;
+      }
+      if (job.status === 'error') {
+        setTimeout(() => emitV3RenderQueueStatus(null), 4000);
+        throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
+      }
+    }
+  });
+}
+
+export async function analyseV3PartQueued(
+  modelId: string,
+  partId: string,
+  customerId?: string | null,
+  options?: {
+    force_refresh?: boolean;
+    part_name?: string;
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+  },
+): Promise<V3AnalysisResponse> {
+  let job: Omit<V3RenderJobStatus, 'result'> & { result?: V3AnalysisResponse };
+  try {
+    const res = await axios.post<Omit<V3RenderJobStatus, 'result'> & { result?: V3AnalysisResponse }>(
+      '/api/v3/analyse/jobs',
+      {
+        model_id: modelId,
+        part_id: partId,
+        part_name: options?.part_name || partId,
+        customer_id: customerId || null,
+        force_refresh: Boolean(options?.force_refresh),
+      },
+      { signal: options?.signal },
+    );
+    job = res.data;
+  } catch (err: any) {
+    if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
+      const existingJob = err.response.data.detail.job as V3RenderJobStatus;
+      options?.onJobUpdate?.(existingJob);
+      emitV3RenderQueueStatus(existingJob);
+      if (
+        existingJob.operation === 'v3_analyse' &&
+        existingJob.model_id === modelId &&
+        existingJob.part_id === partId
+      ) {
+        return pollV3AnalysisJobById<V3AnalysisResponse>(existingJob, {
+          signal: options?.signal,
+          onJobUpdate: options?.onJobUpdate,
+          keepQueueBadgeOnComplete: true,
+        });
+      }
+      throw err;
+    }
+    throw err;
+  }
+  return pollV3AnalysisJobById<V3AnalysisResponse>(job, {
+    signal: options?.signal,
+    onJobUpdate: options?.onJobUpdate,
+    keepQueueBadgeOnComplete: true,
+  });
+}
+
+export async function applyV3CompanyDrawingQueued(
+  payload: {
+    model_id: string;
+    part_id: string;
+    drawing_ref: string;
+    customer_id?: string | null;
+    force_refresh?: boolean;
+  },
+  options?: {
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+    keepQueueBadgeOnComplete?: boolean;
+  },
+): Promise<V3ApplyCompanyDrawingResponse> {
+  let job: Omit<V3RenderJobStatus, 'result'> & { result?: V3ApplyCompanyDrawingResponse };
+  try {
+    const res = await axios.post<Omit<V3RenderJobStatus, 'result'> & { result?: V3ApplyCompanyDrawingResponse }>(
+      '/api/v3/apply-company-drawing/jobs',
+      payload,
+      { signal: options?.signal },
+    );
+    job = res.data;
+  } catch (err: any) {
+    if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
+      const existingJob = err.response.data.detail.job as V3RenderJobStatus;
+      options?.onJobUpdate?.(existingJob);
+      emitV3RenderQueueStatus(existingJob);
+      if (
+        existingJob.operation === 'v3_apply_company_drawing' &&
+        existingJob.model_id === payload.model_id &&
+        existingJob.part_id === payload.part_id
+      ) {
+        return pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(existingJob, options);
+      }
+      throw err;
+    }
+    throw err;
+  }
+  return pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(job, options);
 }
 
 export async function getV3EngineerProfile(): Promise<V3EngineerProfile> {

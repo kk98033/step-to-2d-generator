@@ -42,14 +42,16 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
-  analyseV3Part,
-  applyV3CompanyDrawing,
+  analyseV3PartQueued,
+  applyV3CompanyDrawingQueued,
   createV3Customer,
   deleteV3PersonalCase,
   deleteV3RenderHistory,
   formatCadTokens,
   formatV3Tolerance,
   normalizeV3ToleranceMode,
+  getActiveV3AnalysisJob,
+  getActiveV3RenderJob,
   getLatestV3RenderHistory,
   getV3Customers,
   getV3FaceMesh,
@@ -60,6 +62,8 @@ import {
   listV3PersonalCases,
   listV3RenderHistory,
   measureV3Faces,
+  pollV3AnalysisJobById,
+  pollV3RenderJobById,
   recommendV3Tolerances,
   renderV3DrawingQueued,
   saveV3DemonstrationRule,
@@ -1956,13 +1960,79 @@ export function V3AagWorkbenchPanel({
       setAutoGenStep(1);
       setLoadStageLabel(AUTO_GEN_STEPS[0].label);
 
+      // F5 Refresh Recovery: inspect server-side active analysis/render jobs first so refreshing
+      // mid-queue or mid-execution smoothly reattaches without losing queue rank or triggering 409.
+      let resumableRenderJob: V3RenderJobStatus | null = null;
+      let resumableAnalyseJob: V3RenderJobStatus | null = null;
+      let resumableApplyJob: V3RenderJobStatus | null = null;
+      let resumedRenderPromise: Promise<V3RenderResult> | null = null;
+      if (!forceRefresh) {
+        const [activeRenderRes, activeAnalysisRes] = await Promise.all([
+          getActiveV3RenderJob(controller.signal).catch(() => ({ active: false, job: null })),
+          getActiveV3AnalysisJob(controller.signal).catch(() => ({ active: false, job: null })),
+        ]);
+        if (isStale()) return;
+        if (
+          activeRenderRes.active &&
+          activeRenderRes.job &&
+          activeRenderRes.job.model_id === modelId &&
+          activeRenderRes.job.part_id === partId
+        ) {
+          resumableRenderJob = activeRenderRes.job;
+          setAutoGenStep(3);
+          setLoadStageLabel(AUTO_GEN_STEPS[2].label);
+          setActiveQueueJob(resumableRenderJob);
+          setIsRendering(true);
+          resumedRenderPromise = pollV3RenderJobById(resumableRenderJob, {
+            signal: controller.signal,
+            onJobUpdate: (job) => {
+              if (!isStale()) setActiveQueueJob(job);
+            },
+          });
+        }
+        if (
+          activeAnalysisRes.active &&
+          activeAnalysisRes.job &&
+          activeAnalysisRes.job.model_id === modelId &&
+          activeAnalysisRes.job.part_id === partId
+        ) {
+          if (activeAnalysisRes.job.operation === 'v3_apply_company_drawing') {
+            resumableApplyJob = activeAnalysisRes.job;
+          } else {
+            resumableAnalyseJob = activeAnalysisRes.job;
+          }
+        }
+      }
+
       let res: V3AnalysisResponse;
       try {
-        res = await analyseV3Part(modelId, partId, selectedCustomerId || null, {
-          force_refresh: forceRefresh,
-          signal: controller.signal,
-        });
+        if (resumableAnalyseJob) {
+          setActiveQueueJob(resumableAnalyseJob);
+          res = await pollV3AnalysisJobById<V3AnalysisResponse>(resumableAnalyseJob, {
+            signal: controller.signal,
+            keepQueueBadgeOnComplete: true,
+            onJobUpdate: (job) => {
+              if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+            },
+          });
+        } else {
+          res = await analyseV3PartQueued(modelId, partId, selectedCustomerId || null, {
+            force_refresh: forceRefresh,
+            part_name: partNameRef.current || partId,
+            signal: controller.signal,
+            onJobUpdate: (job) => {
+              if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+            },
+          });
+        }
       } catch (err: any) {
+        if (resumedRenderPromise) {
+          resumedRenderPromise.catch(() => {});
+        }
+        if (!isStale()) {
+          setActiveQueueJob(null);
+          setIsRendering(false);
+        }
         if (isStale() || isRequestAborted(err)) return;
         setAnalysis(null);
         setErrorMsg(extractApiError(err, 'V5.5 AAG 幾何分析失敗，請稍後再試。'));
@@ -1979,7 +2049,7 @@ export function V3AagWorkbenchPanel({
       // Runs at most ONCE per opened modelId. When a multi-part STEP opens on its initial
       // leaf part and matches a company assembly drawing (similarity >= 0.80), route directly
       // to [__full_assembly__] BEFORE wasting time rendering the incomplete single leaf part.
-      if (!forceRefresh && !didAutoRouteAssemblyRef.current.has(modelId)) {
+      if (!forceRefresh && !resumableRenderJob && !resumableApplyJob && !didAutoRouteAssemblyRef.current.has(modelId)) {
         didAutoRouteAssemblyRef.current.add(modelId);
         const isLeafPart = partId !== '__full_assembly__' && partId !== '_full_assembly';
         const canSwitchFullAssembly = Boolean(
@@ -2097,22 +2167,39 @@ export function V3AagWorkbenchPanel({
         )
         .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
 
-      setAutoGenStep(2);
-      setLoadStageLabel(AUTO_GEN_STEPS[1].label);
+      if (!resumableRenderJob) {
+        setAutoGenStep(2);
+        setLoadStageLabel(AUTO_GEN_STEPS[1].label);
+      }
 
       if (topCompany && topCompany.drawing_file) {
         const topCompanySim = Number(topCompany.similarity ?? 0);
         const isFullTier = topCompanySim >= AUTO_APPLY_COMPANY_MIN_SIMILARITY;
         try {
-          const preview = await applyV3CompanyDrawing(
-            {
-              model_id: modelId,
-              part_id: partId,
-              drawing_ref: topCompany.drawing_file,
-              customer_id: selectedCustomerId || null,
-            },
-            controller.signal,
-          );
+          const preview = resumableApplyJob
+            ? await pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(resumableApplyJob, {
+                signal: controller.signal,
+                keepQueueBadgeOnComplete: true,
+                onJobUpdate: (job) => {
+                  if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+                },
+              })
+            : await applyV3CompanyDrawingQueued(
+                {
+                  model_id: modelId,
+                  part_id: partId,
+                  drawing_ref: topCompany.drawing_file,
+                  customer_id: selectedCustomerId || null,
+                  force_refresh: forceRefresh,
+                },
+                {
+                  signal: controller.signal,
+                  keepQueueBadgeOnComplete: true,
+                  onJobUpdate: (job) => {
+                    if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+                  },
+                },
+              );
           if (isStale()) return;
           const matched = getMatchedItemsFromPreview(preview);
           if (isFullTier && matched.length > 0) {
@@ -2198,27 +2285,56 @@ export function V3AagWorkbenchPanel({
         })
         .catch(() => {});
 
-      // Step 3: Check auto-saved render history first (instant load, zero queue slot!).
-      // Only queue a fresh V5.5 render if no prior completed render exists (or user disabled auto-load).
+      // Step 3: If an in-flight render job from before F5 refresh was found, await it directly!
+      // Otherwise check auto-saved render history first (instant load, zero queue slot!),
+      // and only queue a fresh V5.5 render if no prior completed render exists.
       let autoRenderRes: V3RenderResult | null = null;
       let autoToastMsg: string | null = null;
-      const allowAutoHistory = res.profile_preferences?.auto_load_render_history !== false;
-      if (allowAutoHistory) {
+      if (resumedRenderPromise) {
+        setAutoGenStep(3);
+        setLoadStageLabel(AUTO_GEN_STEPS[2].label);
         try {
-          const latestHist = await getLatestV3RenderHistory(modelId, partId, controller.signal);
-          if (!isStale() && latestHist.found && latestHist.item?.result) {
-            autoRenderRes = latestHist.item.result;
-            setRenderResult(autoRenderRes);
-            autoToastMsg = `已秒載本零件上次已完成之歷史出圖（比例 ${autoRenderRes.paper_scale_label || '-'} · 未消耗伺服器算力）。`;
-            showToast(autoToastMsg);
+          const rendered = await resumedRenderPromise;
+          if (isStale()) return;
+          setIsRendering(false);
+          setActiveQueueJob(null);
+          autoRenderRes = rendered;
+          setRenderResult(rendered);
+          listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
+            .then((hRes) => {
+              if (!isStale()) setPartRenderHistory(hRes.items || []);
+            })
+            .catch(() => {});
+          const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
+          autoToastMsg = `已自動銜接重新整理前之 V5.5 出圖進度並完成顯示（${qaLabel}）。`;
+          showToast(autoToastMsg);
+        } catch (err: any) {
+          setIsRendering(false);
+          setActiveQueueJob(null);
+          if (isStale() || isRequestAborted(err)) return;
+          setErrorMsg(
+            extractApiError(err, '銜接背景出圖任務失敗，請點選下方「生成工程圖」重試。'),
+          );
+        }
+      } else {
+        const allowAutoHistory = res.profile_preferences?.auto_load_render_history !== false;
+        if (allowAutoHistory && !forceRefresh) {
+          try {
+            const latestHist = await getLatestV3RenderHistory(modelId, partId, controller.signal);
+            if (!isStale() && latestHist.found && latestHist.item?.result) {
+              autoRenderRes = latestHist.item.result;
+              setRenderResult(autoRenderRes);
+              autoToastMsg = `已秒載本零件上次已完成之歷史出圖（比例 ${autoRenderRes.paper_scale_label || '-'} · 未消耗伺服器算力）。`;
+              showToast(autoToastMsg);
+            }
+          } catch {
+            // Ignore and proceed to queued render
           }
-        } catch {
-          // Ignore and proceed to queued render
         }
       }
 
       const selectedIntentsList = intents.filter((i) => finalSelectedIds.has(i.intent_id));
-      if (!autoRenderRes && selectedIntentsList.length > 0) {
+      if (!resumedRenderPromise && !autoRenderRes && selectedIntentsList.length > 0) {
         setAutoGenStep(3);
         setLoadStageLabel(AUTO_GEN_STEPS[2].label);
         try {
@@ -2254,6 +2370,7 @@ export function V3AagWorkbenchPanel({
                 approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
               simplified_views: simplifiedViewsRef.current,
               archive_to_personal: false,
+              force_rerender: forceRefresh,
             },
             {
               signal: controller.signal,
@@ -2298,6 +2415,7 @@ export function V3AagWorkbenchPanel({
       }
 
       if (isStale()) return;
+      setActiveQueueJob(null);
       void meshPromise;
       partCacheRef.current.set(cacheKey, {
         analysis: res,
@@ -2555,12 +2673,18 @@ export function V3AagWorkbenchPanel({
       if (!ref) return;
       setIsApplyingDrawing(true);
       try {
-        const preview = await applyV3CompanyDrawing({
-          model_id: modelId,
-          part_id: partId,
-          drawing_ref: ref,
-          customer_id: selectedCustomerId || null,
-        });
+        const preview = await applyV3CompanyDrawingQueued(
+          {
+            model_id: modelId,
+            part_id: partId,
+            drawing_ref: ref,
+            customer_id: selectedCustomerId || null,
+          },
+          {
+            onJobUpdate: (job) => setActiveQueueJob(job),
+          },
+        );
+        setActiveQueueJob(null);
         const matchedItems = getMatchedItemsFromPreview(preview);
         setCompanyApplyModal({
           sourceDrawing: sd,
@@ -2569,6 +2693,7 @@ export function V3AagWorkbenchPanel({
           showUnmatched: matchedItems.length === 0,
         });
       } catch (err: any) {
+        setActiveQueueJob(null);
         setErrorMsg(extractApiError(err, '套用公司原圖規則失敗'));
       } finally {
         setIsApplyingDrawing(false);
@@ -3214,6 +3339,32 @@ export function V3AagWorkbenchPanel({
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {activeQueueJob && (activeQueueJob.status === 'queued' || activeQueueJob.status === 'processing') && (
+                  <div
+                    style={{
+                      padding: '8px 11px',
+                      borderRadius: 4,
+                      background: activeQueueJob.queue_position > 0 ? '#262112' : '#172554',
+                      border: activeQueueJob.queue_position > 0 ? '1px solid #a16207' : '1px solid #2563eb',
+                      color: activeQueueJob.queue_position > 0 ? '#fde68a' : '#bfdbfe',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}
+                  >
+                    <span>
+                      {activeQueueJob.queue_position > 0
+                        ? `伺服器排隊中：第 ${activeQueueJob.queue_position} 位（佇列共 ${activeQueueJob.queue_length} 筆）`
+                        : activeQueueJob.message || '已取得伺服器算力，正在處理...'}
+                    </span>
+                    <span style={{ opacity: 0.85, flexShrink: 0 }}>
+                      Worker 上限 {activeQueueJob.worker_limit || 1}
+                    </span>
+                  </div>
+                )}
                 {AUTO_GEN_STEPS.map(({ step, label }) => {
                   const isDone = step < effectiveAutoGenStep;
                   const isActive = step === effectiveAutoGenStep;

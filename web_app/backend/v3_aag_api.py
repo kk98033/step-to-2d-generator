@@ -70,7 +70,9 @@ _v3_service: Optional[V3EngineService] = None
 _v3_jobs_lock = threading.RLock()
 _v3_active_jobs: Dict[str, Dict[str, Any]] = {}
 _v3_render_jobs: Dict[str, Dict[str, Any]] = {}
+_v3_analysis_jobs: Dict[str, Dict[str, Any]] = {}
 _v3_render_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="v3-render")
+_v3_analysis_executor = ThreadPoolExecutor(max_workers=16, thread_name_prefix="v3-analysis")
 _V3_ACTIVE_RENDER_STATUSES = ("queued", "processing", "finalizing")
 _V3_RENDER_JOB_RETENTION = 300
 
@@ -688,6 +690,389 @@ def _compute_assembly_hint(
     return None
 
 
+def _v3_analysis_queue_position(job_id: str) -> tuple[int, int]:
+    with _v3_jobs_lock:
+        queued = sorted(
+            [
+                (jid, item)
+                for jid, item in _v3_analysis_jobs.items()
+                if item.get("status") == "queued"
+            ],
+            key=lambda kv: (kv[1].get("created_at") or "", kv[0]),
+        )
+        pos = next((idx for idx, (jid, _) in enumerate(queued, start=1) if jid == job_id), 0)
+        return pos, len(queued)
+
+
+def _v3_analysis_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
+    pos, qlen = _v3_analysis_queue_position(job_id)
+    cap = int(_bridge.analysis_capacity_fn()) if _bridge is not None else 1
+    out: Dict[str, Any] = {
+        "job_id": job_id,
+        "kind": "analysis",
+        "operation": job.get("operation") or "v3_analyse",
+        "status": job.get("status"),
+        "stage": job.get("stage") or job.get("status"),
+        "progress": float(job.get("progress") or 0.0),
+        "message": job.get("message") or "",
+        "error": job.get("error"),
+        "model_id": job.get("model_id"),
+        "part_id": job.get("part_id"),
+        "part_name": job.get("part_name"),
+        "engine": ENGINE_ID,
+        "queue_position": pos,
+        "queue_length": qlen,
+        "worker_limit": cap,
+        "cache_hit": bool(job.get("cache_hit", False)),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "completed_at": job.get("completed_at"),
+    }
+    if job.get("status") == "completed" and job.get("result") is not None:
+        out["result"] = job["result"]
+    return out
+
+
+def _active_v3_analysis_job_for_user(user_id: str) -> Optional[tuple[str, Dict[str, Any]]]:
+    with _v3_jobs_lock:
+        for jid, item in _v3_analysis_jobs.items():
+            if item.get("owner_user_id") == user_id and item.get("status") in _V3_ACTIVE_RENDER_STATUSES:
+                return jid, item
+    return None
+
+
+def _prune_terminal_v3_analysis_jobs() -> None:
+    with _v3_jobs_lock:
+        if len(_v3_analysis_jobs) <= _V3_RENDER_JOB_RETENTION:
+            return
+        terminals = sorted(
+            [
+                (jid, item.get("completed_at") or item.get("created_at") or "")
+                for jid, item in _v3_analysis_jobs.items()
+                if item.get("status") not in _V3_ACTIVE_RENDER_STATUSES
+            ],
+            key=lambda kv: kv[1],
+        )
+        drop = len(_v3_analysis_jobs) - _V3_RENDER_JOB_RETENTION
+        for jid, _ in terminals[:max(0, drop)]:
+            _v3_analysis_jobs.pop(jid, None)
+
+
+def _run_async_v3_analysis_job(
+    job_id: str,
+    bridge: V3RuntimeBridge,
+    operation: str,
+    work_fn: Callable[[], Dict[str, Any]],
+) -> None:
+    acquired = False
+    try:
+        bridge.analysis_slots.acquire(bridge.analysis_capacity_fn, blocking=True)
+        acquired = True
+        now = _utc_iso()
+        running_msg = (
+            "已取得算力，正在比對公司歷史圖庫並映射特徵規則..."
+            if operation == "v3_apply_company_drawing"
+            else "已取得算力，正在執行 3D B-Rep AAG 幾何特徵分析..."
+        )
+        with _v3_jobs_lock:
+            if job_id in _v3_analysis_jobs:
+                _v3_analysis_jobs[job_id].update(
+                    status="processing",
+                    stage="processing",
+                    progress=0.45,
+                    message=running_msg,
+                    started_at=now,
+                )
+            if job_id in _v3_active_jobs:
+                _v3_active_jobs[job_id].update(status="processing", started_at=now)
+
+        payload = work_fn()
+        done_at = _utc_iso()
+        done_msg = (
+            "歷史參考圖規則套用完成"
+            if operation == "v3_apply_company_drawing"
+            else "3D 幾何特徵分析完成"
+        )
+        with _v3_jobs_lock:
+            if job_id in _v3_analysis_jobs:
+                _v3_analysis_jobs[job_id].update(
+                    status="completed",
+                    stage="completed",
+                    progress=1.0,
+                    message=done_msg,
+                    result=payload,
+                    completed_at=done_at,
+                )
+    except Exception as exc:
+        done_at = _utc_iso()
+        with _v3_jobs_lock:
+            if job_id in _v3_analysis_jobs:
+                _v3_analysis_jobs[job_id].update(
+                    status="error",
+                    stage="error",
+                    progress=1.0,
+                    error=str(exc),
+                    message=f"分析處理失敗：{exc}",
+                    completed_at=done_at,
+                )
+    finally:
+        if acquired:
+            bridge.analysis_slots.release()
+        with _v3_jobs_lock:
+            _v3_active_jobs.pop(job_id, None)
+        _prune_terminal_v3_analysis_jobs()
+
+
+@router.post("/analyse/jobs")
+def submit_v3_analyse_job(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Non-blocking FIFO queued 3D B-Rep AAG analysis with instant cache bypass & per-account lock."""
+    bridge = _require_bridge()
+    bridge.reject_heavy_fn()
+    model_id = str(body.get("model_id") or "")
+    part_id = str(body.get("part_id") or "")
+    customer_id = body.get("customer_id") or None
+    ref_source_mode = str(body.get("reference_source_mode") or "").strip().upper() or None
+    force_refresh = bool(body.get("force_refresh", False))
+    stp_path = _resolve_model_step(current_user, model_id, part_id)
+    svc = get_v3_service()
+
+    def _build_payload() -> Dict[str, Any]:
+        result = svc.load_and_analyse(
+            stp_path,
+            profile_id=current_user.id,
+            customer_id=customer_id,
+            reference_source_mode=ref_source_mode,
+            force_refresh=force_refresh,
+        )
+        assembly_hint = _compute_assembly_hint(result, part_id, svc)
+        profile = svc.store.get_profile(current_user.id)
+        return {
+            "engine_id": ENGINE_ID,
+            "model_id": model_id,
+            "part_id": part_id,
+            **result,
+            "profile_preferences": {
+                "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
+                "default_render_theme": profile.get("default_render_theme", "dark"),
+                "auto_load_render_history": bool(profile.get("auto_load_render_history", True)),
+            },
+            "assembly_hint": assembly_hint,
+        }
+
+    # Instant cache hit (RAM payload OR persistent disk 3D geometry cache) -> zero queue wait, zero slot consumed!
+    if (not force_refresh) and svc.is_analysis_cached(
+        stp_path,
+        profile_id=current_user.id,
+        customer_id=customer_id,
+        reference_source_mode=ref_source_mode,
+    ):
+        payload = _build_payload()
+        return {
+            "job_id": f"acache-{uuid.uuid4().hex[:8]}",
+            "kind": "analysis",
+            "operation": "v3_analyse",
+            "status": "completed",
+            "stage": "completed",
+            "progress": 1.0,
+            "message": "命中 3D 幾何分析快取（零等待）",
+            "model_id": model_id,
+            "part_id": part_id,
+            "queue_position": 0,
+            "queue_length": 0,
+            "worker_limit": int(bridge.analysis_capacity_fn()),
+            "cache_hit": True,
+            "result": payload,
+        }
+
+    job_id = f"v3a-{uuid.uuid4().hex[:10]}"
+    now = _utc_iso()
+    owner_id = str(current_user.id)
+    owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    with _v3_jobs_lock:
+        existing = _active_v3_analysis_job_for_user(owner_id)
+        if existing is not None:
+            ex_id, ex_job = existing
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "ACTIVE_ANALYSIS_EXISTS",
+                    "message": "此帳號目前已有 1 筆 3D 分析或圖庫比對正在排隊／執行中，請稍候完成",
+                    "job": _v3_analysis_job_payload(ex_id, ex_job),
+                },
+            )
+        job_rec: Dict[str, Any] = {
+            "job_id": job_id,
+            "operation": "v3_analyse",
+            "status": "queued",
+            "stage": "queued",
+            "progress": 0.08,
+            "message": "已加入 3D 幾何特徵分析排隊佇列，等待算力...",
+            "error": None,
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": model_id,
+            "part_id": part_id,
+            "part_name": str(body.get("part_name") or part_id),
+            "cache_hit": False,
+            "result": None,
+            "created_at": now,
+            "started_at": None,
+            "completed_at": None,
+        }
+        _v3_analysis_jobs[job_id] = job_rec
+        _v3_active_jobs[job_id] = {
+            "job_id": job_id,
+            "kind": "analysis",
+            "engine": ENGINE_ID,
+            "operation": "v3_analyse",
+            "message": _OPERATION_LABELS.get("v3_analyse", "v3_analyse"),
+            "status": "queued",
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": model_id,
+            "part_id": part_id,
+            "created_at": now,
+        }
+        snap_payload = _v3_analysis_job_payload(job_id, job_rec)
+
+    _v3_analysis_executor.submit(_run_async_v3_analysis_job, job_id, bridge, "v3_analyse", _build_payload)
+    return snap_payload
+
+
+@router.post("/apply-company-drawing/jobs")
+def submit_v3_apply_company_job(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Non-blocking FIFO queued historical company drawing rule matching & mapping."""
+    bridge = _require_bridge()
+    bridge.reject_heavy_fn()
+    model_id = str(body.get("model_id") or "")
+    part_id = str(body.get("part_id") or "")
+    drawing_ref = str(body.get("drawing_ref") or "").strip()
+    if not drawing_ref:
+        raise HTTPException(status_code=400, detail="drawing_ref is required")
+    force_refresh = bool(body.get("force_refresh", False))
+    customer_id = body.get("customer_id") or None
+    stp_path = _resolve_model_step(current_user, model_id, part_id)
+    svc = get_v3_service()
+
+    def _work() -> Dict[str, Any]:
+        return svc.map_company_drawing_rules(
+            stp_path,
+            drawing_ref,
+            profile_id=current_user.id,
+            customer_id=customer_id,
+            force_refresh=force_refresh,
+        )
+
+    # Instant cache hit (RAM or persistent disk alignment cache) -> zero queue wait, zero slot consumed!
+    if (not force_refresh) and svc.is_company_apply_cached(
+        stp_path,
+        drawing_ref,
+        profile_id=current_user.id,
+        customer_id=customer_id,
+    ):
+        payload = _work()
+        return {
+            "job_id": f"mcache-{uuid.uuid4().hex[:8]}",
+            "kind": "analysis",
+            "operation": "v3_apply_company_drawing",
+            "status": "completed",
+            "stage": "completed",
+            "progress": 1.0,
+            "message": "命中歷史圖庫規則快取（零等待）",
+            "model_id": model_id,
+            "part_id": part_id,
+            "part_name": drawing_ref,
+            "queue_position": 0,
+            "queue_length": 0,
+            "worker_limit": int(bridge.analysis_capacity_fn()),
+            "cache_hit": True,
+            "result": payload,
+        }
+
+    job_id = f"v3m-{uuid.uuid4().hex[:10]}"
+    now = _utc_iso()
+    owner_id = str(current_user.id)
+    owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    with _v3_jobs_lock:
+        existing = _active_v3_analysis_job_for_user(owner_id)
+        if existing is not None:
+            ex_id, ex_job = existing
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "ACTIVE_ANALYSIS_EXISTS",
+                    "message": "此帳號目前已有 1 筆 3D 分析或圖庫比對正在排隊／執行中，請稍候完成",
+                    "job": _v3_analysis_job_payload(ex_id, ex_job),
+                },
+            )
+        job_rec: Dict[str, Any] = {
+            "job_id": job_id,
+            "operation": "v3_apply_company_drawing",
+            "status": "queued",
+            "stage": "queued",
+            "progress": 0.1,
+            "message": f"已加入歷史圖庫比對排隊佇列（{drawing_ref}），等待算力...",
+            "error": None,
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": model_id,
+            "part_id": part_id,
+            "part_name": drawing_ref,
+            "cache_hit": False,
+            "result": None,
+            "created_at": now,
+            "started_at": None,
+            "completed_at": None,
+        }
+        _v3_analysis_jobs[job_id] = job_rec
+        _v3_active_jobs[job_id] = {
+            "job_id": job_id,
+            "kind": "analysis",
+            "engine": ENGINE_ID,
+            "operation": "v3_apply_company_drawing",
+            "message": _OPERATION_LABELS.get("v3_apply_company_drawing", "v3_apply_company_drawing"),
+            "status": "queued",
+            "owner_user_id": owner_id,
+            "owner_name": owner_name,
+            "model_id": model_id,
+            "part_id": part_id,
+            "created_at": now,
+        }
+        snap_payload = _v3_analysis_job_payload(job_id, job_rec)
+
+    _v3_analysis_executor.submit(_run_async_v3_analysis_job, job_id, bridge, "v3_apply_company_drawing", _work)
+    return snap_payload
+
+
+@router.get("/analysis/jobs/active")
+async def get_active_v3_analysis_job(current_user: CurrentUser = Depends(require_user)):
+    existing = _active_v3_analysis_job_for_user(str(current_user.id))
+    if existing is None:
+        return {"active": False, "job": None}
+    ex_id, ex_job = existing
+    return {"active": True, "job": _v3_analysis_job_payload(ex_id, ex_job)}
+
+
+@router.get("/analysis/jobs/{job_id}")
+async def get_v3_analysis_job_status(
+    job_id: str,
+    current_user: CurrentUser = Depends(require_user),
+):
+    with _v3_jobs_lock:
+        job = _v3_analysis_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="找不到此分析任務")
+        if job.get("owner_user_id") != str(current_user.id) and not getattr(current_user, "is_admin", False):
+            raise HTTPException(status_code=404, detail="找不到此分析任務")
+        return _v3_analysis_job_payload(job_id, job)
+
+
 @router.post("/analyse")
 def analyse_part_v3(
     body: Dict[str, Any] = Body(...),
@@ -714,6 +1099,7 @@ def analyse_part_v3(
         stp_path,
         profile_id=current_user.id,
         customer_id=customer_id,
+        reference_source_mode=ref_source_mode,
     )
     result = _run_with_capacity_slot(
         kind="analysis",
@@ -834,6 +1220,12 @@ def apply_company_drawing_v3(
             customer_id=body.get("customer_id") or None,
         )
 
+    fast_hit = svc.is_company_apply_cached(
+        stp_path,
+        drawing_ref,
+        profile_id=current_user.id,
+        customer_id=body.get("customer_id") or None,
+    )
     try:
         return _run_with_capacity_slot(
             kind="analysis",
@@ -841,6 +1233,7 @@ def apply_company_drawing_v3(
             model_id=model_id,
             part_id=part_id,
             operation="v3_apply_company_drawing",
+            fast_cached=fast_hit,
             fn=_work,
         )
     except ValueError as exc:
@@ -1131,6 +1524,8 @@ def _v3_render_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
     cap = int(_bridge.annotation_capacity_fn()) if _bridge is not None else 1
     out = {
         "job_id": job_id,
+        "kind": "annotation",
+        "operation": "v3_render",
         "status": job.get("status"),
         "stage": job.get("stage") or job.get("status"),
         "progress": float(job.get("progress") or 0.0),
@@ -1319,7 +1714,7 @@ def submit_v3_render_job(
 
 
 @router.get("/render/jobs/active")
-def get_active_v3_render_job(current_user: CurrentUser = Depends(require_user)):
+async def get_active_v3_render_job(current_user: CurrentUser = Depends(require_user)):
     existing = _active_v3_render_job_for_user(str(current_user.id))
     if existing is None:
         return {"active": False, "job": None}
@@ -1328,7 +1723,7 @@ def get_active_v3_render_job(current_user: CurrentUser = Depends(require_user)):
 
 
 @router.get("/render/jobs/{job_id}")
-def get_v3_render_job_status(
+async def get_v3_render_job_status(
     job_id: str,
     current_user: CurrentUser = Depends(require_user),
 ):
@@ -1607,7 +2002,7 @@ def preview_reference_drawing_v3(
 
 
 @router.get("/jobs/active")
-def list_active_v3_jobs(current_user: CurrentUser = Depends(require_user)):
+async def list_active_v3_jobs(current_user: CurrentUser = Depends(require_user)):
     all_jobs = get_v3_active_jobs_snapshot()
     if getattr(current_user, "is_admin", False):
         return {"jobs": all_jobs, "total_active": len(all_jobs)}

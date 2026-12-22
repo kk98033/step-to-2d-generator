@@ -21,6 +21,7 @@ import { ModelDiffWorkbench } from './ModelDiffWorkbench';
 import { clearV4PanelCache } from './V4NotesAndDerivedPanel';
 import {
   fetchV4LabInfo,
+  getActiveV3AnalysisJob,
   getActiveV3RenderJob,
   V3_RENDER_QUEUE_EVENT,
   type EngineId,
@@ -787,25 +788,29 @@ function WorkspaceApp({
       setV3QueueJob(detail);
     };
     window.addEventListener(V3_RENDER_QUEUE_EVENT, onQueueUpdate);
-    // Reconnect to any active V5.5 render job if the engineer refreshed mid-queue
+    // Reconnect to any active V5.5 render OR analysis job if the engineer refreshed mid-queue
     let pollTimer: number | null = null;
-    getActiveV3RenderJob()
-      .then((res) => {
-        if (res.active && res.job) {
-          setV3QueueJob(res.job);
+    Promise.all([getActiveV3RenderJob().catch(() => ({ active: false, job: null })), getActiveV3AnalysisJob().catch(() => ({ active: false, job: null }))])
+      .then(([rRes, aRes]) => {
+        const activeJob = (rRes.active && rRes.job) ? rRes.job : ((aRes.active && aRes.job) ? aRes.job : null);
+        if (activeJob) {
+          setV3QueueJob(activeJob);
           const pollActive = () => {
-            getActiveV3RenderJob()
-              .then((next) => {
-                if (next.active && next.job) {
-                  setV3QueueJob(next.job);
-                  pollTimer = window.setTimeout(pollActive, 1000);
+            Promise.all([getActiveV3RenderJob().catch(() => ({ active: false, job: null })), getActiveV3AnalysisJob().catch(() => ({ active: false, job: null }))])
+              .then(([nr, na]) => {
+                const nextJob = (nr.active && nr.job) ? nr.job : ((na.active && na.job) ? na.job : null);
+                if (nextJob) {
+                  setV3QueueJob(nextJob);
+                  pollTimer = window.setTimeout(pollActive, 900);
                 } else {
-                  setV3QueueJob(null);
+                  setV3QueueJob((prev) =>
+                    prev && (prev.status === 'completed' || prev.status === 'error') ? prev : null,
+                  );
                 }
               })
               .catch(() => setV3QueueJob(null));
           };
-          pollTimer = window.setTimeout(pollActive, 1000);
+          pollTimer = window.setTimeout(pollActive, 900);
         }
       })
       .catch(() => {});
@@ -4706,11 +4711,24 @@ function WorkspaceApp({
       const isTerm = v3QueueJob.status === 'completed' || v3QueueJob.status === 'error';
       const isQueued = v3QueueJob.status === 'queued' && (v3QueueJob.queue_position || 0) > 0;
       const pct = Math.max(8, Math.min(100, Math.round((v3QueueJob.progress || (isQueued ? 0.1 : 0.5)) * 100)));
+      const op = v3QueueJob.operation || 'v3_render';
+      const cardTitle =
+        op === 'v3_analyse'
+          ? 'V5.5 3D 幾何分析佇列'
+          : op === 'v3_apply_company_drawing'
+            ? 'V5.5 歷史圖庫比對佇列'
+            : 'V5.5 智慧出圖佇列';
+      const stepLabels =
+        op === 'v3_analyse'
+          ? ['等待資源', '3D 幾何分析', '分析完成']
+          : op === 'v3_apply_company_drawing'
+            ? ['等待資源', '圖庫規則比對', '套用完成']
+            : ['等待資源', '繪製標註', '保存歷史'];
       return (
         <div role="status" className="annotation-task">
           <div className="annotation-task-heading">
             {v3QueueJob.status === 'error' ? <AlertTriangle size={17} color="#f87171" /> : v3QueueJob.status === 'completed' ? <CheckCircle size={17} color="#22c55e" /> : <Loader2 size={17} className="animate-spin" color="#60a5fa" />}
-            <strong style={{ fontSize: 13 }}>V5.5 智慧出圖佇列</strong>
+            <strong style={{ fontSize: 13 }}>{cardTitle}</strong>
             <span className="annotation-task-badge">
               {v3QueueJob.status === 'completed' ? (v3QueueJob.cache_hit ? '快取秒載' : '已完成') : v3QueueJob.status === 'error' ? '失敗' : isQueued ? '排隊中' : '執行中'}
             </span>
@@ -4721,7 +4739,7 @@ function WorkspaceApp({
             )}
           </div>
           <div className="annotation-task-message">
-            {v3QueueJob.status === 'error' ? (v3QueueJob.error || v3QueueJob.message) : (v3QueueJob.message || '正在處理工程圖')}
+            {v3QueueJob.status === 'error' ? (v3QueueJob.error || v3QueueJob.message) : (v3QueueJob.message || '正在處理任務')}
           </div>
           {v3QueueJob.status !== 'error' && (
             <>
@@ -4730,18 +4748,18 @@ function WorkspaceApp({
                   {isQueued
                     ? `等待順位：第 ${v3QueueJob.queue_position} 位（佇列共 ${v3QueueJob.queue_length} 筆）`
                     : v3QueueJob.status === 'completed'
-                      ? (v3QueueJob.cache_hit ? '已載入伺服器快取' : '已自動保存至歷史出圖')
+                      ? (v3QueueJob.cache_hit ? '已載入伺服器快取' : '階段已完成')
                       : `Worker 上限 ${v3QueueJob.worker_limit || 1}`}
                 </span>
                 <span>{isQueued ? '等待算力' : `${pct}%`}</span>
               </div>
-              <div className="annotation-task-track" role="progressbar" aria-label="V5.5 出圖進度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={isQueued ? undefined : pct}>
+              <div className="annotation-task-track" role="progressbar" aria-label="V5.5 任務進度" aria-valuemin={0} aria-valuemax={100} aria-valuenow={isQueued ? undefined : pct}>
                 <div className={`annotation-task-fill${isQueued ? ' is-waiting' : ''}`} style={isQueued ? undefined : { width: `${pct}%` }} />
               </div>
               <div className="annotation-task-steps">
-                <span className={!isQueued ? 'is-done' : ''}>等待資源</span>
-                <span className={v3QueueJob.status === 'processing' || v3QueueJob.status === 'completed' ? 'is-done' : ''}>繪製標註</span>
-                <span className={v3QueueJob.status === 'completed' ? 'is-done' : ''}>保存歷史</span>
+                <span className={!isQueued ? 'is-done' : ''}>{stepLabels[0]}</span>
+                <span className={v3QueueJob.status === 'processing' || v3QueueJob.status === 'completed' ? 'is-done' : ''}>{stepLabels[1]}</span>
+                <span className={v3QueueJob.status === 'completed' ? 'is-done' : ''}>{stepLabels[2]}</span>
               </div>
             </>
           )}

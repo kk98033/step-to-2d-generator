@@ -1730,14 +1730,76 @@ def _sqlite_mtime_ns(db_path: Path | None) -> int:
     return best
 
 
+def _compute_is_open_inlet_cover_3d(
+    aag: BRepAAG,
+    analysis: dict[str, Any],
+    cyls_merged: list[LogicalCylinder],
+) -> bool:
+    """Pure 3D geometric test for open-inlet blower cover plates (cached in persistent geom disk cache)."""
+    fam = str((analysis.get("classification") or {}).get("part_family") or "GENERAL")
+    sig = analysis.get("structural_signature") or {}
+    bbox_raw = (
+        sig.get("sorted_bbox_mm")
+        or sig.get("bbox_sorted")
+        or (analysis.get("aag_summary") or {}).get("size")
+        or []
+    )
+    bbox_sorted = sorted(float(v) for v in bbox_raw)
+    if len(bbox_sorted) != 3 or fam != "PLATE_HOUSING_BRACKET":
+        return False
+    d_min, d_mid, d_max = bbox_sorted[0], bbox_sorted[1], bbox_sorted[2]
+    is_axial_frame_3d = (
+        (d_mid / max(d_max, 1e-6)) >= 0.88
+        and d_min >= 14.0
+        and (d_min / max(d_max, 1e-6)) >= 0.16
+    )
+    if is_axial_frame_3d:
+        return False
+    try:
+        sz_cur = aag.size
+        thin_ax = min(range(3), key=lambda k: sz_cur[k])
+        u_axes = [k for k in range(3) if k != thin_ax]
+        big_holes = [
+            c for c in cyls_merged
+            if c.is_concave
+            and abs(c.axis_dir[thin_ax]) >= 0.90
+            and 0.35 * d_max <= c.diameter <= 0.92 * d_max
+        ]
+        if big_holes:
+            bh = max(big_holes, key=lambda c: c.diameter)
+            small_conc = [
+                c for c in cyls_merged
+                if abs(c.axis_dir[thin_ax]) >= 0.85
+                and c.diameter <= 0.35 * bh.diameter
+                and math.hypot(
+                    c.axis_origin[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                    c.axis_origin[u_axes[1]] - bh.axis_origin[u_axes[1]],
+                ) <= 0.30 * bh.radius
+            ]
+            inner_faces = [
+                f for f in aag.faces.values()
+                if math.hypot(
+                    f.center[u_axes[0]] - bh.axis_origin[u_axes[0]],
+                    f.center[u_axes[1]] - bh.axis_origin[u_axes[1]],
+                ) <= 0.35 * bh.radius
+            ]
+            return len(small_conc) == 0 and len(inner_faces) <= 4
+    except Exception:
+        return False
+    return False
+
+
 class V3EngineService:
     """Stateful lightweight facade used by the V3 workbench API and CLI scripts."""
 
-    _SHAPE_CACHE_MAX = 24
-    _MESH_CACHE_MAX = 32
-    _ANALYSIS_CACHE_MAX = 32
-    _ANALYSIS_CACHE_TTL_SEC = 300.0
-    _MESH_DISK_CACHE_MAX_FILES = 128
+    _SHAPE_CACHE_MAX = 48
+    _MESH_CACHE_MAX = 64
+    _ANALYSIS_CACHE_MAX = 128
+    _ANALYSIS_CACHE_TTL_SEC = 1800.0
+    _MESH_DISK_CACHE_MAX_FILES = 256
+    _GEOM_DISK_CACHE_MAX_FILES = 500
+    _APPLY_CACHE_MAX = 128
+    _GEOM_CACHE_SCHEMA_VER = "v56_geom_1"
 
     def __init__(
         self,
@@ -1764,9 +1826,12 @@ class V3EngineService:
         self._mesh_default_defl: OrderedDict[tuple[str, int, int], float] = OrderedDict()
         self._mesh_cache_dir = self.runs_dir / "_mesh_cache"
         self._mesh_cache_dir.mkdir(parents=True, exist_ok=True)
+        self._geom_cache_dir = self.runs_dir / "_geom_analysis_cache"
+        self._geom_cache_dir.mkdir(parents=True, exist_ok=True)
         self._analysis_payload_cache: OrderedDict[
-            tuple[str, int, int, str, str, int, int], tuple[float, dict[str, Any]]
+            tuple[Any, ...], tuple[float, dict[str, Any]]
         ] = OrderedDict()
+        self._apply_payload_cache: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
 
     def _get_key_lock(self, lock_key: Any) -> _KeyLockBox:
         with self._key_locks_guard:
@@ -1798,9 +1863,9 @@ class V3EngineService:
         profile_id: str,
         customer_id: str | None,
         reference_source_mode: str | None = None,
-    ) -> tuple[str, int, int, str, str, str, int, int]:
+    ) -> tuple[str, int, int, str, str, str, int, int, int]:
         resolved_str, mtime_ns, size = _step_file_key(step_path)
-        p_mtime = _sqlite_mtime_ns(getattr(self.store, "db_path", None))
+        p_ref_ver, g_ref_ver = self.store.get_ref_state_version(profile_id)
         h_mtime = _sqlite_mtime_ns(self._current_hist_db_path())
         return (
             resolved_str,
@@ -1809,13 +1874,14 @@ class V3EngineService:
             str(profile_id or ""),
             str(customer_id or ""),
             str(reference_source_mode or ""),
-            p_mtime,
+            p_ref_ver,
+            g_ref_ver,
             h_mtime,
         )
 
     def _lookup_analysis_cache(
         self,
-        analysis_key: tuple[str, int, int, str, str, str, int, int],
+        analysis_key: tuple[Any, ...],
     ) -> dict[str, Any] | None:
         now = time.monotonic()
         with self._cache_lock:
@@ -1831,7 +1897,7 @@ class V3EngineService:
 
     def _store_analysis_cache(
         self,
-        analysis_key: tuple[str, int, int, str, str, int, int],
+        analysis_key: tuple[Any, ...],
         payload: dict[str, Any],
     ) -> None:
         now = time.monotonic()
@@ -1850,16 +1916,237 @@ class V3EngineService:
             while len(self._analysis_payload_cache) > self._ANALYSIS_CACHE_MAX:
                 self._analysis_payload_cache.popitem(last=False)
 
+    def _geom_disk_file(self, shape_key: tuple[str, int, int]) -> Path:
+        digest = hashlib.sha1(
+            f"{shape_key[0]}|{shape_key[1]}|{shape_key[2]}|{self._GEOM_CACHE_SCHEMA_VER}".encode(
+                "utf-8", errors="ignore"
+            )
+        ).hexdigest()
+        return self._geom_cache_dir / f"geom_{digest}.json"
+
+    def _read_geom_disk_cache(self, shape_key: tuple[str, int, int]) -> dict[str, Any] | None:
+        disk_path = self._geom_disk_file(shape_key)
+        if not disk_path.is_file():
+            return None
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and data.get("schema_version") == self._GEOM_CACHE_SCHEMA_VER
+                and isinstance(data.get("analysis"), dict)
+                and isinstance(data["analysis"].get("intents"), list)
+            ):
+                return data
+        except Exception:
+            return None
+        return None
+
+    def _write_geom_disk_cache(self, shape_key: tuple[str, int, int], bundle: dict[str, Any]) -> None:
+        try:
+            self._geom_cache_dir.mkdir(parents=True, exist_ok=True)
+            disk_path = self._geom_disk_file(shape_key)
+            tid = threading.get_ident()
+            tmp_path = disk_path.with_suffix(f".{tid}.tmp")
+            tmp_path.write_text(
+                json.dumps(bundle, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            os.replace(str(tmp_path), str(disk_path))
+            self._prune_geom_disk_cache()
+        except Exception:
+            pass
+
+    def _comp_sim_disk_file(self, shape_key: tuple[str, int, int], h_path_str: str, h_mtime: int) -> Path:
+        digest = hashlib.sha1(
+            f"{shape_key[0]}|{shape_key[1]}|{shape_key[2]}|{h_path_str}|{h_mtime}|{self._GEOM_CACHE_SCHEMA_VER}".encode(
+                "utf-8", errors="ignore"
+            )
+        ).hexdigest()
+        return self._geom_cache_dir / f"csim_{digest}.json"
+
+    def _read_comp_sim_disk_cache(
+        self,
+        shape_key: tuple[str, int, int],
+        h_path_str: str,
+        h_mtime: int,
+    ) -> dict[str, Any] | None:
+        disk_path = self._comp_sim_disk_file(shape_key, h_path_str, h_mtime)
+        if not disk_path.is_file():
+            return None
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and data.get("schema_version") == self._GEOM_CACHE_SCHEMA_VER
+                and isinstance(data.get("company_similar"), list)
+                and isinstance(data.get("hist_priors"), dict)
+            ):
+                return data
+        except Exception:
+            return None
+        return None
+
+    def _write_comp_sim_disk_cache(
+        self,
+        shape_key: tuple[str, int, int],
+        h_path_str: str,
+        h_mtime: int,
+        *,
+        hist_priors: dict[str, Any],
+        company_similar: list[dict[str, Any]],
+    ) -> None:
+        try:
+            self._geom_cache_dir.mkdir(parents=True, exist_ok=True)
+            disk_path = self._comp_sim_disk_file(shape_key, h_path_str, h_mtime)
+            tid = threading.get_ident()
+            tmp_path = disk_path.with_suffix(f".{tid}.tmp")
+            tmp_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": self._GEOM_CACHE_SCHEMA_VER,
+                        "hist_priors": hist_priors,
+                        "company_similar": company_similar,
+                    },
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+            os.replace(str(tmp_path), str(disk_path))
+            self._prune_geom_disk_cache()
+        except Exception:
+            pass
+
+    def _apply_disk_file(self, apply_key: tuple[Any, ...]) -> Path:
+        raw = "|".join(str(x) for x in apply_key)
+        digest = hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()
+        return self._geom_cache_dir / f"apply_{digest}.json"
+
+    def _read_apply_disk_cache(self, apply_key: tuple[Any, ...]) -> dict[str, Any] | None:
+        disk_path = self._apply_disk_file(apply_key)
+        if not disk_path.is_file():
+            return None
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(data, dict)
+                and data.get("schema_version") == self._GEOM_CACHE_SCHEMA_VER
+                and isinstance(data.get("payload"), dict)
+            ):
+                return data["payload"]
+        except Exception:
+            return None
+        return None
+
+    def _write_apply_disk_cache(self, apply_key: tuple[Any, ...], payload: dict[str, Any]) -> None:
+        try:
+            self._geom_cache_dir.mkdir(parents=True, exist_ok=True)
+            disk_path = self._apply_disk_file(apply_key)
+            tid = threading.get_ident()
+            tmp_path = disk_path.with_suffix(f".{tid}.tmp")
+            tmp_path.write_text(
+                json.dumps(
+                    {"schema_version": self._GEOM_CACHE_SCHEMA_VER, "payload": payload},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+            os.replace(str(tmp_path), str(disk_path))
+            self._prune_geom_disk_cache()
+        except Exception:
+            pass
+
+    def _prune_geom_disk_cache(self) -> None:
+        try:
+            json_files = [p for p in self._geom_cache_dir.glob("*.json") if not p.name.endswith(".tmp")]
+            if len(json_files) > self._GEOM_DISK_CACHE_MAX_FILES:
+                json_files.sort(key=lambda p: p.stat().st_mtime_ns)
+                for old in json_files[: len(json_files) - int(self._GEOM_DISK_CACHE_MAX_FILES * 0.85)]:
+                    try:
+                        old.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+
+    def _apply_cache_key(
+        self,
+        step_path: Path,
+        drawing_ref: str,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+    ) -> tuple[Any, ...]:
+        resolved_str, mtime_ns, size = _step_file_key(step_path)
+        profile = self.store.get_profile(profile_id)
+        display_format = str(profile.get("tolerance_display_format") or "LIMITS")
+        eff_mode = str(profile.get("reference_source_mode") or "COMPANY_ONLY").strip().upper()
+        use_personal = eff_mode in ("PERSONAL_ONLY", "BOTH")
+        demo_ver = 0
+        if use_personal and self.store.has_demonstration_rules(profile_id, customer_id=customer_id):
+            p_ver, _ = self.store.get_ref_state_version(profile_id)
+            demo_ver = p_ver
+        h_mtime = _sqlite_mtime_ns(self._current_hist_db_path())
+        return (
+            resolved_str,
+            mtime_ns,
+            size,
+            str(drawing_ref or "").strip(),
+            display_format,
+            h_mtime,
+            demo_ver,
+            self._GEOM_CACHE_SCHEMA_VER,
+        )
+
+    def is_company_apply_cached(
+        self,
+        step_path: Path,
+        drawing_ref: str,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+    ) -> bool:
+        """Fast thread-safe check for whether company rule mapping is in RAM or persistent disk cache."""
+        key = self._apply_cache_key(
+            step_path,
+            drawing_ref,
+            profile_id=profile_id,
+            customer_id=customer_id,
+        )
+        with self._cache_lock:
+            if key in self._apply_payload_cache:
+                return True
+        return self._apply_disk_file(key).is_file()
+
     def is_analysis_cached(
         self,
         step_path: Path,
         *,
         profile_id: str = "default_engineer",
         customer_id: str | None = None,
+        reference_source_mode: str | None = None,
     ) -> bool:
-        """Fast thread-safe check for whether an up-to-date analysis payload is in RAM cache."""
-        key = self._analysis_cache_key(step_path, profile_id=profile_id, customer_id=customer_id)
-        return self._lookup_analysis_cache(key) is not None
+        """Fast thread-safe check for RAM payload cache OR zero-OCC persistent 3D geometry disk cache."""
+        key = self._analysis_cache_key(
+            step_path,
+            profile_id=profile_id,
+            customer_id=customer_id,
+            reference_source_mode=reference_source_mode,
+        )
+        if self._lookup_analysis_cache(key) is not None:
+            return True
+        shape_key = _step_file_key(step_path)
+        if not self._geom_disk_file(shape_key).is_file():
+            return False
+        profile = self.store.get_profile(profile_id)
+        eff_mode = str(reference_source_mode or profile.get("reference_source_mode") or "COMPANY_ONLY").strip().upper()
+        if eff_mode == "COMPANY_ONLY":
+            return True
+        if not self.store.has_demonstration_rules(profile_id, customer_id=customer_id):
+            return True
+        with self._cache_lock:
+            return shape_key in self._shape_cache
 
     def is_mesh_cached(
         self,
@@ -1867,7 +2154,7 @@ class V3EngineService:
         *,
         linear_deflection: float | None = None,
     ) -> bool:
-        """Fast thread-safe check for whether an up-to-date face mesh is in RAM cache."""
+        """Fast thread-safe check for whether an up-to-date face mesh is in RAM or persistent disk cache."""
         shape_key = _step_file_key(step_path)
         with self._cache_lock:
             defl = (
@@ -1875,9 +2162,11 @@ class V3EngineService:
                 if linear_deflection is not None
                 else self._mesh_default_defl.get(shape_key)
             )
-            if defl is None:
-                return False
-            return (*shape_key, defl) in self._mesh_cache
+            if defl is not None and (*shape_key, defl) in self._mesh_cache:
+                return True
+        if linear_deflection is not None:
+            return self._mesh_disk_file_for_defl(shape_key, round(float(linear_deflection), 4)).is_file()
+        return self._mesh_auto_meta_file(shape_key).is_file()
 
     def invalidate_analysis_cache(
         self,
@@ -2078,8 +2367,6 @@ class V3EngineService:
         reference_source_mode: str | None = None,
         force_refresh: bool = False,
     ) -> dict[str, Any]:
-        _, _, aag, analysis = self._ensure_shape_loaded(step_path, force_refresh=force_refresh)
-
         # Respect engineer's reference_source_mode preference (Default: COMPANY_ONLY)
         profile = self.store.get_profile(profile_id)
         eff_ref_mode = str(reference_source_mode or profile.get("reference_source_mode") or "COMPANY_ONLY").strip().upper()
@@ -2088,29 +2375,88 @@ class V3EngineService:
         use_company = eff_ref_mode in ("COMPANY_ONLY", "BOTH")
         use_personal = eff_ref_mode in ("PERSONAL_ONLY", "BOTH")
 
+        shape_key = _step_file_key(step_path)
+        geom_bundle = None if force_refresh else self._read_geom_disk_cache(shape_key)
+        aag: BRepAAG | None = None
+        cyls_merged: list[LogicalCylinder] | None = None
+        cached_is_open_inlet: bool | None = None
+        cached_rec_section: tuple[bool, str] | None = None
+        aag_size: Any = None
+
+        if geom_bundle is not None:
+            analysis = copy.deepcopy(geom_bundle["analysis"])
+            aag_size = geom_bundle.get("aag_size") or (analysis.get("aag_summary") or {}).get("size")
+            cached_is_open_inlet = bool(geom_bundle.get("is_open_inlet_cover_3d", False))
+            cached_rec_section = (
+                bool(geom_bundle.get("recommended_include_section", False)),
+                str(geom_bundle.get("recommended_section_reason") or ""),
+            )
+            fam = str(analysis["classification"].get("part_family") or "GENERAL")
+            demo_rules = (
+                self.store.list_demonstration_rules(
+                    profile_id=profile_id, customer_id=customer_id, part_family=fam
+                )
+                if use_personal
+                else []
+            )
+            if demo_rules:
+                _, _, aag, raw_ana = self._ensure_shape_loaded(step_path, force_refresh=force_refresh)
+                analysis = copy.deepcopy(raw_ana)
+                aag_size = aag.size
+        else:
+            shape_key, _, aag, raw_ana = self._ensure_shape_loaded(step_path, force_refresh=force_refresh)
+            analysis = copy.deepcopy(raw_ana)
+            aag_size = aag.size
+            cyls_merged = merge_logical_cylinders(aag)
+            cached_is_open_inlet = _compute_is_open_inlet_cover_3d(aag, analysis, cyls_merged)
+            cached_rec_section = _compute_recommended_include_section(aag, analysis, cyls_merged)
+            self._write_geom_disk_cache(
+                shape_key,
+                {
+                    "schema_version": self._GEOM_CACHE_SCHEMA_VER,
+                    "analysis": raw_ana,
+                    "aag_size": list(aag.size),
+                    "is_open_inlet_cover_3d": cached_is_open_inlet,
+                    "recommended_include_section": cached_rec_section[0],
+                    "recommended_section_reason": cached_rec_section[1],
+                },
+            )
+            fam = str(analysis["classification"].get("part_family") or "GENERAL")
+            demo_rules = (
+                self.store.list_demonstration_rules(
+                    profile_id=profile_id, customer_id=customer_id, part_family=fam
+                )
+                if use_personal
+                else []
+            )
+
         # Attach personalized/customer selection habits + empirical company historical priors
-        fam = str(analysis["classification"].get("part_family") or "GENERAL")
         habits = self.store.get_habit_defaults(profile_id, fam, customer_id=customer_id) if use_personal else {}
         hist_priors: dict[str, dict[str, Any]] = {}
-        hstore = self.tolerance._get_v3_hist_store() if use_company else None
-        if hstore is not None:
-            try:
-                hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
-                hist_priors = hstore.get_selection_priors(hist_fams)
-                if not hist_priors and hist_fams:
-                    hist_priors = hstore.get_selection_priors(None)
-            except Exception:
-                hist_priors = {}
+        h_db_path = self._current_hist_db_path() if use_company else None
+        h_path_str = str(h_db_path.resolve()) if h_db_path is not None else ""
+        h_mtime = _sqlite_mtime_ns(h_db_path) if h_db_path is not None else 0
+        cached_comp_sim = (
+            None
+            if (force_refresh or not use_company or not h_path_str)
+            else self._read_comp_sim_disk_cache(shape_key, h_path_str, h_mtime)
+        )
+        hstore = None
+        if cached_comp_sim is not None:
+            hist_priors = copy.deepcopy(cached_comp_sim["hist_priors"])
+        elif use_company:
+            hstore = self.tolerance._get_v3_hist_store()
+            if hstore is not None:
+                try:
+                    hist_fams = _AAG_TO_HIST_FAMILIES.get(fam)
+                    hist_priors = hstore.get_selection_priors(hist_fams)
+                    if not hist_priors and hist_fams:
+                        hist_priors = hstore.get_selection_priors(None)
+                except Exception:
+                    hist_priors = {}
 
         # Transfer saved engineer/customer Learn-by-Demonstration rules via AAG face signatures
-        demo_rules = (
-            self.store.list_demonstration_rules(
-                profile_id=profile_id, customer_id=customer_id, part_family=fam
-            )
-            if use_personal
-            else []
-        )
-        matched_demos = match_demonstration_rules(aag, demo_rules)
+        matched_demos = match_demonstration_rules(aag, demo_rules) if (aag is not None and demo_rules) else []
         demo_intents: list[dict[str, Any]] = []
         for dm in matched_demos:
             v_intent = _make_verified_intent(
@@ -2169,7 +2515,7 @@ class V3EngineService:
             if (p_ax_ana_raw and len(p_ax_ana_raw) == 3)
             else None
         )
-        dom_od_id, dom_od_ax = _detect_dominant_circular_envelope(raw_intents_list, getattr(aag, "size", None))
+        dom_od_id, dom_od_ax = _detect_dominant_circular_envelope(raw_intents_list, aag_size)
         rot_env_ax = p_ax_ana if fam in ("IMPELLER_BLADE", "CASING_RING", "SHAFT") else dom_od_ax
         if rot_env_ax is None and dom_od_ax is not None:
             rot_env_ax = dom_od_ax
@@ -2480,8 +2826,9 @@ class V3EngineService:
 
         # Also query Company Historical Official Drawings (v3_historical_tolerances.db) for cold-start & original-drawing traceability!
         company_similar: list[dict[str, Any]] = []
-        cyls_merged: list[LogicalCylinder] | None = None
-        if hstore is not None:
+        if cached_comp_sim is not None:
+            company_similar = copy.deepcopy(cached_comp_sim["company_similar"])
+        elif hstore is not None:
             try:
                 sig = analysis.get("structural_signature") or {}
                 bbox_raw = sig.get("sorted_bbox_mm") or sig.get("bbox_sorted") or (analysis.get("aag_summary") or {}).get("size") or []
@@ -2511,42 +2858,14 @@ class V3EngineService:
                         and d_min >= 14.0
                         and (d_min / max(d_max, 1e-6)) >= 0.16
                     )
-                    is_open_inlet_cover_3d = False
-                    if fam == "PLATE_HOUSING_BRACKET" and not is_axial_frame_3d:
-                        try:
-                            if cyls_merged is None:
-                                cyls_merged = merge_logical_cylinders(aag)
-                            cyls_cur = cyls_merged
-                            sz_cur = aag.size
-                            thin_ax = min(range(3), key=lambda k: sz_cur[k])
-                            u_axes = [k for k in range(3) if k != thin_ax]
-                            big_holes = [
-                                c for c in cyls_cur
-                                if c.is_concave
-                                and abs(c.axis_dir[thin_ax]) >= 0.90
-                                and 0.35 * d_max <= c.diameter <= 0.92 * d_max
-                            ]
-                            if big_holes:
-                                bh = max(big_holes, key=lambda c: c.diameter)
-                                small_conc = [
-                                    c for c in cyls_cur
-                                    if abs(c.axis_dir[thin_ax]) >= 0.85
-                                    and c.diameter <= 0.35 * bh.diameter
-                                    and math.hypot(
-                                        c.axis_origin[u_axes[0]] - bh.axis_origin[u_axes[0]],
-                                        c.axis_origin[u_axes[1]] - bh.axis_origin[u_axes[1]],
-                                    ) <= 0.30 * bh.radius
-                                ]
-                                inner_faces = [
-                                    f for f in aag.faces.values()
-                                    if math.hypot(
-                                        f.center[u_axes[0]] - bh.axis_origin[u_axes[0]],
-                                        f.center[u_axes[1]] - bh.axis_origin[u_axes[1]],
-                                    ) <= 0.35 * bh.radius
-                                ]
-                                is_open_inlet_cover_3d = (len(small_conc) == 0 and len(inner_faces) <= 4)
-                        except Exception:
-                            is_open_inlet_cover_3d = False
+                    if cached_is_open_inlet is not None:
+                        is_open_inlet_cover_3d = cached_is_open_inlet
+                    elif aag is not None:
+                        if cyls_merged is None:
+                            cyls_merged = merge_logical_cylinders(aag)
+                        is_open_inlet_cover_3d = _compute_is_open_inlet_cover_3d(aag, analysis, cyls_merged)
+                    else:
+                        is_open_inlet_cover_3d = False
                     nom_anchors["is_thin_sheet_3d"] = is_thin_sheet_3d
                     nom_anchors["is_axial_frame_3d"] = is_axial_frame_3d
                     nom_anchors["is_open_inlet_cover_3d"] = is_open_inlet_cover_3d
@@ -2625,6 +2944,16 @@ class V3EngineService:
                         else ["CORE_MECHANICAL"]
                     )
                 company_similar = hstore.find_similar_company_drawings(**find_kwargs)
+                if h_path_str:
+                    # Re-read mtime AFTER hstore init/query so _init_schema writes don't skew the disk key!
+                    h_mtime_post = _sqlite_mtime_ns(h_db_path)
+                    self._write_comp_sim_disk_cache(
+                        shape_key,
+                        h_path_str,
+                        h_mtime_post,
+                        hist_priors=hist_priors,
+                        company_similar=company_similar,
+                    )
             except Exception:
                 company_similar = []
 
@@ -2640,10 +2969,14 @@ class V3EngineService:
             key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
         )
 
-        cylinders_for_sec = cyls_merged if cyls_merged is not None else merge_logical_cylinders(aag)
-        rec_include_section, rec_section_reason = _compute_recommended_include_section(
-            aag, analysis, cylinders_for_sec
-        )
+        if cached_rec_section is not None:
+            rec_include_section, rec_section_reason = cached_rec_section
+        else:
+            assert aag is not None
+            cylinders_for_sec = cyls_merged if cyls_merged is not None else merge_logical_cylinders(aag)
+            rec_include_section, rec_section_reason = _compute_recommended_include_section(
+                aag, analysis, cylinders_for_sec
+            )
 
         # Universal 3-Tier Heatpipe Thermal-Test Zone extraction (Assembly 3D contact + standalone/reference fallback)
         if str((analysis.get("classification") or {}).get("part_family") or "").upper() == "HEATPIPE_TUBE" and isinstance(analysis.get("tube_spine"), dict):
@@ -2902,6 +3235,60 @@ class V3EngineService:
         )
 
     def map_company_drawing_rules(
+        self,
+        step_path: Path,
+        drawing_ref: str,
+        *,
+        profile_id: str = "default_engineer",
+        customer_id: str | None = None,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Cached company historical drawing rule matching & 3D alignment (RAM + persistent disk)."""
+        apply_key = self._apply_cache_key(
+            step_path,
+            drawing_ref,
+            profile_id=profile_id,
+            customer_id=customer_id,
+        )
+        if not force_refresh:
+            with self._cache_lock:
+                ram_hit = self._apply_payload_cache.get(apply_key)
+                if ram_hit is not None:
+                    self._apply_payload_cache.move_to_end(apply_key)
+                    return copy.deepcopy(ram_hit)
+
+        lock_box = self._get_key_lock(("apply_company", apply_key))
+        with lock_box.lock:
+            if not force_refresh:
+                with self._cache_lock:
+                    ram_hit = self._apply_payload_cache.get(apply_key)
+                    if ram_hit is not None:
+                        self._apply_payload_cache.move_to_end(apply_key)
+                        return copy.deepcopy(ram_hit)
+                disk_hit = self._read_apply_disk_cache(apply_key)
+                if disk_hit is not None:
+                    with self._cache_lock:
+                        self._apply_payload_cache[apply_key] = copy.deepcopy(disk_hit)
+                        self._apply_payload_cache.move_to_end(apply_key)
+                        while len(self._apply_payload_cache) > self._APPLY_CACHE_MAX:
+                            self._apply_payload_cache.popitem(last=False)
+                    return copy.deepcopy(disk_hit)
+
+            result = self._compute_company_drawing_rules(
+                step_path,
+                drawing_ref,
+                profile_id=profile_id,
+                customer_id=customer_id,
+            )
+            with self._cache_lock:
+                self._apply_payload_cache[apply_key] = copy.deepcopy(result)
+                self._apply_payload_cache.move_to_end(apply_key)
+                while len(self._apply_payload_cache) > self._APPLY_CACHE_MAX:
+                    self._apply_payload_cache.popitem(last=False)
+            self._write_apply_disk_cache(apply_key, result)
+            return copy.deepcopy(result)
+
+    def _compute_company_drawing_rules(
         self,
         step_path: Path,
         drawing_ref: str,
