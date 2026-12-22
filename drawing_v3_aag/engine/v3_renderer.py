@@ -1782,7 +1782,14 @@ def _snap_linear_pair_to_silhouette(
                     return True
             return False
 
-        if _pt_near_core_wall(p1) and _pt_near_core_wall(p2):
+        if (
+            (part_bbox[0] - 0.15 <= p1[0] <= part_bbox[2] + 0.15)
+            and (part_bbox[1] - 0.15 <= p1[1] <= part_bbox[3] + 0.15)
+            and (part_bbox[0] - 0.15 <= p2[0] <= part_bbox[2] + 0.15)
+            and (part_bbox[1] - 0.15 <= p2[1] <= part_bbox[3] + 0.15)
+            and _pt_near_core_wall(p1)
+            and _pt_near_core_wall(p2)
+        ):
             return p1, p2
 
     def _search_best_dn(
@@ -5498,10 +5505,9 @@ def _draw_linear_dimension_outside(
         and is_vertical_dim
         and (not is_overall_ns)
         and (_strip_pw >= 5.5 * _strip_ph)
-        and (thin_v_dim_count >= 3)
         and (
-            (_strip_pw >= 10.0 * _strip_ph and span <= 1.20 * _strip_ph)
-            or (span <= 0.62 * _strip_ph and _dist_to_h_end >= max(1.35 * _strip_ph, 8.0, 0.18 * _strip_pw))
+            (_strip_pw >= 10.0 * _strip_ph and thin_v_dim_count >= 6 and span <= 1.20 * _strip_ph)
+            or (thin_v_dim_count >= 3 and span <= 0.62 * _strip_ph and _dist_to_h_end >= max(1.35 * _strip_ph, 8.0, 0.18 * _strip_pw))
         )
     )
     if _use_thin_v_comb:
