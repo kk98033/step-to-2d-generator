@@ -1891,7 +1891,9 @@ export function V3AagWorkbenchPanel({
       const defaultSelected = new Set<string>();
       const initOverrides: Record<string, IntentOverride> = {};
       for (const it of intents) {
-        if (it.default_selected || it.habit?.auto_precheck || it.selection_reason?.auto_selected) {
+        // Respect backend v3_main.py deduplicated & capped default_selected (<=14);
+        // never OR raw role-level habit.auto_precheck which explodes cold-start parts to 90+ dims.
+        if (it.default_selected || it.selection_reason?.auto_selected) {
           defaultSelected.add(it.intent_id);
         }
         const initViews = getSelectedViewsForIntent(it);
