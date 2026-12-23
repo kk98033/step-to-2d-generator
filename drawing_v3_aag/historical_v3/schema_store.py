@@ -446,12 +446,71 @@ class HistoricalToleranceStoreV3:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path))
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
         return conn
 
+    def _is_schema_ready_readonly(self) -> bool:
+        """Zero-write fast check so read-only queries/subprocesses NEVER dirty db mtime or rebuild indexes."""
+        try:
+            if not self.db_path.is_file() or self.db_path.stat().st_size == 0:
+                return False
+            uri = f"file:{self.db_path.resolve().as_posix()}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+            try:
+                tables = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    ).fetchall()
+                }
+                if not {"drawings", "tolerance_cases", "corpus_schemes"}.issubset(tables):
+                    return False
+                d_cols = {r[1] for r in conn.execute("PRAGMA table_info(drawings)").fetchall()}
+                if not {
+                    "drawing_domain",
+                    "process_callouts_json",
+                    "view_topology_json",
+                    "general_tolerance_table_json",
+                    "admin_disabled",
+                    "file_sha256",
+                    "spec_tables_json",
+                }.issubset(d_cols):
+                    return False
+                tc_cols = {r[1] for r in conn.execute("PRAGMA table_info(tolerance_cases)").fetchall()}
+                if not {
+                    "drawing_domain",
+                    "cpk_symbol",
+                    "view_type",
+                    "placement_side",
+                    "clock_angle_deg",
+                    "batch_id",
+                    "scheme_id",
+                    "dim_orientation",
+                    "decimal_places",
+                }.issubset(tc_cols):
+                    return False
+                idxs = {
+                    r[0]
+                    for r in conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='index'"
+                    ).fetchall()
+                }
+                if "idx_tc_role_nom" not in idxs:
+                    return False
+                has_default = conn.execute(
+                    "SELECT 1 FROM corpus_schemes WHERE scheme_id = 'COMPANY_MAIN' LIMIT 1"
+                ).fetchone()
+                return has_default is not None
+            finally:
+                conn.close()
+        except Exception:
+            return False
+
     def _init_schema(self) -> None:
+        if self._is_schema_ready_readonly():
+            return
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode=WAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS drawings (

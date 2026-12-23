@@ -2464,19 +2464,62 @@ def _step_file_key(step_path: Path) -> tuple[str, int, int]:
         return (str(resolved), 0, 0)
 
 
+_SQLITE_CONTENT_FP_CACHE: dict[tuple[str, int, int], int] = {}
+
+
 def _sqlite_mtime_ns(db_path: Path | None) -> int:
-    """Return max `st_mtime_ns` across a SQLite file and its `-wal` sidecar (0 if missing)."""
+    """Return a stable content-based version fingerprint for a historical SQLite DB.
+
+    Pure read-only queries / WAL checkpoints can bump OS `st_mtime_ns` without changing
+    any drawing/case rows; hashing `(drawings_count, max_extracted_at, cases_count)` via
+    a strictly read-only SQLite URI prevents false cache invalidation while still
+    invalidating immediately whenever an admin ingests or deletes company drawings.
+    """
     if db_path is None:
         return 0
-    best = 0
-    for candidate in (db_path, Path(f"{db_path}-wal")):
+    best_mtime = 0
+    db_size = 0
+    try:
+        st0 = db_path.stat()
+        best_mtime = int(st0.st_mtime_ns)
+        db_size = int(st0.st_size)
+    except OSError:
+        return 0
+    wal = Path(f"{db_path}-wal")
+    try:
+        st_wal = wal.stat()
+        if int(st_wal.st_mtime_ns) > best_mtime:
+            best_mtime = int(st_wal.st_mtime_ns)
+        db_size += int(st_wal.st_size)
+    except OSError:
+        pass
+
+    resolved = str(db_path.resolve())
+    memo_key = (resolved, best_mtime, db_size)
+    cached_fp = _SQLITE_CONTENT_FP_CACHE.get(memo_key)
+    if cached_fp is not None:
+        return cached_fp
+
+    try:
+        import sqlite3 as _sqlite3
+
+        uri = f"file:{db_path.resolve().as_posix()}?mode=ro"
+        conn = _sqlite3.connect(uri, uri=True)
         try:
-            st = candidate.stat()
-            if int(st.st_mtime_ns) > best:
-                best = int(st.st_mtime_ns)
-        except OSError:
-            continue
-    return best
+            d_cnt, d_max = conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(extracted_at), '') FROM drawings"
+            ).fetchone()
+            c_cnt = conn.execute("SELECT COUNT(*) FROM tolerance_cases").fetchone()[0]
+            raw_sig = f"v5hist|{int(d_cnt)}|{str(d_max)}|{int(c_cnt)}"
+            fp = int(hashlib.sha1(raw_sig.encode("utf-8", errors="ignore")).hexdigest()[:15], 16)
+            if len(_SQLITE_CONTENT_FP_CACHE) > 64:
+                _SQLITE_CONTENT_FP_CACHE.clear()
+            _SQLITE_CONTENT_FP_CACHE[memo_key] = fp
+            return fp
+        finally:
+            conn.close()
+    except Exception:
+        return best_mtime
 
 
 def _compute_is_open_inlet_cover_3d(
@@ -2760,6 +2803,7 @@ class V3EngineService:
                     },
                     ensure_ascii=False,
                     separators=(",", ":"),
+                    default=str,
                 ),
                 encoding="utf-8",
             )
@@ -2800,6 +2844,7 @@ class V3EngineService:
                     {"schema_version": self._GEOM_CACHE_SCHEMA_VER, "payload": payload},
                     ensure_ascii=False,
                     separators=(",", ":"),
+                    default=str,
                 ),
                 encoding="utf-8",
             )

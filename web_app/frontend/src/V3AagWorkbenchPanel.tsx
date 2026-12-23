@@ -143,16 +143,16 @@ const CANONICAL_VIEWS: ReadonlyArray<{
   buttonLabel: string;
   fullLabel: string;
 }> = [
-  { id: 'front', shortLabel: '正', buttonLabel: '正視', fullLabel: '正視 (Front)' },
-  { id: 'back', shortLabel: '背', buttonLabel: '背視', fullLabel: '背視 (Back)' },
-  { id: 'top', shortLabel: '上', buttonLabel: '俯視', fullLabel: '俯視 (Top)' },
-  { id: 'bottom', shortLabel: '下', buttonLabel: '仰視', fullLabel: '仰視 (Bottom)' },
-  { id: 'left', shortLabel: '左', buttonLabel: '左視', fullLabel: '左視 (Left)' },
-  { id: 'right', shortLabel: '右', buttonLabel: '右視', fullLabel: '右視 (Right)' },
-  { id: 'section', shortLabel: '剖', buttonLabel: '剖面', fullLabel: '剖面 (Section A-A)' },
-  { id: 'auxiliary', shortLabel: '輔', buttonLabel: '輔助', fullLabel: '輔助 (Auxiliary)' },
-  { id: 'iso', shortLabel: '立', buttonLabel: '等角', fullLabel: '等角 (ISO 3D)' },
-];
+    { id: 'front', shortLabel: '正', buttonLabel: '正視', fullLabel: '正視 (Front)' },
+    { id: 'back', shortLabel: '背', buttonLabel: '背視', fullLabel: '背視 (Back)' },
+    { id: 'top', shortLabel: '上', buttonLabel: '俯視', fullLabel: '俯視 (Top)' },
+    { id: 'bottom', shortLabel: '下', buttonLabel: '仰視', fullLabel: '仰視 (Bottom)' },
+    { id: 'left', shortLabel: '左', buttonLabel: '左視', fullLabel: '左視 (Left)' },
+    { id: 'right', shortLabel: '右', buttonLabel: '右視', fullLabel: '右視 (Right)' },
+    { id: 'section', shortLabel: '剖', buttonLabel: '剖面', fullLabel: '剖面 (Section A-A)' },
+    { id: 'auxiliary', shortLabel: '輔', buttonLabel: '輔助', fullLabel: '輔助 (Auxiliary)' },
+    { id: 'iso', shortLabel: '立', buttonLabel: '等角', fullLabel: '等角 (ISO 3D)' },
+  ];
 
 const CANONICAL_VIEW_SET = new Set(CANONICAL_VIEWS.map((v) => v.id));
 
@@ -481,8 +481,8 @@ function computeAppliedCompanyState(
       ? preview.recommended_views
       : Array.isArray(preview.reference_view_topology?.views) && preview.reference_view_topology!.views.length > 0
         ? (preview.reference_view_topology!.views as Array<string | { view_type?: string }>)
-            .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
-            .filter(Boolean)
+          .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
+          .filter(Boolean)
         : [];
   const inheritedViews = sortCanonicalViews([...rawRecViews, ...routedFeatureViews]);
   const baseViews =
@@ -849,9 +849,8 @@ function UnmatchedCaseRow({ item }: { item: V3CompanyUnmatchedCase }) {
   const hasNearest =
     typeof item.nearest_3d_nominal === 'number' && Number.isFinite(item.nearest_3d_nominal);
   const cleanPrefix = formatCadTokens(item.source_prefix || '');
-  const nominalLabel = `${cleanPrefix}${
-    item.source_nominal != null ? Number(item.source_nominal).toFixed(2) : '--'
-  }`;
+  const nominalLabel = `${cleanPrefix}${item.source_nominal != null ? Number(item.source_nominal).toFixed(2) : '--'
+    }`;
   const detailText = formatCadTokens(item.hint_text || item.reason || '') || null;
 
   return (
@@ -2370,16 +2369,23 @@ export function V3AagWorkbenchPanel({
       setAutoGenStep(1);
       setLoadStageLabel(AUTO_GEN_STEPS[0].label);
 
-      // F5 Refresh Recovery: inspect server-side active analysis/render jobs first so refreshing
-      // mid-queue or mid-execution smoothly reattaches without losing queue rank or triggering 409.
+      // F5 Refresh Recovery & Instant Return-from-Home Cache Check:
+      // Run active-job check AND latest auto-saved render history check IN PARALLEL right at the start!
       let resumableRenderJob: V3RenderJobStatus | null = null;
       let resumableAnalyseJob: V3RenderJobStatus | null = null;
       let resumableApplyJob: V3RenderJobStatus | null = null;
       let resumedRenderPromise: Promise<V3RenderResult> | null = null;
+      let prefetchedHistoryItem: {
+        history_id: string;
+        created_at: string;
+        result: V3RenderResult;
+        request_payload?: Record<string, any>;
+      } | null = null;
       if (!forceRefresh) {
-        const [activeRenderRes, activeAnalysisRes] = await Promise.all([
+        const [activeRenderRes, activeAnalysisRes, latestHistRes] = await Promise.all([
           getActiveV3RenderJob(controller.signal).catch(() => ({ active: false, job: null })),
           getActiveV3AnalysisJob(controller.signal).catch(() => ({ active: false, job: null })),
+          getLatestV3RenderHistory(modelId, partId, controller.signal).catch(() => ({ found: false, item: null })),
         ]);
         if (isStale()) return;
         if (
@@ -2399,6 +2405,12 @@ export function V3AagWorkbenchPanel({
               if (!isStale()) setActiveQueueJob(job);
             },
           });
+        } else if (latestHistRes.found && latestHistRes.item?.result) {
+          // Immediately show last rendered 2D drawing (~50ms) instead of flashing a 3-step loading screen!
+          prefetchedHistoryItem = latestHistRes.item as any;
+          setRenderResult(latestHistRes.item.result);
+          setAutoGenStep(0);
+          setLoadStageLabel(null);
         }
         if (
           activeAnalysisRes.active &&
@@ -2437,7 +2449,7 @@ export function V3AagWorkbenchPanel({
         }
       } catch (err: any) {
         if (resumedRenderPromise) {
-          resumedRenderPromise.catch(() => {});
+          resumedRenderPromise.catch(() => { });
         }
         if (!isStale()) {
           setActiveQueueJob(null);
@@ -2626,153 +2638,260 @@ export function V3AagWorkbenchPanel({
         }
       }
 
-      if (!resumableRenderJob) {
-        setAutoGenStep(2);
-        setLoadStageLabel(
-          chosenSnapshotForAuto
-            ? '套用個人／客戶參考庫最佳範本...'
-            : AUTO_GEN_STEPS[1].label,
-        );
-      }
+      const allowAutoHistory = res.profile_preferences?.auto_load_render_history !== false;
+      const canInstantRestoreHistory = Boolean(
+        !forceRefresh && !resumableRenderJob && allowAutoHistory && prefetchedHistoryItem?.result,
+      );
 
       let finalSurfaceZones: V3SurfaceZoneItem[] = Array.isArray(res.surface_zones) ? [...res.surface_zones] : [];
       let finalThermalZones: V3HeatpipeThermalZones | null = res.heatpipe_thermal_zones || null;
       let finalDatumSymCount = 0;
       let finalOverlayCircleCount = 0;
 
-      if (chosenSnapshotForAuto) {
-        const snapApplied = computeAppliedSnapshotState(
-          chosenSnapshotForAuto,
-          res,
-          intents,
-          intentMap,
-          {
-            prevOverrides: initOverrides,
-            prevEnabledViews: defaultEnabledViews,
-            prevMaterialProcess: 'UNSPECIFIED',
-            prevSurfaceZones: finalSurfaceZones,
-          },
-        );
-        if (snapApplied.selectedIds.size > 0) {
-          finalSelectedIds = snapApplied.selectedIds;
-          finalOverrides = snapApplied.overrides;
-          finalEnabledViews = snapApplied.enabledViews;
-          finalViewTopologyBadge = snapApplied.viewTopologyBadge;
-          finalGeneralTolTable = snapApplied.generalTolTable;
-          finalViewAlignmentPlan = snapApplied.viewAlignmentPlan;
-          finalMaterialProcess = snapApplied.materialProcess;
-          finalAppliedRef = snapApplied.appliedRefDrawing;
-          finalDrawingNotes = snapApplied.drawingNotes;
-          finalSurfaceZones = snapApplied.surfaceZones;
-          finalSnapshotRefDrawingFile = snapApplied.referenceDrawingFile;
-          if (snapApplied.thermalZoneOverride) {
-            finalThermalOverride = {
-              heating_len_mm:
-                snapApplied.thermalZoneOverride.heating_len_mm != null
-                  ? String(snapApplied.thermalZoneOverride.heating_len_mm)
-                  : undefined,
-              cooling_len_mm:
-                snapApplied.thermalZoneOverride.cooling_len_mm != null
-                  ? String(snapApplied.thermalZoneOverride.cooling_len_mm)
-                  : undefined,
-              qin_text:
-                snapApplied.thermalZoneOverride.qin_text != null
-                  ? String(snapApplied.thermalZoneOverride.qin_text)
-                  : undefined,
-            };
+      if (canInstantRestoreHistory && prefetchedHistoryItem) {
+        // Hydrate full workbench state (selections, tolerances, views, notes, surface zones, ref drawing)
+        // directly from the auto-saved render history request_payload — ZERO Step 2 apply wait & ZERO re-render!
+        const reqP = prefetchedHistoryItem.request_payload || {};
+        const reqSels = Array.isArray(reqP.selections) ? reqP.selections : [];
+        if (reqSels.length > 0) {
+          const histSelected = new Set<string>();
+          const histOverrides: Record<string, IntentOverride> = { ...initOverrides };
+          const histCustom: V3DimensionIntent[] = [];
+          for (const sel of reqSels) {
+            const iid = String(sel?.intent_id || '').trim();
+            if (!iid) continue;
+            if (!intentMap.has(iid) && sel?.intent && typeof sel.intent === 'object') {
+              histCustom.push(sel.intent as V3DimensionIntent);
+            }
+            if (intentMap.has(iid) || sel?.intent) {
+              histSelected.add(iid);
+              const rawV =
+                Array.isArray(sel.views) && sel.views.length > 0
+                  ? sel.views.map((v: any) => String(v))
+                  : sel.view
+                    ? [String(sel.view)]
+                    : [];
+              const sortedV = sortCanonicalViews(rawV);
+              histOverrides[iid] = {
+                ...(histOverrides[iid] || {}),
+                ...(sortedV.length > 0 ? { view: sortedV[0], views: sortedV } : {}),
+                ...(sel.side ? { side: sel.side } : {}),
+                ...(typeof sel.pattern_count === 'number' && sel.pattern_count >= 1
+                  ? { pattern_count: Math.trunc(sel.pattern_count) }
+                  : {}),
+                ...(sel.fit_function ? { fit_function: sel.fit_function } : {}),
+                ...(sel.tolerance_config ? { tolerance_config: sel.tolerance_config } : {}),
+                cpk_symbol: sel.cpk_symbol ?? histOverrides[iid]?.cpk_symbol ?? null,
+                is_critical_cpk: Boolean(
+                  sel.is_critical_cpk || sel.cpk_symbol || histOverrides[iid]?.is_critical_cpk,
+                ),
+              };
+            }
           }
-          autoApplyTier = 'snapshot';
+          if (histSelected.size > 0) {
+            finalSelectedIds = histSelected;
+            finalOverrides = histOverrides;
+            finalSyntheticRefIntents = histCustom;
+          }
         }
-      }
+        if (Array.isArray(reqP.enabled_views) && reqP.enabled_views.length > 0) {
+          const restoredViews = sortCanonicalViews(reqP.enabled_views.map((v: any) => String(v)));
+          if (restoredViews.length > 0) {
+            finalEnabledViews = restoredViews;
+            finalViewTopologyBadge = `已從自動暫存還原 (${restoredViews.length} 視圖)`;
+          }
+        }
+        if (Array.isArray(reqP.drawing_notes)) {
+          finalDrawingNotes = reqP.drawing_notes.map((n: any) => String(n || '').trim()).filter(Boolean);
+        }
+        if (typeof reqP.material_process === 'string' && reqP.material_process) {
+          finalMaterialProcess = reqP.material_process;
+        }
+        if (Array.isArray(reqP.general_tolerance_table) && reqP.general_tolerance_table.length > 0) {
+          finalGeneralTolTable = [...reqP.general_tolerance_table];
+        }
+        if (reqP.view_alignment_plan && typeof reqP.view_alignment_plan === 'object') {
+          finalViewAlignmentPlan = { ...reqP.view_alignment_plan };
+        }
+        if (Array.isArray(reqP.approved_process_callouts) && reqP.approved_process_callouts.length > 0) {
+          finalProcessCallouts = normalizeProcessCallouts(reqP.approved_process_callouts);
+          finalApprovedCalloutKeys = new Set(
+            finalProcessCallouts.map((c, idx) => getProcessCalloutKey(c, idx)),
+          );
+        }
+        if (Array.isArray(reqP.surface_zone_overrides) && reqP.surface_zone_overrides.length > 0) {
+          const ovById = new Map(
+            reqP.surface_zone_overrides.map((z: any) => [String(z.zone_id || ''), z]),
+          );
+          finalSurfaceZones = finalSurfaceZones.map((z) => {
+            const ov = ovById.get(z.zone_id);
+            return ov ? { ...z, label: ov.label ?? z.label, enabled: Boolean(ov.enabled) } : z;
+          });
+          for (const ov of reqP.surface_zone_overrides) {
+            if (ov?.zone_id && !finalSurfaceZones.some((z) => z.zone_id === ov.zone_id)) {
+              finalSurfaceZones.push(ov as V3SurfaceZoneItem);
+            }
+          }
+        }
+        if (reqP.thermal_zone_override && typeof reqP.thermal_zone_override === 'object') {
+          const tz = reqP.thermal_zone_override;
+          finalThermalOverride = {
+            heating_len_mm: tz.heating_len_mm != null ? String(tz.heating_len_mm) : undefined,
+            cooling_len_mm: tz.cooling_len_mm != null ? String(tz.cooling_len_mm) : undefined,
+            qin_text: tz.qin_text != null ? String(tz.qin_text) : undefined,
+          };
+        }
+        const histRefFile = typeof reqP.reference_drawing_file === 'string' ? reqP.reference_drawing_file : '';
+        if (histRefFile) {
+          const matchedSim = (res.similar_drawings || []).find((sd) => sd.drawing_file === histRefFile);
+          if (matchedSim) {
+            finalAppliedRef = matchedSim;
+          }
+        }
+      } else {
+        if (!resumableRenderJob) {
+          setAutoGenStep(2);
+          setLoadStageLabel(
+            chosenSnapshotForAuto
+              ? '套用個人／客戶參考庫最佳範本...'
+              : AUTO_GEN_STEPS[1].label,
+          );
+        }
 
-      if (!autoApplyTier && topCompany && topCompany.drawing_file) {
-        const topCompanySim = Number(topCompany.similarity ?? 0);
-        const isFullTier = topCompanySim >= AUTO_APPLY_COMPANY_MIN_SIMILARITY;
-        try {
-          const preview = resumableApplyJob
-            ? await pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(resumableApplyJob, {
-                signal: controller.signal,
-                keepQueueBadgeOnComplete: true,
-                onJobUpdate: (job) => {
-                  if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
-                },
-              })
-            : await applyV3CompanyDrawingQueued(
-                {
-                  model_id: modelId,
-                  part_id: partId,
-                  drawing_ref: topCompany.drawing_file,
-                  customer_id: selectedCustomerId || null,
-                  force_refresh: forceRefresh,
-                },
-                {
+        if (chosenSnapshotForAuto) {
+          const snapApplied = computeAppliedSnapshotState(
+            chosenSnapshotForAuto,
+            res,
+            intents,
+            intentMap,
+            {
+              prevOverrides: initOverrides,
+              prevEnabledViews: defaultEnabledViews,
+              prevMaterialProcess: 'UNSPECIFIED',
+              prevSurfaceZones: finalSurfaceZones,
+            },
+          );
+          if (snapApplied.selectedIds.size > 0) {
+            finalSelectedIds = snapApplied.selectedIds;
+            finalOverrides = snapApplied.overrides;
+            finalEnabledViews = snapApplied.enabledViews;
+            finalViewTopologyBadge = snapApplied.viewTopologyBadge;
+            finalGeneralTolTable = snapApplied.generalTolTable;
+            finalViewAlignmentPlan = snapApplied.viewAlignmentPlan;
+            finalMaterialProcess = snapApplied.materialProcess;
+            finalAppliedRef = snapApplied.appliedRefDrawing;
+            finalDrawingNotes = snapApplied.drawingNotes;
+            finalSurfaceZones = snapApplied.surfaceZones;
+            finalSnapshotRefDrawingFile = snapApplied.referenceDrawingFile;
+            if (snapApplied.thermalZoneOverride) {
+              finalThermalOverride = {
+                heating_len_mm:
+                  snapApplied.thermalZoneOverride.heating_len_mm != null
+                    ? String(snapApplied.thermalZoneOverride.heating_len_mm)
+                    : undefined,
+                cooling_len_mm:
+                  snapApplied.thermalZoneOverride.cooling_len_mm != null
+                    ? String(snapApplied.thermalZoneOverride.cooling_len_mm)
+                    : undefined,
+                qin_text:
+                  snapApplied.thermalZoneOverride.qin_text != null
+                    ? String(snapApplied.thermalZoneOverride.qin_text)
+                    : undefined,
+              };
+            }
+            autoApplyTier = 'snapshot';
+          }
+        }
+
+        if (!autoApplyTier && topCompany && topCompany.drawing_file) {
+          const topCompanySim = Number(topCompany.similarity ?? 0);
+          const isFullTier = topCompanySim >= AUTO_APPLY_COMPANY_MIN_SIMILARITY;
+          try {
+            const preview = resumableApplyJob
+              ? await pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(resumableApplyJob, {
                   signal: controller.signal,
                   keepQueueBadgeOnComplete: true,
                   onJobUpdate: (job) => {
                     if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
                   },
-                },
-              );
-          if (isStale()) return;
-          const matched = getMatchedItemsFromPreview(preview);
-          if (Array.isArray(preview.surface_zones)) {
-            finalSurfaceZones = [...preview.surface_zones];
-          }
-          if (preview.heatpipe_thermal_zones !== undefined) {
-            finalThermalZones = preview.heatpipe_thermal_zones || null;
-          }
-          finalDatumSymCount = Array.isArray(preview.ref_datum_symbols) ? preview.ref_datum_symbols.length : 0;
-          finalOverlayCircleCount = Array.isArray(preview.ref_overlay_circles) ? preview.ref_overlay_circles.length : 0;
-          if (isFullTier && matched.length > 0) {
-            const computed = computeAppliedCompanyState(preview, res, intentMap, {
-              sourceDrawing: topCompany,
-              mode: 'replace',
-              prevOverrides: initOverrides,
-              prevSelectedIds: defaultSelected,
-              prevEnabledViews: defaultEnabledViews,
-              prevMaterialProcess: 'UNSPECIFIED',
-            });
-            finalSelectedIds = computed.selectedIds;
-            finalOverrides = computed.overrides;
-            finalEnabledViews = computed.enabledViews;
-            finalViewTopologyBadge = computed.viewTopologyBadge;
-            finalGeneralTolTable = computed.generalTolTable;
-            finalProcessCallouts = computed.processCallouts;
-            finalApprovedCalloutKeys = computed.approvedCalloutKeys;
-            finalViewAlignmentPlan = computed.viewAlignmentPlan;
-            finalUnmatchedCases = computed.unmatchedCases;
-            finalMaterialProcess = computed.materialProcess;
-            finalAppliedRef = computed.appliedRefDrawing;
-            finalSyntheticRefIntents = computed.syntheticRefIntents;
-            autoApplyTier = 'full';
-          } else {
-            // Tier 2 (0.50 <= similarity < 0.70, or >= 0.70 with 0 matched intents):
-            // Inherit ONLY view topology, viewAlignmentPlan, and reference_drawing_file;
-            // keep universal cold-start selected intents & safe general tolerances.
-            const rawRecViews =
-              Array.isArray(preview.recommended_views) && preview.recommended_views.length > 0
-                ? preview.recommended_views
-                : Array.isArray(preview.reference_view_topology?.views) &&
-                    preview.reference_view_topology!.views.length > 0
-                  ? (preview.reference_view_topology!.views as Array<string | { view_type?: string }>)
-                      .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
-                      .filter(Boolean)
-                  : [];
-            const inheritedLayoutViews = sortCanonicalViews(rawRecViews);
-            if (inheritedLayoutViews.length > 0) {
-              finalEnabledViews = inheritedLayoutViews;
-              const housingSuffix = preview.reference_view_topology?.is_all_faces_housing ? ' · 多面殼體' : '';
-              finalViewTopologyBadge = `已自動繼承參考視圖佈局 (${inheritedLayoutViews.length} 視圖${housingSuffix} · 通用安全公差)`;
+                })
+              : await applyV3CompanyDrawingQueued(
+                  {
+                    model_id: modelId,
+                    part_id: partId,
+                    drawing_ref: topCompany.drawing_file,
+                    customer_id: selectedCustomerId || null,
+                    force_refresh: forceRefresh,
+                  },
+                  {
+                    signal: controller.signal,
+                    keepQueueBadgeOnComplete: true,
+                    onJobUpdate: (job) => {
+                      if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+                    },
+                  },
+                );
+            if (isStale()) return;
+            const matched = getMatchedItemsFromPreview(preview);
+            if (Array.isArray(preview.surface_zones)) {
+              finalSurfaceZones = [...preview.surface_zones];
             }
-            if (preview.view_alignment_plan && typeof preview.view_alignment_plan === 'object') {
-              finalViewAlignmentPlan = preview.view_alignment_plan;
+            if (preview.heatpipe_thermal_zones !== undefined) {
+              finalThermalZones = preview.heatpipe_thermal_zones || null;
             }
-            finalAppliedRef = topCompany;
-            autoApplyTier = 'layout';
+            finalDatumSymCount = Array.isArray(preview.ref_datum_symbols) ? preview.ref_datum_symbols.length : 0;
+            finalOverlayCircleCount = Array.isArray(preview.ref_overlay_circles) ? preview.ref_overlay_circles.length : 0;
+            if (isFullTier && matched.length > 0) {
+              const computed = computeAppliedCompanyState(preview, res, intentMap, {
+                sourceDrawing: topCompany,
+                mode: 'replace',
+                prevOverrides: initOverrides,
+                prevSelectedIds: defaultSelected,
+                prevEnabledViews: defaultEnabledViews,
+                prevMaterialProcess: 'UNSPECIFIED',
+              });
+              finalSelectedIds = computed.selectedIds;
+              finalOverrides = computed.overrides;
+              finalEnabledViews = computed.enabledViews;
+              finalViewTopologyBadge = computed.viewTopologyBadge;
+              finalGeneralTolTable = computed.generalTolTable;
+              finalProcessCallouts = computed.processCallouts;
+              finalApprovedCalloutKeys = computed.approvedCalloutKeys;
+              finalViewAlignmentPlan = computed.viewAlignmentPlan;
+              finalUnmatchedCases = computed.unmatchedCases;
+              finalMaterialProcess = computed.materialProcess;
+              finalAppliedRef = computed.appliedRefDrawing;
+              finalSyntheticRefIntents = computed.syntheticRefIntents;
+              autoApplyTier = 'full';
+            } else {
+              // Tier 2 (0.50 <= similarity < 0.70, or >= 0.70 with 0 matched intents):
+              // Inherit ONLY view topology, viewAlignmentPlan, and reference_drawing_file;
+              // keep universal cold-start selected intents & safe general tolerances.
+              const rawRecViews =
+                Array.isArray(preview.recommended_views) && preview.recommended_views.length > 0
+                  ? preview.recommended_views
+                  : Array.isArray(preview.reference_view_topology?.views) &&
+                      preview.reference_view_topology!.views.length > 0
+                    ? (preview.reference_view_topology!.views as Array<string | { view_type?: string }>)
+                        .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
+                        .filter(Boolean)
+                    : [];
+              const inheritedLayoutViews = sortCanonicalViews(rawRecViews);
+              if (inheritedLayoutViews.length > 0) {
+                finalEnabledViews = inheritedLayoutViews;
+                const housingSuffix = preview.reference_view_topology?.is_all_faces_housing ? ' · 多面殼體' : '';
+                finalViewTopologyBadge = `已自動繼承參考視圖佈局 (${inheritedLayoutViews.length} 視圖${housingSuffix} · 通用安全公差)`;
+              }
+              if (preview.view_alignment_plan && typeof preview.view_alignment_plan === 'object') {
+                finalViewAlignmentPlan = preview.view_alignment_plan;
+              }
+              finalAppliedRef = topCompany;
+              autoApplyTier = 'layout';
+            }
+          } catch (err: any) {
+            if (isStale() || isRequestAborted(err)) return;
+            // Non-fatal: continue with universal cold-start selection
           }
-        } catch (err: any) {
-          if (isStale() || isRequestAborted(err)) return;
-          // Non-fatal: continue with universal cold-start selection
         }
       }
 
@@ -2814,7 +2933,7 @@ export function V3AagWorkbenchPanel({
         .then((hRes) => {
           if (!isStale()) setPartRenderHistory(hRes.items || []);
         })
-        .catch(() => {});
+        .catch(() => { });
 
       // Step 3: If an in-flight render job from before F5 refresh was found, await it directly!
       // Otherwise check auto-saved render history first (instant load, zero queue slot!),
@@ -2835,7 +2954,7 @@ export function V3AagWorkbenchPanel({
             .then((hRes) => {
               if (!isStale()) setPartRenderHistory(hRes.items || []);
             })
-            .catch(() => {});
+            .catch(() => { });
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
           autoToastMsg = `已自動銜接重新整理前之 V5.8 出圖進度並完成顯示（${qaLabel}）。`;
           showToast(autoToastMsg);
@@ -2847,21 +2966,14 @@ export function V3AagWorkbenchPanel({
             extractApiError(err, '銜接背景出圖任務失敗，請點選下方「生成工程圖」重試。'),
           );
         }
-      } else {
-        const allowAutoHistory = res.profile_preferences?.auto_load_render_history !== false;
-        if (allowAutoHistory && !forceRefresh) {
-          try {
-            const latestHist = await getLatestV3RenderHistory(modelId, partId, controller.signal);
-            if (!isStale() && latestHist.found && latestHist.item?.result) {
-              autoRenderRes = latestHist.item.result;
-              setRenderResult(autoRenderRes);
-              autoToastMsg = `已秒載本零件上次已完成之歷史出圖（比例 ${autoRenderRes.paper_scale_label || '-'} · 未消耗伺服器算力）。`;
-              showToast(autoToastMsg);
-            }
-          } catch {
-            // Ignore and proceed to queued render
-          }
-        }
+      } else if (canInstantRestoreHistory && prefetchedHistoryItem?.result) {
+        autoRenderRes = prefetchedHistoryItem.result;
+        setRenderResult(autoRenderRes);
+        autoToastMsg = `已從自動暫存秒載上次標註結果（比例 ${autoRenderRes.paper_scale_label || '-'} · 保留手動調整 · 未消耗伺服器算力）。`;
+        showToast(autoToastMsg);
+      } else if (!allowAutoHistory && prefetchedHistoryItem) {
+        // User explicitly disabled auto_load_render_history in profile -> clear early preview and render fresh
+        setRenderResult(null);
       }
 
       const mergedIntents = finalSyntheticRefIntents.length > 0
@@ -2892,36 +3004,36 @@ export function V3AagWorkbenchPanel({
               : matchedSimForAuto?.drawing_file || null;
           const refDrawingMeta = refDrawingFile
             ? {
-                drawing_file: refDrawingFile,
-                similarity: matchedSimForAuto?.similarity,
-                source: matchedSimForAuto?.source_label || matchedSimForAuto?.source_type || 'company_kb',
-                title: matchedSimForAuto?.title_raw || '',
-              }
+              drawing_file: refDrawingFile,
+              similarity: matchedSimForAuto?.similarity,
+              source: matchedSimForAuto?.source_label || matchedSimForAuto?.source_type || 'company_kb',
+              title: matchedSimForAuto?.title_raw || '',
+            }
             : null;
           const autoSzOverrides =
             autoApplyTier === 'snapshot' && finalSurfaceZones.length > 0
               ? finalSurfaceZones.map((z) => ({
-                  zone_id: z.zone_id,
-                  zone_type: z.zone_type,
-                  label: z.label,
-                  view_type: z.view_type,
-                  face_ids: z.face_ids,
-                  enabled: z.enabled,
-                }))
+                zone_id: z.zone_id,
+                zone_type: z.zone_type,
+                label: z.label,
+                view_type: z.view_type,
+                face_ids: z.face_ids,
+                enabled: z.enabled,
+              }))
               : null;
           const autoTzOverride =
             finalThermalOverride.heating_len_mm ||
-            finalThermalOverride.cooling_len_mm ||
-            finalThermalOverride.qin_text
+              finalThermalOverride.cooling_len_mm ||
+              finalThermalOverride.qin_text
               ? {
-                  heating_len_mm: finalThermalOverride.heating_len_mm
-                    ? Number(finalThermalOverride.heating_len_mm)
-                    : null,
-                  cooling_len_mm: finalThermalOverride.cooling_len_mm
-                    ? Number(finalThermalOverride.cooling_len_mm)
-                    : null,
-                  qin_text: finalThermalOverride.qin_text?.trim() || null,
-                }
+                heating_len_mm: finalThermalOverride.heating_len_mm
+                  ? Number(finalThermalOverride.heating_len_mm)
+                  : null,
+                cooling_len_mm: finalThermalOverride.cooling_len_mm
+                  ? Number(finalThermalOverride.cooling_len_mm)
+                  : null,
+                qin_text: finalThermalOverride.qin_text?.trim() || null,
+              }
               : null;
           const rendered = await renderV3DrawingQueued(
             {
@@ -2963,7 +3075,7 @@ export function V3AagWorkbenchPanel({
             .then((hRes) => {
               if (!isStale()) setPartRenderHistory(hRes.items || []);
             })
-            .catch(() => {});
+            .catch(() => { });
           const qaLabel = rendered.audit?.passed ? 'QA 通過' : 'QA 警示';
           if (rendered.cache_hit) {
             autoToastMsg = `命中伺服器歷史出圖快取（${qaLabel} · 未消耗算力）。`;
@@ -3443,21 +3555,21 @@ export function V3AagWorkbenchPanel({
       const tzOvPayload =
         thermalOverride.heating_len_mm || thermalOverride.cooling_len_mm || thermalOverride.qin_text
           ? {
-              heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
-              cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
-              qin_text: thermalOverride.qin_text?.trim() || null,
-            }
+            heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
+            cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
+            qin_text: thermalOverride.qin_text?.trim() || null,
+          }
           : null;
       const matchedManualSim = (analysis?.similar_drawings || []).find(
         (sd) => sd.drawing_file === activeReferenceDrawingFile,
       );
       const manualRefMeta = activeReferenceDrawingFile
         ? {
-            drawing_file: activeReferenceDrawingFile,
-            similarity: matchedManualSim?.similarity,
-            source: matchedManualSim?.source_label || matchedManualSim?.source_type || 'company_kb',
-            title: matchedManualSim?.title_raw || '',
-          }
+          drawing_file: activeReferenceDrawingFile,
+          similarity: matchedManualSim?.similarity,
+          source: matchedManualSim?.source_label || matchedManualSim?.source_type || 'company_kb',
+          title: matchedManualSim?.title_raw || '',
+        }
         : null;
       const res = await renderV3DrawingQueued(
         {
@@ -3494,7 +3606,7 @@ export function V3AagWorkbenchPanel({
       setRenderResult(res);
       listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
         .then((hRes) => setPartRenderHistory(hRes.items || []))
-        .catch(() => {});
+        .catch(() => { });
       const renderToastMsg = res.cache_hit
         ? `命中歷史出圖快取（${res.audit?.passed ? 'QA 通過' : 'QA 警示'} · 未消耗伺服器算力）。`
         : `出圖完成（${res.audit?.passed ? 'QA 通過' : 'QA 警示'}），已自動保存至歷史紀錄；滿意後可點右上角「儲存納入參考庫」。`;
@@ -3563,10 +3675,10 @@ export function V3AagWorkbenchPanel({
     const tzPayload =
       thermalOverride.heating_len_mm || thermalOverride.cooling_len_mm || thermalOverride.qin_text
         ? {
-            heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
-            cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
-            qin_text: thermalOverride.qin_text?.trim() || null,
-          }
+          heating_len_mm: thermalOverride.heating_len_mm ? Number(thermalOverride.heating_len_mm) : null,
+          cooling_len_mm: thermalOverride.cooling_len_mm ? Number(thermalOverride.cooling_len_mm) : null,
+          qin_text: thermalOverride.qin_text?.trim() || null,
+        }
         : null;
     setIsSavingRef(true);
     try {
@@ -3603,7 +3715,7 @@ export function V3AagWorkbenchPanel({
       refreshStatsAndCustomers();
       listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
         .then((hRes) => setPartRenderHistory(hRes.items || []))
-        .catch(() => {});
+        .catch(() => { });
       const dbName =
         saved.target_db === 'company' ? '公司參考資料庫' : saved.target_db === 'customer' ? '客戶專屬資料庫' : '個人參考資料庫';
       const replaceNote = saved.superseded_snapshots > 0 ? `（已取代舊版 ${saved.superseded_snapshots} 筆，僅留最新）` : '';
@@ -4383,1299 +4495,402 @@ export function V3AagWorkbenchPanel({
             userSelect: isPartBusy ? 'none' : 'auto',
           }}
         >
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1.25fr 1fr',
-            background: '#171717',
-            borderBottom: '1px solid #262626',
-            flexShrink: 0,
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => setRightTab('dimensions')}
+          <div
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              padding: '8px 6px',
-              border: 'none',
-              borderBottom: rightTab === 'dimensions' ? '2px solid #2563eb' : '2px solid transparent',
-              background: rightTab === 'dimensions' ? '#202020' : '#171717',
-              color: rightTab === 'dimensions' ? '#ffffff' : '#a3a3a3',
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1.25fr 1fr',
+              background: '#171717',
+              borderBottom: '1px solid #262626',
+              flexShrink: 0,
             }}
           >
-            <Sliders size={12} color={rightTab === 'dimensions' ? '#2563eb' : '#737373'} />
-            <span>標註與公差</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('dimensions')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                padding: '8px 6px',
+                border: 'none',
+                borderBottom: rightTab === 'dimensions' ? '2px solid #2563eb' : '2px solid transparent',
+                background: rightTab === 'dimensions' ? '#202020' : '#171717',
+                color: rightTab === 'dimensions' ? '#ffffff' : '#a3a3a3',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Sliders size={12} color={rightTab === 'dimensions' ? '#2563eb' : '#737373'} />
+              <span>標註與公差</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setRightTab('notes')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              padding: '8px 6px',
-              border: 'none',
-              borderLeft: '1px solid #262626',
-              borderRight: '1px solid #262626',
-              borderBottom: rightTab === 'notes' ? '2px solid #2563eb' : '2px solid transparent',
-              background: rightTab === 'notes' ? '#202020' : '#171717',
-              color: rightTab === 'notes' ? '#ffffff' : '#a3a3a3',
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-            }}
-            title={`已納入 ${totalIncludedNotesBadge} 條，待審核 ${totalPendingNotesBadge} 條`}
-          >
-            <FileText size={12} color={rightTab === 'notes' ? '#2563eb' : '#737373'} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              工程 Notes (已選 {totalIncludedNotesBadge} / 待審 {totalPendingNotesBadge})
-            </span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setRightTab('notes')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                padding: '8px 6px',
+                border: 'none',
+                borderLeft: '1px solid #262626',
+                borderRight: '1px solid #262626',
+                borderBottom: rightTab === 'notes' ? '2px solid #2563eb' : '2px solid transparent',
+                background: rightTab === 'notes' ? '#202020' : '#171717',
+                color: rightTab === 'notes' ? '#ffffff' : '#a3a3a3',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+              }}
+              title={`已納入 ${totalIncludedNotesBadge} 條，待審核 ${totalPendingNotesBadge} 條`}
+            >
+              <FileText size={12} color={rightTab === 'notes' ? '#2563eb' : '#737373'} style={{ flexShrink: 0 }} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                工程 Notes (已選 {totalIncludedNotesBadge} / 待審 {totalPendingNotesBadge})
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setRightTab('derived')}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 5,
-              padding: '8px 6px',
-              border: 'none',
-              borderBottom: rightTab === 'derived' ? '2px solid #2563eb' : '2px solid transparent',
-              background: rightTab === 'derived' ? '#202020' : '#171717',
-              color: rightTab === 'derived' ? '#ffffff' : '#a3a3a3',
-              fontSize: 11,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <Package size={12} color={rightTab === 'derived' ? '#2563eb' : '#737373'} />
-            <span>BOM 衍生材料 ({v4Summary.derivedCount})</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setRightTab('derived')}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                padding: '8px 6px',
+                border: 'none',
+                borderBottom: rightTab === 'derived' ? '2px solid #2563eb' : '2px solid transparent',
+                background: rightTab === 'derived' ? '#202020' : '#171717',
+                color: rightTab === 'derived' ? '#ffffff' : '#a3a3a3',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Package size={12} color={rightTab === 'derived' ? '#2563eb' : '#737373'} />
+              <span>BOM 衍生材料 ({v4Summary.derivedCount})</span>
+            </button>
+          </div>
 
-        {/* Scrollable Controller Content */}
-        <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          {/* TAB 1: Dimensions, Tolerances & View Set Control */}
-          <div style={{ display: rightTab === 'dimensions' ? 'flex' : 'none', flexDirection: 'column' }}>
-          {/* Knowledge & Personal Learning Telemetry */}
-          <div style={{ padding: '8px 12px', background: '#141414', borderBottom: '1px solid #262626', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#d4d4d4' }}>
-                <Database size={13} color="#3b82f6" />
-                <span>
-                  公司庫 <strong style={{ color: '#f5f5f5' }}>{stats?.historical_db?.total_drawings ?? 3090}</strong> 張
-                  （<strong style={{ color: '#93c5fd' }}>{stats?.historical_db?.eligible_cases ?? 10479}</strong> 公差案例）
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={openMemoryDrawer}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '3px 8px',
-                  background: '#262626',
-                  border: '1px solid #404040',
-                  borderRadius: 4,
-                  color: '#93c5fd',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}
-              >
-                <UserCheck size={12} />
-                <span>
-                  參考：{referenceSourceMode === 'COMPANY_ONLY' ? '僅公司庫' : referenceSourceMode === 'PERSONAL_ONLY' ? '僅個人庫' : '公司+個人'} · {stats?.personal_learning?.personal_cases_count ?? 0} 個人案例
-                </span>
-              </button>
-            </div>
+          {/* Scrollable Controller Content */}
+          <div style={{ flex: 1, overflowY: 'auto', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            {/* TAB 1: Dimensions, Tolerances & View Set Control */}
+            <div style={{ display: rightTab === 'dimensions' ? 'flex' : 'none', flexDirection: 'column' }}>
+              {/* Knowledge & Personal Learning Telemetry */}
+              <div style={{ padding: '8px 12px', background: '#141414', borderBottom: '1px solid #262626', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: '#d4d4d4' }}>
+                    <Database size={13} color="#3b82f6" />
+                    <span>
+                      公司庫 <strong style={{ color: '#f5f5f5' }}>{stats?.historical_db?.total_drawings ?? 3090}</strong> 張
+                      （<strong style={{ color: '#93c5fd' }}>{stats?.historical_db?.eligible_cases ?? 10479}</strong> 公差案例）
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openMemoryDrawer}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '3px 8px',
+                      background: '#262626',
+                      border: '1px solid #404040',
+                      borderRadius: 4,
+                      color: '#93c5fd',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <UserCheck size={12} />
+                    <span>
+                      參考：{referenceSourceMode === 'COMPANY_ONLY' ? '僅公司庫' : referenceSourceMode === 'PERSONAL_ONLY' ? '僅個人庫' : '公司+個人'} · {stats?.personal_learning?.personal_cases_count ?? 0} 個人案例
+                    </span>
+                  </button>
+                </div>
 
-            {/* Customer + Material Row */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, color: '#a3a3a3' }}>客戶規範 / 記憶分組</span>
-                {creatingCustomer ? (
-                  <div style={{ display: 'flex', gap: 4 }}>
+                {/* Customer + Material Row */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <span style={{ fontSize: 10, color: '#a3a3a3' }}>客戶規範 / 記憶分組</span>
+                    {creatingCustomer ? (
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <input
+                          type="text"
+                          value={newCustomerName}
+                          onChange={(e) => setNewCustomerName(e.target.value)}
+                          placeholder="輸入客戶名稱"
+                          onKeyDown={(e) => { if (e.key === 'Enter') handleCreateCustomer(); }}
+                          style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #2563eb', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
+                        />
+                        <button type="button" onClick={handleCreateCustomer} style={{ padding: '4px 7px', background: '#2563eb', border: 'none', borderRadius: 3, color: '#fff', fontSize: 11, cursor: 'pointer' }}>
+                          存
+                        </button>
+                        <button type="button" onClick={() => setCreatingCustomer(false)} style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 11, cursor: 'pointer' }}>
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <select
+                          aria-label="客戶分組"
+                          value={selectedCustomerId}
+                          onChange={(e) => setSelectedCustomerId(e.target.value)}
+                          style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
+                        >
+                          <option value="">通用（不限客戶）</option>
+                          {customers.map((c) => (
+                            <option key={c.customer_id} value={c.customer_id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          title="新增客戶規範分組"
+                          onClick={() => setCreatingCustomer(true)}
+                          style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer' }}
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, gridColumn: '1 / -1' }}>
+                    <span style={{ fontSize: 10, color: '#a3a3a3' }}>圖面標題欄名稱（PART NO.，重新生成即套用）</span>
                     <input
                       type="text"
-                      value={newCustomerName}
-                      onChange={(e) => setNewCustomerName(e.target.value)}
-                      placeholder="輸入客戶名稱"
-                      onKeyDown={(e) => { if (e.key === 'Enter') handleCreateCustomer(); }}
-                      style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #2563eb', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
+                      aria-label="圖面標題欄名稱"
+                      value={customDrawingTitle}
+                      onChange={(e) => setCustomDrawingTitle(e.target.value)}
+                      placeholder={partName || partId}
+                      maxLength={120}
+                      style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 7px' }}
                     />
-                    <button type="button" onClick={handleCreateCustomer} style={{ padding: '4px 7px', background: '#2563eb', border: 'none', borderRadius: 3, color: '#fff', fontSize: 11, cursor: 'pointer' }}>
-                      存
-                    </button>
-                    <button type="button" onClick={() => setCreatingCustomer(false)} style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 11, cursor: 'pointer' }}>
-                      <X size={11} />
-                    </button>
                   </div>
-                ) : (
-                  <div style={{ display: 'flex', gap: 4 }}>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <span style={{ fontSize: 10, color: '#a3a3a3' }}>材質 / 製程（自動套用製程公差）</span>
                     <select
-                      aria-label="客戶分組"
-                      value={selectedCustomerId}
-                      onChange={(e) => setSelectedCustomerId(e.target.value)}
-                      style={{ flex: 1, minWidth: 0, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
+                      aria-label="材質與製程"
+                      value={materialProcess}
+                      onChange={(e) => setMaterialProcess(e.target.value)}
+                      style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
                     >
-                      <option value="">通用（不限客戶）</option>
-                      {customers.map((c) => (
-                        <option key={c.customer_id} value={c.customer_id}>
-                          {c.name}
+                      <option value="UNSPECIFIED">自動依幾何與歷史圖推斷</option>
+                      {Object.entries(analysis?.material_options || {}).map(([code, meta]) => (
+                        <option key={code} value={code}>
+                          {meta.label || code}
                         </option>
                       ))}
                     </select>
-                    <button
-                      type="button"
-                      title="新增客戶規範分組"
-                      onClick={() => setCreatingCustomer(true)}
-                      style={{ padding: '4px 6px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', cursor: 'pointer' }}
-                    >
-                      <Plus size={12} />
-                    </button>
                   </div>
-                )}
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, gridColumn: '1 / -1' }}>
-                <span style={{ fontSize: 10, color: '#a3a3a3' }}>圖面標題欄名稱（PART NO.，重新生成即套用）</span>
-                <input
-                  type="text"
-                  aria-label="圖面標題欄名稱"
-                  value={customDrawingTitle}
-                  onChange={(e) => setCustomDrawingTitle(e.target.value)}
-                  placeholder={partName || partId}
-                  maxLength={120}
-                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 7px' }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                <span style={{ fontSize: 10, color: '#a3a3a3' }}>材質 / 製程（自動套用製程公差）</span>
-                <select
-                  aria-label="材質與製程"
-                  value={materialProcess}
-                  onChange={(e) => setMaterialProcess(e.target.value)}
-                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 6px' }}
-                >
-                  <option value="UNSPECIFIED">自動依幾何與歷史圖推斷</option>
-                  {Object.entries(analysis?.material_options || {}).map(([code, meta]) => (
-                    <option key={code} value={code}>
-                      {meta.label || code}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Assembly Recommendation Banner (GAP-01) */}
-            {partId !== '__full_assembly__' && hasMultiPartAssembly && analysis?.assembly_hint?.recommended && (
-              <div
-                style={{
-                  background: '#1f2937',
-                  border: '1px solid #334155',
-                  borderLeft: '3px solid #3b82f6',
-                  borderRadius: 4,
-                  padding: '8px 10px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7, minWidth: 0 }}>
-                    <Layers size={14} color="#3b82f6" style={{ flexShrink: 0, marginTop: 1 }} />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#f5f5f5' }}>
-                          建議切換至完整組合件分析
-                        </span>
-                        {analysis.assembly_hint.ref_drawing && (
-                          <span
-                            style={{
-                              fontSize: 10,
-                              fontFamily: 'monospace',
-                              padding: '1px 5px',
-                              borderRadius: 3,
-                              background: '#171717',
-                              border: '1px solid #404040',
-                              color: '#93c5fd',
-                            }}
-                          >
-                            {analysis.assembly_hint.ref_drawing}
-                          </span>
-                        )}
-                      </div>
-                      <span style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
-                        {analysis.assembly_hint.reason}
-                      </span>
-                      {typeof analysis.assembly_hint.ref_height_mm === 'number' &&
-                        typeof analysis.assembly_hint.part_height_mm === 'number' && (
-                          <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
-                            原圖高度 {analysis.assembly_hint.ref_height_mm.toFixed(1)} mm · 當前單件 {analysis.assembly_hint.part_height_mm.toFixed(1)} mm
-                          </span>
-                        )}
-                    </div>
-                  </div>
-                  {(onSwitchToFullAssembly || onSelectFullAssembly) && (
-                    <button
-                      type="button"
-                      onClick={() => triggerFullAssemblySwitch(false)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 4,
-                        padding: '5px 9px',
-                        background: '#2563eb',
-                        border: 'none',
-                        borderRadius: 4,
-                        color: '#ffffff',
-                        fontSize: 11,
-                        fontWeight: 600,
-                        cursor: 'pointer',
-                        whiteSpace: 'nowrap',
-                        flexShrink: 0,
-                      }}
-                    >
-                      <Layers size={12} />
-                      <span>切換至完整組合件分析</span>
-                    </button>
-                  )}
                 </div>
-              </div>
-            )}
 
-            {/* Similar Historical Drawings Card with 4-Source Database Selector */}
-            {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (() => {
-              const allSims = analysis.similar_drawings;
-              const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
-              const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
-              const compSims = allSims.filter((s) => s.source_type === 'COMPANY_HISTORICAL');
-              const filteredSims =
-                similarSourceFilter === 'customer'
-                  ? custSims
-                  : similarSourceFilter === 'personal'
-                    ? persSims
-                    : similarSourceFilter === 'company'
-                      ? compSims
-                      : allSims;
-
-              return (
-                <div style={{ background: '#171717', border: '1px solid #2563eb', borderRadius: 4, padding: '8px 9px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: '#e5e5e5', display: 'flex', alignItems: 'center', gap: 5 }}>
-                      <BookOpen size={12} color="#3b82f6" />
-                      <span>相似歷史圖面（依純 3D 幾何檢索）</span>
-                    </span>
-                    <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
-                  </div>
-
-                  {/* 4-Source Database Filter Bar */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                    {(
-                      [
-                        ['company', `公司原圖庫 (${compSims.length})`],
-                        ['all', `全部 (${allSims.length})`],
-                        ['customer', `僅此客戶 (${custSims.length})`],
-                        ['personal', `個人歸檔 (${persSims.length})`],
-                      ] as const
-                    ).map(([key, lbl]) => (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setSimilarSourceFilter(key)}
-                        style={{
-                          padding: '2px 7px',
-                          fontSize: 10,
-                          borderRadius: 3,
-                          border: `1px solid ${similarSourceFilter === key ? '#2563eb' : '#404040'}`,
-                          background: similarSourceFilter === key ? '#2563eb' : '#262626',
-                          color: similarSourceFilter === key ? '#ffffff' : '#d4d4d4',
-                          cursor: 'pointer',
-                          fontWeight: similarSourceFilter === key ? 600 : 400,
-                        }}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-
-                  {filteredSims.length === 0 ? (
-                    <div style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 2px' }}>
-                      此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
-                    </div>
-                  ) : (
-                    filteredSims.slice(0, 4).map((sd) => {
-                      const isCompany = sd.source_type === 'COMPANY_HISTORICAL';
-                      const refName = sd.drawing_file || sd.part_name;
-                      const primaryUrl = isCompany
-                        ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
-                        : getV3ReferenceDrawingUrl(refName, { source: 'personal', renderId: sd.render_id });
-                      const altUrl = !isCompany
-                        ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
-                        : undefined;
-                      const canPreview = Boolean(isCompany ? refName : sd.render_id);
-
-                      return (
-                        <div
-                          key={sd.snapshot_id}
+                {/* Assembly Recommendation Banner (GAP-01) */}
+                {partId !== '__full_assembly__' && hasMultiPartAssembly && analysis?.assembly_hint?.recommended && (
+                  <div
+                    style={{
+                      background: '#1f2937',
+                      border: '1px solid #334155',
+                      borderLeft: '3px solid #3b82f6',
+                      borderRadius: 4,
+                      padding: '8px 10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7, minWidth: 0 }}>
+                        <Layers size={14} color="#3b82f6" style={{ flexShrink: 0, marginTop: 1 }} />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: 11, fontWeight: 700, color: '#f5f5f5' }}>
+                              建議切換至完整組合件分析
+                            </span>
+                            {analysis.assembly_hint.ref_drawing && (
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontFamily: 'monospace',
+                                  padding: '1px 5px',
+                                  borderRadius: 3,
+                                  background: '#171717',
+                                  border: '1px solid #404040',
+                                  color: '#93c5fd',
+                                }}
+                              >
+                                {analysis.assembly_hint.ref_drawing}
+                              </span>
+                            )}
+                          </div>
+                          <span style={{ fontSize: 10, color: '#cbd5e1', lineHeight: 1.45 }}>
+                            {analysis.assembly_hint.reason}
+                          </span>
+                          {typeof analysis.assembly_hint.ref_height_mm === 'number' &&
+                            typeof analysis.assembly_hint.part_height_mm === 'number' && (
+                              <span style={{ fontSize: 10, color: '#94a3b8', fontFamily: 'monospace' }}>
+                                原圖高度 {analysis.assembly_hint.ref_height_mm.toFixed(1)} mm · 當前單件 {analysis.assembly_hint.part_height_mm.toFixed(1)} mm
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                      {(onSwitchToFullAssembly || onSelectFullAssembly) && (
+                        <button
+                          type="button"
+                          onClick={() => triggerFullAssemblySwitch(false)}
                           style={{
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: 6,
-                            padding: '5px 7px',
-                            background: '#1f1f1f',
-                            border: '1px solid #333333',
-                            borderRadius: 3,
-                          }}
-                        >
-                          <div style={{ minWidth: 0, flex: 1 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                              <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : '#14532d', color: isCompany ? '#bfdbfe' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
-                                {Math.round(sd.similarity * 100)}%
-                              </span>
-                              <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {refName}{sd.title_raw ? ` (${sd.title_raw})` : ''}
-                              </span>
-                            </div>
-                            <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {sd.source_label || (isCompany ? '公司歷史圖庫' : '個人歸檔')} · {sd.part_family}
-                              {sd.selections?.length ? ` · ${sd.selections.length} 標註` : ''}
-                              {sd.material_raw ? ` · ${sd.material_raw}` : ''}
-                            </div>
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                            {canPreview && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  openRefPreviewModal({
-                                    title: `${sd.source_label || (isCompany ? '公司原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
-                                    subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${isAdmin && sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
-                                    url: primaryUrl,
-                                    altUrl,
-                                    altLabel: altUrl ? '切換看公司原圖' : undefined,
-                                  })
-                                }
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: 3,
-                                  padding: '3px 6px',
-                                  background: '#262626',
-                                  border: '1px solid #404040',
-                                  borderRadius: 3,
-                                  color: '#d4d4d4',
-                                  fontSize: 10,
-                                  cursor: 'pointer',
-                                }}
-                                title="檢視歷史參考圖面預覽"
-                              >
-                                <Eye size={11} />
-                                <span>{isCompany ? '原圖' : '預覽'}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              disabled={isApplyingDrawing}
-                              onClick={() => handleApplySimilarDrawing(sd)}
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 3,
-                                padding: '3px 7px',
-                                background: '#2563eb',
-                                border: 'none',
-                                borderRadius: 3,
-                                color: '#ffffff',
-                                fontSize: 10,
-                                fontWeight: 600,
-                                cursor: isApplyingDrawing ? 'not-allowed' : 'pointer',
-                              }}
-                            >
-                              <Copy size={11} />
-                              <span>{isApplyingDrawing ? '比對中...' : '套用規則'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Sheet View Set Control (GAP-15: Auto-Inherited + Manual 6-Face / Section Toggles) */}
-            <div
-              style={{
-                background: '#171717',
-                border: '1px solid #262626',
-                borderRadius: 4,
-                padding: '7px 9px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
-                  <Layers size={12} color="#2563eb" />
-                  <span>視圖配置列</span>
-                  <span style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 400 }}>
-                    ({enabledViews.length} 視圖)
-                  </span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
-                  {viewTopologyBadge && (
-                    <span
-                      style={{
-                        fontSize: 9,
-                        padding: '1px 6px',
-                        borderRadius: 3,
-                        background: '#172554',
-                        border: '1px solid #2563eb',
-                        color: '#93c5fd',
-                        fontWeight: 600,
-                      }}
-                    >
-                      {viewTopologyBadge}
-                    </span>
-                  )}
-                  {appliedGeneralTolTable && appliedGeneralTolTable.length > 0 && (
-                    <span
-                      title={appliedGeneralTolTable.map((r) => `${r.range_label}: ${r.tol_label}`).join(' | ')}
-                      style={{
-                        fontSize: 9,
-                        padding: '1px 6px',
-                        borderRadius: 3,
-                        background: '#14291f',
-                        border: '1px solid #16a34a',
-                        color: '#86efac',
-                        fontWeight: 600,
-                      }}
-                    >
-                      一般公差表 ({appliedGeneralTolTable.length} 階)
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: 3 }}>
-                {CANONICAL_VIEWS.map((v) => {
-                  const active = enabledViews.includes(v.id);
-                  const isLastActive = active && enabledViews.length <= 1;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => handleToggleSheetView(v.id)}
-                      disabled={isLastActive}
-                      title={isLastActive ? `${v.fullLabel}（至少須保留 1 個視圖）` : `切換${v.fullLabel}`}
-                      style={{
-                        padding: '4px 1px',
-                        borderRadius: 3,
-                        border: `1px solid ${active ? '#2563eb' : '#404040'}`,
-                        background: active ? '#2563eb' : '#262626',
-                        color: active ? '#ffffff' : '#a3a3a3',
-                        fontSize: 10,
-                        fontWeight: active ? 700 : 500,
-                        cursor: isLastActive ? 'not-allowed' : 'pointer',
-                        textAlign: 'center',
-                      }}
-                    >
-                      {v.buttonLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* V5.7 Surface Zones, Heatpipe Thermal Zones & Overlay Controls (Contextual — only shown when active/detected) */}
-            {(surfaceZones.length > 0 || heatpipeThermalZones || refDatumCount > 0 || refOverlayCircleCount > 0) && (
-              <div
-                style={{
-                  background: '#171717',
-                  border: '1px solid #262626',
-                  borderRadius: 4,
-                  padding: '6px 9px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => setShowSurfaceZonesPanel((prev) => !prev)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    padding: 0,
-                    width: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 6,
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
-                    {showSurfaceZonesPanel ? <ChevronDown size={13} color="#a3a3a3" /> : <ChevronRight size={13} color="#a3a3a3" />}
-                    <Layers size={12} color="#22c55e" />
-                    <span>表面區域／熱區與工藝覆蓋層 (V5.8)</span>
-                  </div>
-                  <span style={{ fontSize: 10, color: '#a3a3a3', fontFamily: 'monospace' }}>
-                    {surfaceZones.filter((z) => z.enabled).length}/{surfaceZones.length} 區
-                  </span>
-                </button>
-                {showSurfaceZonesPanel && (
-                  <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    {surfaceZones.map((z) => (
-                      <div
-                        key={z.zone_id}
-                        onMouseEnter={() => setHoveredZoneId(z.zone_id)}
-                        onMouseLeave={() => setHoveredZoneId(null)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '4px 6px',
-                          background: hoveredZoneId === z.zone_id ? '#262626' : '#1c1c1c',
-                          border: `1px solid ${z.enabled ? '#333333' : '#262626'}`,
-                          borderRadius: 3,
-                          fontSize: 11,
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={z.enabled}
-                          onChange={(e) => {
-                            const checked = e.target.checked;
-                            setSurfaceZones((prev) =>
-                              prev.map((item) => (item.zone_id === z.zone_id ? { ...item, enabled: checked } : item)),
-                            );
-                          }}
-                          style={{ cursor: 'pointer' }}
-                        />
-                        <span
-                          style={{
-                            width: 9,
-                            height: 9,
-                            borderRadius: 2,
-                            background: z.color_hex || '#22c55e',
+                            gap: 4,
+                            padding: '5px 9px',
+                            background: '#2563eb',
+                            border: 'none',
+                            borderRadius: 4,
+                            color: '#ffffff',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
                             flexShrink: 0,
                           }}
-                        />
-                        <input
-                          type="text"
-                          value={z.label}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setSurfaceZones((prev) =>
-                              prev.map((item) => (item.zone_id === z.zone_id ? { ...item, label: val } : item)),
-                            );
-                          }}
-                          style={{
-                            flex: 1,
-                            minWidth: 0,
-                            background: 'transparent',
-                            border: 'none',
-                            color: z.enabled ? '#e5e5e5' : '#737373',
-                            fontSize: 11,
-                            outline: 'none',
-                          }}
-                        />
-                        <span style={{ fontSize: 9, color: '#a3a3a3', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
-                          {VIEW_SHORT_LABELS[z.view_type] || z.view_type}
-                        </span>
-                        {z.source_tier === 'TIER_4_USER_3D_PICK' && (
-                          <button
-                            type="button"
-                            title="移除自訂表面區域"
-                            onClick={() => setSurfaceZones((prev) => prev.filter((item) => item.zone_id !== z.zone_id))}
-                            style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 1 }}
-                          >
-                            <Trash2 size={11} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                    {heatpipeThermalZones && (
-                      <div
-                        style={{
-                          padding: '5px 6px',
-                          background: '#1c1c1c',
-                          border: '1px solid #333333',
-                          borderRadius: 3,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 4,
-                          fontSize: 10,
-                          color: '#d4d4d4',
-                        }}
-                      >
-                        <div style={{ fontWeight: 600, color: '#93c5fd' }}>
-                          熱管測試熱區 ({heatpipeThermalZones.zone_style === 'EN_HATCH' ? '英文斜線區' : '標準尺寸區'})
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ color: '#a3a3a3' }}>加熱區 mm</span>
-                            <input
-                              type="number"
-                              step="0.5"
-                              placeholder={String(heatpipeThermalZones.heating_zone?.length_mm ?? '')}
-                              value={thermalOverride.heating_len_mm ?? ''}
-                              onChange={(e) => setThermalOverride((p) => ({ ...p, heating_len_mm: e.target.value }))}
-                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
-                            />
-                          </label>
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ color: '#a3a3a3' }}>散熱區 mm</span>
-                            <input
-                              type="number"
-                              step="0.5"
-                              placeholder={String(heatpipeThermalZones.cooling_zone?.length_mm ?? '')}
-                              value={thermalOverride.cooling_len_mm ?? ''}
-                              onChange={(e) => setThermalOverride((p) => ({ ...p, cooling_len_mm: e.target.value }))}
-                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
-                            />
-                          </label>
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                            <span style={{ color: '#a3a3a3' }}>瓦數 QIN</span>
-                            <input
-                              type="text"
-                              placeholder={heatpipeThermalZones.heating_zone?.qin_text || 'Power : 56W'}
-                              value={thermalOverride.qin_text ?? ''}
-                              onChange={(e) => setThermalOverride((p) => ({ ...p, qin_text: e.target.value }))}
-                              style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
-                            />
-                          </label>
-                        </div>
-                      </div>
-                    )}
-                    {(refDatumCount > 0 || refOverlayCircleCount > 0) && (
-                      <div style={{ display: 'flex', gap: 10, fontSize: 10, color: '#d4d4d4', paddingTop: 2 }}>
-                        {refDatumCount > 0 && (
-                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={showDatumSymbols}
-                              onChange={(e) => setShowDatumSymbols(e.target.checked)}
-                            />
-                            <span>ISO 5459 基準框 ({refDatumCount})</span>
-                          </label>
-                        )}
-                        {refOverlayCircleCount > 0 && (
-                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={showOverlayCircles}
-                              onChange={(e) => setShowOverlayCircles(e.target.checked)}
-                            />
-                            <span>參考圓覆蓋層 ({refOverlayCircleCount})</span>
-                          </label>
-                        )}
-                      </div>
-                    )}
+                        >
+                          <Layers size={12} />
+                          <span>切換至完整組合件分析</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
-              </div>
-            )}
 
-            {/* Applied Reference Unmatched Cases Notice (C2-2: UNMODELED_IN_3D Fillet Hints) */}
-            {appliedUnmatchedCases.length > 0 && (() => {
-              const unmodeledCount = appliedUnmatchedCases.filter(
-                (u) => u.reason_code === 'UNMODELED_IN_3D',
-              ).length;
-              return (
-                <div
-                  style={{
-                    background: '#171717',
-                    border: `1px solid ${unmodeledCount > 0 ? '#78350f' : '#262626'}`,
-                    borderRadius: 4,
-                    padding: '6px 9px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setShowAppliedUnmatched((prev) => !prev)}
-                    style={{
-                      background: 'none',
-                      border: 'none',
-                      padding: 0,
-                      width: '100%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        fontSize: 11,
-                        fontWeight: 600,
-                        color: unmodeledCount > 0 ? '#fcd34d' : '#d4d4d4',
-                        minWidth: 0,
-                      }}
-                    >
-                      {showAppliedUnmatched ? (
-                        <ChevronDown size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
-                      ) : (
-                        <ChevronRight size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
-                      )}
-                      {unmodeledCount > 0 ? (
-                        <AlertTriangle size={12} color="#f59e0b" style={{ flexShrink: 0 }} />
-                      ) : (
-                        <Info size={12} color="#93c5fd" style={{ flexShrink: 0 }} />
-                      )}
-                      <span>
-                        原圖未對應項目 ({appliedUnmatchedCases.length}) — 點擊檢視
-                        {unmodeledCount > 0 ? '（含 3D 未建模圓角提示）' : ''}
-                      </span>
-                    </div>
-                    {unmodeledCount > 0 && (
-                      <span
-                        style={{
-                          fontSize: 9,
-                          padding: '1px 5px',
-                          borderRadius: 3,
-                          background: '#2b2112',
-                          border: '1px solid #d97706',
-                          color: '#fcd34d',
-                          fontFamily: 'monospace',
-                          fontWeight: 700,
-                          whiteSpace: 'nowrap',
-                          flexShrink: 0,
-                        }}
-                      >
-                        UNMODELED_IN_3D ({unmodeledCount})
-                      </span>
-                    )}
-                  </button>
-                  {showAppliedUnmatched && (
-                    <div
-                      style={{
-                        borderTop: '1px solid #262626',
-                        paddingTop: 6,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 4,
-                        maxHeight: 190,
-                        overflowY: 'auto',
-                      }}
-                    >
-                      {appliedUnmatchedCases.map((u, idx) => (
-                        <UnmatchedCaseRow key={u.source_case_id || idx} item={u} />
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+                {/* Similar Historical Drawings Card with 4-Source Database Selector */}
+                {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (() => {
+                  const allSims = analysis.similar_drawings;
+                  const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
+                  const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
+                  const compSims = allSims.filter((s) => s.source_type === 'COMPANY_HISTORICAL');
+                  const filteredSims =
+                    similarSourceFilter === 'customer'
+                      ? custSims
+                      : similarSourceFilter === 'personal'
+                        ? persSims
+                        : similarSourceFilter === 'company'
+                          ? compSims
+                          : allSims;
 
-            {/* One-Click Tolerance Recommend Bar */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#d4d4d4', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={includeCompanyCases}
-                  onChange={(e) => setIncludeCompanyCases(e.target.checked)}
-                  style={{ accentColor: '#2563eb' }}
-                />
-                <span>結合公司歷史圖庫推薦（否則僅用個人／客戶記憶）</span>
-              </label>
-              <button
-                type="button"
-                onClick={handleRecommendTolerances}
-                disabled={isRecommending || allIntents.length === 0}
-                title={activeReferenceDrawingFile ? `優先對齊參考原圖：${activeReferenceDrawingFile}` : '依幾何與歷史案例計算智慧公差推薦'}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 5,
-                  padding: '5px 10px',
-                  background: '#2563eb',
-                  border: 'none',
-                  borderRadius: 4,
-                  color: '#ffffff',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: isRecommending || allIntents.length === 0 ? 'not-allowed' : 'pointer',
-                  opacity: isRecommending || allIntents.length === 0 ? 0.6 : 1,
-                  flexShrink: 0,
-                }}
-              >
-                {isRecommending ? <Loader2 size={12} className="animate-spin" /> : <Cpu size={12} />}
-                <span>{isRecommending ? '推薦計算中...' : '智慧公差推薦'}</span>
-              </button>
-            </div>
-          </div>
+                  return (
+                    <div style={{ background: '#171717', border: '1px solid #2563eb', borderRadius: 4, padding: '8px 9px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <span style={{ fontSize: 11, fontWeight: 600, color: '#e5e5e5', display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <BookOpen size={12} color="#3b82f6" />
+                          <span>相似歷史圖面（依純 3D 幾何檢索）</span>
+                        </span>
+                        <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
+                      </div>
 
-          {/* Filter & Search Bar */}
-          <div style={{ padding: '7px 12px', background: '#171717', borderBottom: '1px solid #262626', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <div style={{ position: 'relative', flex: 1 }}>
-                <Search size={12} color="#737373" style={{ position: 'absolute', left: 7, top: 7 }} />
-                <input
-                  type="text"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="搜尋特徵名稱、角色或數值..."
-                  style={{ width: '100%', boxSizing: 'border-box', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 8px 4px 24px' }}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedIntentIds(new Set(filteredIntents.map((i) => i.intent_id)))}
-                style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
-              >
-                全選
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const core = new Set(
-                    allIntents
-                      .filter((i) => i.default_selected || i.selection_reason?.auto_selected)
-                      .map((i) => i.intent_id),
-                  );
-                  setSelectedIntentIds(core);
-                }}
-                style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
-              >
-                預設核心
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedIntentIds(new Set())}
-                style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 10, cursor: 'pointer' }}
-              >
-                清空
-              </button>
-            </div>
-            <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              {FILTER_TABS.map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setListFilter(id)}
-                  style={{
-                    padding: '2px 7px',
-                    fontSize: 10,
-                    borderRadius: 3,
-                    border: `1px solid ${listFilter === id ? '#2563eb' : '#333333'}`,
-                    background: listFilter === id ? '#1e3a8a' : '#262626',
-                    color: listFilter === id ? '#ffffff' : '#a3a3a3',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Intents List */}
-          <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {isLoadingAnalysis ? (
-              <div style={{ padding: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#a3a3a3', fontSize: 12 }}>
-                <Loader2 size={16} className="animate-spin" color="#2563eb" />
-                <span>正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...</span>
-              </div>
-            ) : filteredIntents.length === 0 ? (
-              <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
-                沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。
-              </div>
-            ) : (
-              filteredIntents.map((it) => {
-                const isSel = selectedIntentIds.has(it.intent_id);
-                const isHov = hoveredIntentId === it.intent_id;
-                const isExp = expandedIntentIds.has(it.intent_id);
-                const ov = overrides[it.intent_id] || {};
-                const availViews = getAvailableViewsForIntent(it);
-                const activeViews = getSelectedViewsForIntent(it, ov);
-                const viewSummaryLabel = activeViews
-                  .map((v) => VIEW_SHORT_LABELS[v] || v.toUpperCase())
-                  .join('+');
-                const cpkBadgeText = ov.cpk_symbol || (ov.is_critical_cpk ? 'CPK' : null);
-                const rec = recommendations[it.intent_id];
-                const tolCfg = ov.tolerance_config || rec?.tolerance_config;
-                const tolStr = formatV3Tolerance(tolCfg);
-                const isGeneralConfirmed =
-                  Boolean(rec?.is_general_tolerance_confirmed) &&
-                  (!tolCfg || !tolCfg.mode || tolCfg.mode === 'NONE');
-                const matchedRefDrawing = rec?.matched_reference_drawing;
-                const badgeTolText = isGeneralConfirmed ? '一般公差 (原圖確認)' : tolStr;
-                const tierStyle = isGeneralConfirmed
-                  ? { bg: '#14291f', border: '#15803d', text: '#86efac' }
-                  : TIER_COLORS[rec?.tier_level || 'TIER_5_GENERAL'] || TIER_COLORS.TIER_5_GENERAL;
-                const badgeTooltip = [
-                  isGeneralConfirmed ? '一般公差 (原圖確認)' : null,
-                  matchedRefDrawing ? `匹配原圖：${matchedRefDrawing}` : null,
-                  rec?.reasoning || '點擊展開調整公差',
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-
-                return (
-                  <div
-                    key={it.intent_id}
-                    onMouseEnter={() => setHoveredIntentId(it.intent_id)}
-                    onMouseLeave={() => setHoveredIntentId(null)}
-                    style={{
-                      background: isHov ? '#202633' : isSel ? '#171d29' : '#171717',
-                      border: `1px solid ${isHov ? '#fbbf24' : isSel ? '#2563eb' : '#262626'}`,
-                      borderRadius: 4,
-                      padding: '7px 9px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 5,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                      <input
-                        type="checkbox"
-                        checked={isSel}
-                        onChange={() => handleToggleIntent(it.intent_id)}
-                        style={{ accentColor: '#2563eb', cursor: 'pointer', flexShrink: 0 }}
-                      />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>{formatCadTokens(it.name)}</span>
-                          <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#93c5fd', fontWeight: 600 }}>
-                            {formatCadTokens(it.default_prefix)}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
-                          </span>
-                          {cpkBadgeText && (
-                            <span
-                              title="關鍵管控尺寸 (CPK / FAI)"
-                              style={{
-                                fontSize: 9,
-                                padding: '1px 5px',
-                                borderRadius: 3,
-                                background: '#2b2112',
-                                border: '1px solid #d97706',
-                                color: '#fde047',
-                                fontFamily: 'monospace',
-                                fontWeight: 700,
-                              }}
-                            >
-                              {cpkBadgeText}
-                            </span>
-                          )}
-                          <span
-                            title={`標註視向：${activeViews.map((v) => CANONICAL_VIEWS.find((c) => c.id === v)?.fullLabel || v).join('、')}`}
+                      {/* 4-Source Database Filter Bar */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                        {(
+                          [
+                            ['company', `公司原圖庫 (${compSims.length})`],
+                            ['all', `全部 (${allSims.length})`],
+                            ['customer', `僅此客戶 (${custSims.length})`],
+                            ['personal', `個人歸檔 (${persSims.length})`],
+                          ] as const
+                        ).map(([key, lbl]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            onClick={() => setSimilarSourceFilter(key)}
                             style={{
-                              fontSize: 9,
-                              padding: '1px 5px',
+                              padding: '2px 7px',
+                              fontSize: 10,
                               borderRadius: 3,
-                              background: '#1f2937',
-                              border: '1px solid #334155',
-                              color: '#cbd5e1',
-                              fontWeight: 600,
+                              border: `1px solid ${similarSourceFilter === key ? '#2563eb' : '#404040'}`,
+                              background: similarSourceFilter === key ? '#2563eb' : '#262626',
+                              color: similarSourceFilter === key ? '#ffffff' : '#d4d4d4',
+                              cursor: 'pointer',
+                              fontWeight: similarSourceFilter === key ? 600 : 400,
                             }}
                           >
-                            {viewSummaryLabel}
-                          </span>
-                          {it.selection_reason?.badge && (
-                            <span
-                              title={it.selection_reason.detail}
-                              style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: '#cbd5e1' }}
-                            >
-                              {it.selection_reason.badge}
-                            </span>
-                          )}
-                          {it.source_layer === 'USER_FACE_PICK' && (
-                            <button
-                              type="button"
-                              onClick={() => handleSaveDemoRule(it)}
-                              title="記住這組面的拓樸關係，以後類似零件自動出現"
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+
+                      {filteredSims.length === 0 ? (
+                        <div style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 2px' }}>
+                          此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
+                        </div>
+                      ) : (
+                        filteredSims.slice(0, 4).map((sd) => {
+                          const isCompany = sd.source_type === 'COMPANY_HISTORICAL';
+                          const refName = sd.drawing_file || sd.part_name;
+                          const primaryUrl = isCompany
+                            ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
+                            : getV3ReferenceDrawingUrl(refName, { source: 'personal', renderId: sd.render_id });
+                          const altUrl = !isCompany
+                            ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
+                            : undefined;
+                          const canPreview = Boolean(isCompany ? refName : sd.render_id);
+
+                          return (
+                            <div
+                              key={sd.snapshot_id}
                               style={{
                                 display: 'flex',
                                 alignItems: 'center',
-                                gap: 3,
-                                padding: '1px 5px',
-                                background: '#164e63',
-                                border: '1px solid #0891b2',
+                                justifyContent: 'space-between',
+                                gap: 6,
+                                padding: '5px 7px',
+                                background: '#1f1f1f',
+                                border: '1px solid #333333',
                                 borderRadius: 3,
-                                color: '#cffafe',
-                                fontSize: 9,
-                                cursor: 'pointer',
                               }}
                             >
-                              <Save size={9} />
-                              <span>存為示範規則</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '2px 6px',
-                          borderRadius: 3,
-                          background: tierStyle.bg,
-                          border: `1px solid ${tierStyle.border}`,
-                          color: tierStyle.text,
-                          fontFamily: 'monospace',
-                          whiteSpace: 'nowrap',
-                        }}
-                        title={badgeTooltip}
-                      >
-                        {badgeTolText}
-                      </span>
-
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedIntentIds((prev) => {
-                            const next = new Set(prev);
-                            if (next.has(it.intent_id)) next.delete(it.intent_id);
-                            else next.add(it.intent_id);
-                            return next;
-                          })
-                        }
-                        style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 2 }}
-                        title="展開公差與視圖設定"
-                      >
-                        {isExp ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                      </button>
-                    </div>
-
-                    {isExp && (
-                      <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                          {/* Per-Feature Multi-View Direction Chips (GAP-17) */}
-                          <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, color: '#a3a3a3' }}>
-                              <span>標註視向（可多選，停用視向表示此視向不可量測）</span>
-                              <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>{viewSummaryLabel}</span>
-                            </div>
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4 }}>
-                              {CANONICAL_VIEWS.map((v) => {
-                                const isMeasurable = availViews.includes(v.id);
-                                const isChecked = activeViews.includes(v.id);
-                                const isOnlyActive = isChecked && activeViews.length <= 1;
-                                return (
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : '#14532d', color: isCompany ? '#bfdbfe' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
+                                    {Math.round(sd.similarity * 100)}%
+                                  </span>
+                                  <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {refName}{sd.title_raw ? ` (${sd.title_raw})` : ''}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: 10, color: '#a3a3a3', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {sd.source_label || (isCompany ? '公司歷史圖庫' : '個人歸檔')} · {sd.part_family}
+                                  {sd.selections?.length ? ` · ${sd.selections.length} 標註` : ''}
+                                  {sd.material_raw ? ` · ${sd.material_raw}` : ''}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                {canPreview && (
                                   <button
-                                    key={v.id}
                                     type="button"
-                                    disabled={!isMeasurable}
-                                    onClick={() => handleToggleIntentViewChip(it, v.id)}
-                                    title={
-                                      !isMeasurable
-                                        ? '此視向不可量測'
-                                        : isOnlyActive
-                                          ? `${v.fullLabel}（已選取，至少保留 1 個視向）`
-                                          : `${v.fullLabel}（點擊${isChecked ? '移除' : '加入'}此視向標註）`
+                                    onClick={() =>
+                                      openRefPreviewModal({
+                                        title: `${sd.source_label || (isCompany ? '公司原圖' : '個人 V3 歸檔')}：${refName}${sd.title_raw ? ` (${sd.title_raw})` : ''}`,
+                                        subtitle: `相似度 ${Math.round(sd.similarity * 100)}% · ${sd.part_family}${isAdmin && sd.drawn_by ? ` · 繪圖 ${sd.drawn_by}` : ''}`,
+                                        url: primaryUrl,
+                                        altUrl,
+                                        altLabel: altUrl ? '切換看公司原圖' : undefined,
+                                      })
                                     }
                                     style={{
-                                      padding: '3px 0',
-                                      borderRadius: 3,
-                                      border: `1px solid ${
-                                        !isMeasurable
-                                          ? '#262626'
-                                          : isChecked
-                                            ? '#2563eb'
-                                            : '#404040'
-                                      }`,
-                                      background: !isMeasurable
-                                        ? '#171717'
-                                        : isChecked
-                                          ? '#2563eb'
-                                          : '#262626',
-                                      color: !isMeasurable
-                                        ? '#525252'
-                                        : isChecked
-                                          ? '#ffffff'
-                                          : '#d4d4d4',
-                                      fontSize: 10,
-                                      fontWeight: isChecked ? 700 : 500,
-                                      cursor: !isMeasurable ? 'not-allowed' : 'pointer',
-                                      textAlign: 'center',
-                                    }}
-                                  >
-                                    {v.shortLabel}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          <label style={{ display: 'flex', flexDirection: 'column', gap: 2, color: '#a3a3a3', fontSize: 10 }}>
-                            <span>配合機能 (Fit Function)</span>
-                            <select
-                              value={ov.fit_function || 'AUTO'}
-                              onChange={(e) => updateOverride(it.intent_id, { fit_function: e.target.value })}
-                              style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '3px 5px' }}
-                            >
-                              <option value="AUTO">自動依幾何判斷</option>
-                              {Object.entries(analysis?.fit_options || {}).map(([fk, fv]) => (
-                                <option key={fk} value={fk}>
-                                  {fv}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-
-                        {/* Inline Tolerance Editor */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                          <Sliders size={11} color="#a3a3a3" />
-                          <select
-                            aria-label="公差模式"
-                            value={normalizeV3ToleranceMode(tolCfg?.mode)}
-                            onChange={(e) => {
-                              const mode = e.target.value;
-                              if (mode === 'NONE') {
-                                updateOverride(it.intent_id, { tolerance_config: { mode: 'NONE' } });
-                              } else if (mode === 'SYMMETRIC') {
-                                updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: 0.05 } });
-                              } else if (mode === 'BILATERAL') {
-                                updateOverride(it.intent_id, { tolerance_config: { mode: 'BILATERAL', upper_dev: 0.0, lower_dev: -0.05 } });
-                              } else if (mode === 'ISO_FIT') {
-                                updateOverride(it.intent_id, { tolerance_config: { mode: 'ISO_FIT', fit_class: 'H7' } });
-                              }
-                            }}
-                            style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 10, padding: '3px 5px' }}
-                          >
-                            <option value="NONE">一般公差</option>
-                            <option value="SYMMETRIC">對稱 (±)</option>
-                            <option value="BILATERAL">雙邊/單邊 (+ / -)</option>
-                            <option value="ISO_FIT">ISO 配合 (H7/g6)</option>
-                          </select>
-
-                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'SYMMETRIC' && (
-                            <input
-                              type="number"
-                              step="0.005"
-                              value={tolCfg?.dev ?? Math.abs(tolCfg?.upper_dev ?? 0.05)}
-                              onChange={(e) => updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: parseFloat(e.target.value) || 0 } })}
-                              style={{ width: 68, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
-                            />
-                          )}
-                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'BILATERAL' && (
-                            <>
-                              <input
-                                type="number"
-                                step="0.005"
-                                value={tolCfg?.upper_dev ?? 0}
-                                onChange={(e) =>
-                                  updateOverride(it.intent_id, {
-                                    tolerance_config: { ...tolCfg, mode: 'BILATERAL', upper_dev: parseFloat(e.target.value) || 0 },
-                                  })
-                                }
-                                title="上偏差 (mm)"
-                                style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#86efac', fontSize: 11, padding: '2px 5px' }}
-                              />
-                              <input
-                                type="number"
-                                step="0.005"
-                                value={tolCfg?.lower_dev ?? -0.05}
-                                onChange={(e) =>
-                                  updateOverride(it.intent_id, {
-                                    tolerance_config: { ...tolCfg, mode: 'BILATERAL', lower_dev: parseFloat(e.target.value) || 0 },
-                                  })
-                                }
-                                title="下偏差 (mm)"
-                                style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#fca5a5', fontSize: 11, padding: '2px 5px' }}
-                              />
-                            </>
-                          )}
-                          {normalizeV3ToleranceMode(tolCfg?.mode) === 'ISO_FIT' && (
-                            <input
-                              type="text"
-                              value={tolCfg?.fit_class || 'H7'}
-                              onChange={(e) =>
-                                updateOverride(it.intent_id, {
-                                  tolerance_config: { ...tolCfg, mode: 'ISO_FIT', fit_class: e.target.value.trim() },
-                                })
-                              }
-                              style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
-                            />
-                          )}
-                        </div>
-
-                        {/* Recommendation Reasoning + Reference Traceability */}
-                        {rec && (
-                          <div style={{ background: '#121212', border: '1px solid #262626', borderRadius: 3, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 10 }}>
-                              <span style={{ color: tierStyle.text, fontWeight: 600 }}>
-                                {tierLabel(rec.tier_level)} · 信心 {Math.round((rec.confidence || 0) * 100)}%
-                              </span>
-                              {isGeneralConfirmed && (
-                                <span
-                                  style={{
-                                    fontSize: 9,
-                                    padding: '1px 5px',
-                                    borderRadius: 3,
-                                    background: '#14291f',
-                                    border: '1px solid #15803d',
-                                    color: '#86efac',
-                                    fontWeight: 600,
-                                  }}
-                                >
-                                  一般公差 (原圖確認)
-                                </span>
-                              )}
-                            </div>
-                            {matchedRefDrawing && (
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#cbd5e1', background: '#171717', border: '1px solid #262626', borderRadius: 3, padding: '3px 6px' }}>
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  匹配原圖：<strong style={{ color: '#93c5fd', fontFamily: 'monospace' }}>{matchedRefDrawing}</strong>
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openRefPreviewModal({
-                                      title: matchedRefDrawing,
-                                      subtitle: isGeneralConfirmed
-                                        ? `${it.name} · 原圖確認一般公差`
-                                        : `${it.name} · 推薦公差 ${tolStr}`,
-                                      url: getV3ReferenceDrawingUrl(matchedRefDrawing, { source: 'company' }),
-                                    })
-                                  }
-                                  style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
-                                >
-                                  原圖
-                                </button>
-                              </div>
-                            )}
-                            <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{formatCadTokens(rec.reasoning)}</div>
-
-                            {rec.alternatives && rec.alternatives.length > 0 && (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                                {rec.alternatives.slice(0, 4).map((alt, idx) => (
-                                  <button
-                                    key={idx}
-                                    type="button"
-                                    onClick={() => updateOverride(it.intent_id, { tolerance_config: alt.tolerance_config })}
-                                    style={{
-                                      padding: '2px 6px',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 3,
+                                      padding: '3px 6px',
                                       background: '#262626',
                                       border: '1px solid #404040',
                                       borderRadius: 3,
@@ -5683,225 +4898,1121 @@ export function V3AagWorkbenchPanel({
                                       fontSize: 10,
                                       cursor: 'pointer',
                                     }}
+                                    title="檢視歷史參考圖面預覽"
                                   >
-                                    改用 {formatCadTokens(alt.tolerance_str)}
+                                    <Eye size={11} />
+                                    <span>{isCompany ? '原圖' : '預覽'}</span>
                                   </button>
-                                ))}
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isApplyingDrawing}
+                                  onClick={() => handleApplySimilarDrawing(sd)}
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                    padding: '3px 7px',
+                                    background: '#2563eb',
+                                    border: 'none',
+                                    borderRadius: 3,
+                                    color: '#ffffff',
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    cursor: isApplyingDrawing ? 'not-allowed' : 'pointer',
+                                  }}
+                                >
+                                  <Copy size={11} />
+                                  <span>{isApplyingDrawing ? '比對中...' : '套用規則'}</span>
+                                </button>
                               </div>
-                            )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  );
+                })()}
 
-                            {rec.reference_cases && rec.reference_cases.length > 0 && (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, borderTop: '1px solid #262626', paddingTop: 4 }}>
-                                <span style={{ fontSize: 10, color: '#737373' }}>歷史溯源案例：</span>
-                                {rec.reference_cases.slice(0, 3).map((rc, idx) => (
-                                  <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#d4d4d4' }}>
-                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                      {rc.drawing_ref || rc.part_name} · {rc.nominal_value}mm → <strong style={{ color: '#93c5fd' }}>{formatCadTokens(rc.tolerance_str)}</strong>
-                                    </span>
-                                    {rc.drawing_ref && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          openRefPreviewModal({
-                                            title: rc.drawing_ref || rc.part_name,
-                                            subtitle: `${rc.source} · 標稱 ${rc.nominal_value} mm · 公差 ${rc.tolerance_str}`,
-                                            url: getV3ReferenceDrawingUrl(rc.drawing_ref!, { source: 'company' }),
-                                          })
-                                        }
-                                        style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
-                                      >
-                                        原圖
-                                      </button>
-                                    )}
-                                  </div>
-                                ))}
-                              </div>
+                {/* Sheet View Set Control (GAP-15: Auto-Inherited + Manual 6-Face / Section Toggles) */}
+                <div
+                  style={{
+                    background: '#171717',
+                    border: '1px solid #262626',
+                    borderRadius: 4,
+                    padding: '7px 9px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
+                      <Layers size={12} color="#2563eb" />
+                      <span>視圖配置列</span>
+                      <span style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 400 }}>
+                        ({enabledViews.length} 視圖)
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                      {viewTopologyBadge && (
+                        <span
+                          style={{
+                            fontSize: 9,
+                            padding: '1px 6px',
+                            borderRadius: 3,
+                            background: '#172554',
+                            border: '1px solid #2563eb',
+                            color: '#93c5fd',
+                            fontWeight: 600,
+                          }}
+                        >
+                          {viewTopologyBadge}
+                        </span>
+                      )}
+                      {appliedGeneralTolTable && appliedGeneralTolTable.length > 0 && (
+                        <span
+                          title={appliedGeneralTolTable.map((r) => `${r.range_label}: ${r.tol_label}`).join(' | ')}
+                          style={{
+                            fontSize: 9,
+                            padding: '1px 6px',
+                            borderRadius: 3,
+                            background: '#14291f',
+                            border: '1px solid #16a34a',
+                            color: '#86efac',
+                            fontWeight: 600,
+                          }}
+                        >
+                          一般公差表 ({appliedGeneralTolTable.length} 階)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: 3 }}>
+                    {CANONICAL_VIEWS.map((v) => {
+                      const active = enabledViews.includes(v.id);
+                      const isLastActive = active && enabledViews.length <= 1;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          onClick={() => handleToggleSheetView(v.id)}
+                          disabled={isLastActive}
+                          title={isLastActive ? `${v.fullLabel}（至少須保留 1 個視圖）` : `切換${v.fullLabel}`}
+                          style={{
+                            padding: '4px 1px',
+                            borderRadius: 3,
+                            border: `1px solid ${active ? '#2563eb' : '#404040'}`,
+                            background: active ? '#2563eb' : '#262626',
+                            color: active ? '#ffffff' : '#a3a3a3',
+                            fontSize: 10,
+                            fontWeight: active ? 700 : 500,
+                            cursor: isLastActive ? 'not-allowed' : 'pointer',
+                            textAlign: 'center',
+                          }}
+                        >
+                          {v.buttonLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* V5.7 Surface Zones, Heatpipe Thermal Zones & Overlay Controls (Contextual — only shown when active/detected) */}
+                {(surfaceZones.length > 0 || heatpipeThermalZones || refDatumCount > 0 || refOverlayCircleCount > 0) && (
+                  <div
+                    style={{
+                      background: '#171717',
+                      border: '1px solid #262626',
+                      borderRadius: 4,
+                      padding: '6px 9px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowSurfaceZonesPanel((prev) => !prev)}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        padding: 0,
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
+                        {showSurfaceZonesPanel ? <ChevronDown size={13} color="#a3a3a3" /> : <ChevronRight size={13} color="#a3a3a3" />}
+                        <Layers size={12} color="#22c55e" />
+                        <span>表面區域／熱區與工藝覆蓋層 (V5.8)</span>
+                      </div>
+                      <span style={{ fontSize: 10, color: '#a3a3a3', fontFamily: 'monospace' }}>
+                        {surfaceZones.filter((z) => z.enabled).length}/{surfaceZones.length} 區
+                      </span>
+                    </button>
+                    {showSurfaceZonesPanel && (
+                      <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        {surfaceZones.map((z) => (
+                          <div
+                            key={z.zone_id}
+                            onMouseEnter={() => setHoveredZoneId(z.zone_id)}
+                            onMouseLeave={() => setHoveredZoneId(null)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 6,
+                              padding: '4px 6px',
+                              background: hoveredZoneId === z.zone_id ? '#262626' : '#1c1c1c',
+                              border: `1px solid ${z.enabled ? '#333333' : '#262626'}`,
+                              borderRadius: 3,
+                              fontSize: 11,
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={z.enabled}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setSurfaceZones((prev) =>
+                                  prev.map((item) => (item.zone_id === z.zone_id ? { ...item, enabled: checked } : item)),
+                                );
+                              }}
+                              style={{ cursor: 'pointer' }}
+                            />
+                            <span
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: 2,
+                                background: z.color_hex || '#22c55e',
+                                flexShrink: 0,
+                              }}
+                            />
+                            <input
+                              type="text"
+                              value={z.label}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSurfaceZones((prev) =>
+                                  prev.map((item) => (item.zone_id === z.zone_id ? { ...item, label: val } : item)),
+                                );
+                              }}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                background: 'transparent',
+                                border: 'none',
+                                color: z.enabled ? '#e5e5e5' : '#737373',
+                                fontSize: 11,
+                                outline: 'none',
+                              }}
+                            />
+                            <span style={{ fontSize: 9, color: '#a3a3a3', fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+                              {VIEW_SHORT_LABELS[z.view_type] || z.view_type}
+                            </span>
+                            {z.source_tier === 'TIER_4_USER_3D_PICK' && (
+                              <button
+                                type="button"
+                                title="移除自訂表面區域"
+                                onClick={() => setSurfaceZones((prev) => prev.filter((item) => item.zone_id !== z.zone_id))}
+                                style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 1 }}
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                        {heatpipeThermalZones && (
+                          <div
+                            style={{
+                              padding: '5px 6px',
+                              background: '#1c1c1c',
+                              border: '1px solid #333333',
+                              borderRadius: 3,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 4,
+                              fontSize: 10,
+                              color: '#d4d4d4',
+                            }}
+                          >
+                            <div style={{ fontWeight: 600, color: '#93c5fd' }}>
+                              熱管測試熱區 ({heatpipeThermalZones.zone_style === 'EN_HATCH' ? '英文斜線區' : '標準尺寸區'})
+                            </div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 4 }}>
+                              <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span style={{ color: '#a3a3a3' }}>加熱區 mm</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  placeholder={String(heatpipeThermalZones.heating_zone?.length_mm ?? '')}
+                                  value={thermalOverride.heating_len_mm ?? ''}
+                                  onChange={(e) => setThermalOverride((p) => ({ ...p, heating_len_mm: e.target.value }))}
+                                  style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                                />
+                              </label>
+                              <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span style={{ color: '#a3a3a3' }}>散熱區 mm</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  placeholder={String(heatpipeThermalZones.cooling_zone?.length_mm ?? '')}
+                                  value={thermalOverride.cooling_len_mm ?? ''}
+                                  onChange={(e) => setThermalOverride((p) => ({ ...p, cooling_len_mm: e.target.value }))}
+                                  style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                                />
+                              </label>
+                              <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                                <span style={{ color: '#a3a3a3' }}>瓦數 QIN</span>
+                                <input
+                                  type="text"
+                                  placeholder={heatpipeThermalZones.heating_zone?.qin_text || 'Power : 56W'}
+                                  value={thermalOverride.qin_text ?? ''}
+                                  onChange={(e) => setThermalOverride((p) => ({ ...p, qin_text: e.target.value }))}
+                                  style={{ background: '#171717', border: '1px solid #404040', borderRadius: 2, color: '#f5f5f5', padding: '2px 4px', fontSize: 10 }}
+                                />
+                              </label>
+                            </div>
+                          </div>
+                        )}
+                        {(refDatumCount > 0 || refOverlayCircleCount > 0) && (
+                          <div style={{ display: 'flex', gap: 10, fontSize: 10, color: '#d4d4d4', paddingTop: 2 }}>
+                            {refDatumCount > 0 && (
+                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={showDatumSymbols}
+                                  onChange={(e) => setShowDatumSymbols(e.target.checked)}
+                                />
+                                <span>ISO 5459 基準框 ({refDatumCount})</span>
+                              </label>
+                            )}
+                            {refOverlayCircleCount > 0 && (
+                              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                                <input
+                                  type="checkbox"
+                                  checked={showOverlayCircles}
+                                  onChange={(e) => setShowOverlayCircles(e.target.checked)}
+                                />
+                                <span>參考圓覆蓋層 ({refOverlayCircleCount})</span>
+                              </label>
                             )}
                           </div>
                         )}
                       </div>
                     )}
                   </div>
-                );
-              })
+                )}
+
+                {/* Applied Reference Unmatched Cases Notice (C2-2: UNMODELED_IN_3D Fillet Hints) */}
+                {appliedUnmatchedCases.length > 0 && (() => {
+                  const unmodeledCount = appliedUnmatchedCases.filter(
+                    (u) => u.reason_code === 'UNMODELED_IN_3D',
+                  ).length;
+                  return (
+                    <div
+                      style={{
+                        background: '#171717',
+                        border: `1px solid ${unmodeledCount > 0 ? '#78350f' : '#262626'}`,
+                        borderRadius: 4,
+                        padding: '6px 9px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setShowAppliedUnmatched((prev) => !prev)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          width: '100%',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontSize: 11,
+                            fontWeight: 600,
+                            color: unmodeledCount > 0 ? '#fcd34d' : '#d4d4d4',
+                            minWidth: 0,
+                          }}
+                        >
+                          {showAppliedUnmatched ? (
+                            <ChevronDown size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
+                          ) : (
+                            <ChevronRight size={13} color="#a3a3a3" style={{ flexShrink: 0 }} />
+                          )}
+                          {unmodeledCount > 0 ? (
+                            <AlertTriangle size={12} color="#f59e0b" style={{ flexShrink: 0 }} />
+                          ) : (
+                            <Info size={12} color="#93c5fd" style={{ flexShrink: 0 }} />
+                          )}
+                          <span>
+                            原圖未對應項目 ({appliedUnmatchedCases.length}) — 點擊檢視
+                            {unmodeledCount > 0 ? '（含 3D 未建模圓角提示）' : ''}
+                          </span>
+                        </div>
+                        {unmodeledCount > 0 && (
+                          <span
+                            style={{
+                              fontSize: 9,
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: '#2b2112',
+                              border: '1px solid #d97706',
+                              color: '#fcd34d',
+                              fontFamily: 'monospace',
+                              fontWeight: 700,
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                            }}
+                          >
+                            UNMODELED_IN_3D ({unmodeledCount})
+                          </span>
+                        )}
+                      </button>
+                      {showAppliedUnmatched && (
+                        <div
+                          style={{
+                            borderTop: '1px solid #262626',
+                            paddingTop: 6,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 4,
+                            maxHeight: 190,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          {appliedUnmatchedCases.map((u, idx) => (
+                            <UnmatchedCaseRow key={u.source_case_id || idx} item={u} />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* One-Click Tolerance Recommend Bar */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#d4d4d4', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={includeCompanyCases}
+                      onChange={(e) => setIncludeCompanyCases(e.target.checked)}
+                      style={{ accentColor: '#2563eb' }}
+                    />
+                    <span>結合公司歷史圖庫推薦（否則僅用個人／客戶記憶）</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleRecommendTolerances}
+                    disabled={isRecommending || allIntents.length === 0}
+                    title={activeReferenceDrawingFile ? `優先對齊參考原圖：${activeReferenceDrawingFile}` : '依幾何與歷史案例計算智慧公差推薦'}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '5px 10px',
+                      background: '#2563eb',
+                      border: 'none',
+                      borderRadius: 4,
+                      color: '#ffffff',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: isRecommending || allIntents.length === 0 ? 'not-allowed' : 'pointer',
+                      opacity: isRecommending || allIntents.length === 0 ? 0.6 : 1,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {isRecommending ? <Loader2 size={12} className="animate-spin" /> : <Cpu size={12} />}
+                    <span>{isRecommending ? '推薦計算中...' : '智慧公差推薦'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Filter & Search Bar */}
+              <div style={{ padding: '7px 12px', background: '#171717', borderBottom: '1px solid #262626', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ position: 'relative', flex: 1 }}>
+                    <Search size={12} color="#737373" style={{ position: 'absolute', left: 7, top: 7 }} />
+                    <input
+                      type="text"
+                      value={searchText}
+                      onChange={(e) => setSearchText(e.target.value)}
+                      placeholder="搜尋特徵名稱、角色或數值..."
+                      style={{ width: '100%', boxSizing: 'border-box', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '4px 8px 4px 24px' }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIntentIds(new Set(filteredIntents.map((i) => i.intent_id)))}
+                    style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
+                  >
+                    全選
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const core = new Set(
+                        allIntents
+                          .filter((i) => i.default_selected || i.selection_reason?.auto_selected)
+                          .map((i) => i.intent_id),
+                      );
+                      setSelectedIntentIds(core);
+                    }}
+                    style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#d4d4d4', fontSize: 10, cursor: 'pointer' }}
+                  >
+                    預設核心
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIntentIds(new Set())}
+                    style={{ padding: '4px 7px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#a3a3a3', fontSize: 10, cursor: 'pointer' }}
+                  >
+                    清空
+                  </button>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                  {FILTER_TABS.map(([id, lbl]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setListFilter(id)}
+                      style={{
+                        padding: '2px 7px',
+                        fontSize: 10,
+                        borderRadius: 3,
+                        border: `1px solid ${listFilter === id ? '#2563eb' : '#333333'}`,
+                        background: listFilter === id ? '#1e3a8a' : '#262626',
+                        color: listFilter === id ? '#ffffff' : '#a3a3a3',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Intents List */}
+              <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {isLoadingAnalysis ? (
+                  <div style={{ padding: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#a3a3a3', fontSize: 12 }}>
+                    <Loader2 size={16} className="animate-spin" color="#2563eb" />
+                    <span>正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...</span>
+                  </div>
+                ) : filteredIntents.length === 0 ? (
+                  <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
+                    沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。
+                  </div>
+                ) : (
+                  filteredIntents.map((it) => {
+                    const isSel = selectedIntentIds.has(it.intent_id);
+                    const isHov = hoveredIntentId === it.intent_id;
+                    const isExp = expandedIntentIds.has(it.intent_id);
+                    const ov = overrides[it.intent_id] || {};
+                    const availViews = getAvailableViewsForIntent(it);
+                    const activeViews = getSelectedViewsForIntent(it, ov);
+                    const viewSummaryLabel = activeViews
+                      .map((v) => VIEW_SHORT_LABELS[v] || v.toUpperCase())
+                      .join('+');
+                    const cpkBadgeText = ov.cpk_symbol || (ov.is_critical_cpk ? 'CPK' : null);
+                    const rec = recommendations[it.intent_id];
+                    const tolCfg = ov.tolerance_config || rec?.tolerance_config;
+                    const tolStr = formatV3Tolerance(tolCfg);
+                    const isGeneralConfirmed =
+                      Boolean(rec?.is_general_tolerance_confirmed) &&
+                      (!tolCfg || !tolCfg.mode || tolCfg.mode === 'NONE');
+                    const matchedRefDrawing = rec?.matched_reference_drawing;
+                    const badgeTolText = isGeneralConfirmed ? '一般公差 (原圖確認)' : tolStr;
+                    const tierStyle = isGeneralConfirmed
+                      ? { bg: '#14291f', border: '#15803d', text: '#86efac' }
+                      : TIER_COLORS[rec?.tier_level || 'TIER_5_GENERAL'] || TIER_COLORS.TIER_5_GENERAL;
+                    const badgeTooltip = [
+                      isGeneralConfirmed ? '一般公差 (原圖確認)' : null,
+                      matchedRefDrawing ? `匹配原圖：${matchedRefDrawing}` : null,
+                      rec?.reasoning || '點擊展開調整公差',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <div
+                        key={it.intent_id}
+                        onMouseEnter={() => setHoveredIntentId(it.intent_id)}
+                        onMouseLeave={() => setHoveredIntentId(null)}
+                        style={{
+                          background: isHov ? '#202633' : isSel ? '#171d29' : '#171717',
+                          border: `1px solid ${isHov ? '#fbbf24' : isSel ? '#2563eb' : '#262626'}`,
+                          borderRadius: 4,
+                          padding: '7px 9px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 5,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                          <input
+                            type="checkbox"
+                            checked={isSel}
+                            onChange={() => handleToggleIntent(it.intent_id)}
+                            style={{ accentColor: '#2563eb', cursor: 'pointer', flexShrink: 0 }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>{formatCadTokens(it.name)}</span>
+                              <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#93c5fd', fontWeight: 600 }}>
+                                {formatCadTokens(it.default_prefix)}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
+                              </span>
+                              {cpkBadgeText && (
+                                <span
+                                  title="關鍵管控尺寸 (CPK / FAI)"
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#2b2112',
+                                    border: '1px solid #d97706',
+                                    color: '#fde047',
+                                    fontFamily: 'monospace',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {cpkBadgeText}
+                                </span>
+                              )}
+                              <span
+                                title={`標註視向：${activeViews.map((v) => CANONICAL_VIEWS.find((c) => c.id === v)?.fullLabel || v).join('、')}`}
+                                style={{
+                                  fontSize: 9,
+                                  padding: '1px 5px',
+                                  borderRadius: 3,
+                                  background: '#1f2937',
+                                  border: '1px solid #334155',
+                                  color: '#cbd5e1',
+                                  fontWeight: 600,
+                                }}
+                              >
+                                {viewSummaryLabel}
+                              </span>
+                              {it.selection_reason?.badge && (
+                                <span
+                                  title={it.selection_reason.detail}
+                                  style={{ fontSize: 9, padding: '1px 5px', borderRadius: 3, background: '#262626', border: '1px solid #404040', color: '#cbd5e1' }}
+                                >
+                                  {it.selection_reason.badge}
+                                </span>
+                              )}
+                              {it.source_layer === 'USER_FACE_PICK' && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveDemoRule(it)}
+                                  title="記住這組面的拓樸關係，以後類似零件自動出現"
+                                  style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                    padding: '1px 5px',
+                                    background: '#164e63',
+                                    border: '1px solid #0891b2',
+                                    borderRadius: 3,
+                                    color: '#cffafe',
+                                    fontSize: 9,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  <Save size={9} />
+                                  <span>存為示範規則</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <span
+                            style={{
+                              fontSize: 10,
+                              padding: '2px 6px',
+                              borderRadius: 3,
+                              background: tierStyle.bg,
+                              border: `1px solid ${tierStyle.border}`,
+                              color: tierStyle.text,
+                              fontFamily: 'monospace',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={badgeTooltip}
+                          >
+                            {badgeTolText}
+                          </span>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedIntentIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(it.intent_id)) next.delete(it.intent_id);
+                                else next.add(it.intent_id);
+                                return next;
+                              })
+                            }
+                            style={{ background: 'none', border: 'none', color: '#a3a3a3', cursor: 'pointer', padding: 2 }}
+                            title="展開公差與視圖設定"
+                          >
+                            {isExp ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                        </div>
+
+                        {isExp && (
+                          <div style={{ borderTop: '1px solid #262626', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 11 }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              {/* Per-Feature Multi-View Direction Chips (GAP-17) */}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 10, color: '#a3a3a3' }}>
+                                  <span>標註視向（可多選，停用視向表示此視向不可量測）</span>
+                                  <span style={{ fontFamily: 'monospace', color: '#93c5fd' }}>{viewSummaryLabel}</span>
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 4 }}>
+                                  {CANONICAL_VIEWS.map((v) => {
+                                    const isMeasurable = availViews.includes(v.id);
+                                    const isChecked = activeViews.includes(v.id);
+                                    const isOnlyActive = isChecked && activeViews.length <= 1;
+                                    return (
+                                      <button
+                                        key={v.id}
+                                        type="button"
+                                        disabled={!isMeasurable}
+                                        onClick={() => handleToggleIntentViewChip(it, v.id)}
+                                        title={
+                                          !isMeasurable
+                                            ? '此視向不可量測'
+                                            : isOnlyActive
+                                              ? `${v.fullLabel}（已選取，至少保留 1 個視向）`
+                                              : `${v.fullLabel}（點擊${isChecked ? '移除' : '加入'}此視向標註）`
+                                        }
+                                        style={{
+                                          padding: '3px 0',
+                                          borderRadius: 3,
+                                          border: `1px solid ${!isMeasurable
+                                            ? '#262626'
+                                            : isChecked
+                                              ? '#2563eb'
+                                              : '#404040'
+                                            }`,
+                                          background: !isMeasurable
+                                            ? '#171717'
+                                            : isChecked
+                                              ? '#2563eb'
+                                              : '#262626',
+                                          color: !isMeasurable
+                                            ? '#525252'
+                                            : isChecked
+                                              ? '#ffffff'
+                                              : '#d4d4d4',
+                                          fontSize: 10,
+                                          fontWeight: isChecked ? 700 : 500,
+                                          cursor: !isMeasurable ? 'not-allowed' : 'pointer',
+                                          textAlign: 'center',
+                                        }}
+                                      >
+                                        {v.shortLabel}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+
+                              <label style={{ display: 'flex', flexDirection: 'column', gap: 2, color: '#a3a3a3', fontSize: 10 }}>
+                                <span>配合機能 (Fit Function)</span>
+                                <select
+                                  value={ov.fit_function || 'AUTO'}
+                                  onChange={(e) => updateOverride(it.intent_id, { fit_function: e.target.value })}
+                                  style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '3px 5px' }}
+                                >
+                                  <option value="AUTO">自動依幾何判斷</option>
+                                  {Object.entries(analysis?.fit_options || {}).map(([fk, fv]) => (
+                                    <option key={fk} value={fk}>
+                                      {fv}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+
+                            {/* Inline Tolerance Editor */}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <Sliders size={11} color="#a3a3a3" />
+                              <select
+                                aria-label="公差模式"
+                                value={normalizeV3ToleranceMode(tolCfg?.mode)}
+                                onChange={(e) => {
+                                  const mode = e.target.value;
+                                  if (mode === 'NONE') {
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'NONE' } });
+                                  } else if (mode === 'SYMMETRIC') {
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: 0.05 } });
+                                  } else if (mode === 'BILATERAL') {
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'BILATERAL', upper_dev: 0.0, lower_dev: -0.05 } });
+                                  } else if (mode === 'ISO_FIT') {
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'ISO_FIT', fit_class: 'H7' } });
+                                  }
+                                }}
+                                style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 10, padding: '3px 5px' }}
+                              >
+                                <option value="NONE">一般公差</option>
+                                <option value="SYMMETRIC">對稱 (±)</option>
+                                <option value="BILATERAL">雙邊/單邊 (+ / -)</option>
+                                <option value="ISO_FIT">ISO 配合 (H7/g6)</option>
+                              </select>
+
+                              {normalizeV3ToleranceMode(tolCfg?.mode) === 'SYMMETRIC' && (
+                                <input
+                                  type="number"
+                                  step="0.005"
+                                  value={tolCfg?.dev ?? Math.abs(tolCfg?.upper_dev ?? 0.05)}
+                                  onChange={(e) => updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: parseFloat(e.target.value) || 0 } })}
+                                  style={{ width: 68, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
+                                />
+                              )}
+                              {normalizeV3ToleranceMode(tolCfg?.mode) === 'BILATERAL' && (
+                                <>
+                                  <input
+                                    type="number"
+                                    step="0.005"
+                                    value={tolCfg?.upper_dev ?? 0}
+                                    onChange={(e) =>
+                                      updateOverride(it.intent_id, {
+                                        tolerance_config: { ...tolCfg, mode: 'BILATERAL', upper_dev: parseFloat(e.target.value) || 0 },
+                                      })
+                                    }
+                                    title="上偏差 (mm)"
+                                    style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#86efac', fontSize: 11, padding: '2px 5px' }}
+                                  />
+                                  <input
+                                    type="number"
+                                    step="0.005"
+                                    value={tolCfg?.lower_dev ?? -0.05}
+                                    onChange={(e) =>
+                                      updateOverride(it.intent_id, {
+                                        tolerance_config: { ...tolCfg, mode: 'BILATERAL', lower_dev: parseFloat(e.target.value) || 0 },
+                                      })
+                                    }
+                                    title="下偏差 (mm)"
+                                    style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#fca5a5', fontSize: 11, padding: '2px 5px' }}
+                                  />
+                                </>
+                              )}
+                              {normalizeV3ToleranceMode(tolCfg?.mode) === 'ISO_FIT' && (
+                                <input
+                                  type="text"
+                                  value={tolCfg?.fit_class || 'H7'}
+                                  onChange={(e) =>
+                                    updateOverride(it.intent_id, {
+                                      tolerance_config: { ...tolCfg, mode: 'ISO_FIT', fit_class: e.target.value.trim() },
+                                    })
+                                  }
+                                  style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
+                                />
+                              )}
+                            </div>
+
+                            {/* Recommendation Reasoning + Reference Traceability */}
+                            {rec && (
+                              <div style={{ background: '#121212', border: '1px solid #262626', borderRadius: 3, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap', fontSize: 10 }}>
+                                  <span style={{ color: tierStyle.text, fontWeight: 600 }}>
+                                    {tierLabel(rec.tier_level)} · 信心 {Math.round((rec.confidence || 0) * 100)}%
+                                  </span>
+                                  {isGeneralConfirmed && (
+                                    <span
+                                      style={{
+                                        fontSize: 9,
+                                        padding: '1px 5px',
+                                        borderRadius: 3,
+                                        background: '#14291f',
+                                        border: '1px solid #15803d',
+                                        color: '#86efac',
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      一般公差 (原圖確認)
+                                    </span>
+                                  )}
+                                </div>
+                                {matchedRefDrawing && (
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#cbd5e1', background: '#171717', border: '1px solid #262626', borderRadius: 3, padding: '3px 6px' }}>
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      匹配原圖：<strong style={{ color: '#93c5fd', fontFamily: 'monospace' }}>{matchedRefDrawing}</strong>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openRefPreviewModal({
+                                          title: matchedRefDrawing,
+                                          subtitle: isGeneralConfirmed
+                                            ? `${it.name} · 原圖確認一般公差`
+                                            : `${it.name} · 推薦公差 ${tolStr}`,
+                                          url: getV3ReferenceDrawingUrl(matchedRefDrawing, { source: 'company' }),
+                                        })
+                                      }
+                                      style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
+                                    >
+                                      原圖
+                                    </button>
+                                  </div>
+                                )}
+                                <div style={{ fontSize: 10, color: '#a3a3a3', lineHeight: 1.45 }}>{formatCadTokens(rec.reasoning)}</div>
+
+                                {rec.alternatives && rec.alternatives.length > 0 && (
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                                    {rec.alternatives.slice(0, 4).map((alt, idx) => (
+                                      <button
+                                        key={idx}
+                                        type="button"
+                                        onClick={() => updateOverride(it.intent_id, { tolerance_config: alt.tolerance_config })}
+                                        style={{
+                                          padding: '2px 6px',
+                                          background: '#262626',
+                                          border: '1px solid #404040',
+                                          borderRadius: 3,
+                                          color: '#d4d4d4',
+                                          fontSize: 10,
+                                          cursor: 'pointer',
+                                        }}
+                                      >
+                                        改用 {formatCadTokens(alt.tolerance_str)}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {rec.reference_cases && rec.reference_cases.length > 0 && (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, borderTop: '1px solid #262626', paddingTop: 4 }}>
+                                    <span style={{ fontSize: 10, color: '#737373' }}>歷史溯源案例：</span>
+                                    {rec.reference_cases.slice(0, 3).map((rc, idx) => (
+                                      <div key={idx} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 10, color: '#d4d4d4' }}>
+                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                          {rc.drawing_ref || rc.part_name} · {rc.nominal_value}mm → <strong style={{ color: '#93c5fd' }}>{formatCadTokens(rc.tolerance_str)}</strong>
+                                        </span>
+                                        {rc.drawing_ref && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              openRefPreviewModal({
+                                                title: rc.drawing_ref || rc.part_name,
+                                                subtitle: `${rc.source} · 標稱 ${rc.nominal_value} mm · 公差 ${rc.tolerance_str}`,
+                                                url: getV3ReferenceDrawingUrl(rc.drawing_ref!, { source: 'company' }),
+                                              })
+                                            }
+                                            style={{ padding: '1px 5px', background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#93c5fd', fontSize: 9, cursor: 'pointer', flexShrink: 0 }}
+                                          >
+                                            原圖
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            {/* TAB 2 & TAB 3: V4 4-Tier Engineering Notes & 4-Status Derived Materials Panel (Mounted only once analysis matches active part to guarantee 0 stale-key cache misses) */}
+            {currentPartAnalysis && (
+              <div style={{ display: rightTab === 'dimensions' ? 'none' : 'flex', flexDirection: 'column', flex: 1 }}>
+                <V4NotesAndDerivedPanel
+                  key={`${modelId}:${partId}`}
+                  modelId={modelId}
+                  partId={partId}
+                  partName={partName}
+                  partFamily={currentPartAnalysis.classification?.part_family}
+                  materialProcess={materialProcess}
+                  referenceDrawingFile={appliedRefDrawing?.drawing_file || null}
+                  similarDrawings={currentPartAnalysis.similar_drawings || []}
+                  partBboxMm={currentPartAnalysis.aag_summary?.size || null}
+                  selectedTolerances={selectedTolerancesForV4}
+                  appliedDrawingNotes={appliedDrawingNotes}
+                  onApplyDrawingNotes={setAppliedDrawingNotes}
+                  onOpenDrawingPreview={openRefPreviewModal}
+                  onToast={showToast}
+                  activeSection={rightTab === 'derived' ? 'derived' : 'notes'}
+                  onSummaryChange={setV4Summary}
+                  referenceProcessCallouts={appliedProcessCallouts}
+                  approvedProcessCalloutKeys={approvedProcessCalloutKeys}
+                  onToggleProcessCallout={handleToggleProcessCallout}
+                  onSetAllProcessCallouts={handleSetAllProcessCallouts}
+                />
+              </div>
             )}
           </div>
-          </div>
 
-          {/* TAB 2 & TAB 3: V4 4-Tier Engineering Notes & 4-Status Derived Materials Panel (Mounted only once analysis matches active part to guarantee 0 stale-key cache misses) */}
-          {currentPartAnalysis && (
-            <div style={{ display: rightTab === 'dimensions' ? 'none' : 'flex', flexDirection: 'column', flex: 1 }}>
-              <V4NotesAndDerivedPanel
-                key={`${modelId}:${partId}`}
-                modelId={modelId}
-                partId={partId}
-                partName={partName}
-                partFamily={currentPartAnalysis.classification?.part_family}
-                materialProcess={materialProcess}
-                referenceDrawingFile={appliedRefDrawing?.drawing_file || null}
-                similarDrawings={currentPartAnalysis.similar_drawings || []}
-                partBboxMm={currentPartAnalysis.aag_summary?.size || null}
-                selectedTolerances={selectedTolerancesForV4}
-                appliedDrawingNotes={appliedDrawingNotes}
-                onApplyDrawingNotes={setAppliedDrawingNotes}
-                onOpenDrawingPreview={openRefPreviewModal}
-                onToast={showToast}
-                activeSection={rightTab === 'derived' ? 'derived' : 'notes'}
-                onSummaryChange={setV4Summary}
-                referenceProcessCallouts={appliedProcessCallouts}
-                approvedProcessCalloutKeys={approvedProcessCalloutKeys}
-                onToggleProcessCallout={handleToggleProcessCallout}
-                onSetAllProcessCallouts={handleSetAllProcessCallouts}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Sticky Footer Render Controls (Pinned across all 3 tabs) */}
-        <div style={{ borderTop: '1px solid #262626', background: '#171717', padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 7, flexShrink: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', color: '#cbd5e1' }}>
-              <span>
-                啟用視圖：
-                <strong style={{ color: '#93c5fd', fontFamily: 'monospace' }}>
-                  {enabledViews.map((v) => VIEW_SHORT_LABELS[v] || v.toUpperCase()).join(' / ')}
-                </strong>
-              </span>
-              {totalIncludedNotesBadge > 0 && (
-                <span style={{ color: '#86efac', whiteSpace: 'nowrap' }}>
-                  · 註記 {totalIncludedNotesBadge} 條
+          {/* Sticky Footer Render Controls (Pinned across all 3 tabs) */}
+          <div style={{ borderTop: '1px solid #262626', background: '#171717', padding: '9px 12px', display: 'flex', flexDirection: 'column', gap: 7, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', fontSize: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', color: '#cbd5e1' }}>
+                <span>
+                  啟用視圖：
+                  <strong style={{ color: '#93c5fd', fontFamily: 'monospace' }}>
+                    {enabledViews.map((v) => VIEW_SHORT_LABELS[v] || v.toUpperCase()).join(' / ')}
+                  </strong>
                 </span>
-              )}
-              {appliedGeneralTolTable && appliedGeneralTolTable.length > 0 && (
-                <span style={{ color: '#93c5fd', whiteSpace: 'nowrap' }}>
-                  · 公差表 {appliedGeneralTolTable.length} 階
-                </span>
-              )}
-            </div>
+                {totalIncludedNotesBadge > 0 && (
+                  <span style={{ color: '#86efac', whiteSpace: 'nowrap' }}>
+                    · 註記 {totalIncludedNotesBadge} 條
+                  </span>
+                )}
+                {appliedGeneralTolTable && appliedGeneralTolTable.length > 0 && (
+                  <span style={{ color: '#93c5fd', whiteSpace: 'nowrap' }}>
+                    · 公差表 {appliedGeneralTolTable.length} 階
+                  </span>
+                )}
+              </div>
 
-            {/* Compact Dark / Light Render Theme Selector */}
-            <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden', flexShrink: 0 }}>
-              <button
-                type="button"
-                onClick={() => setRenderTheme('dark')}
-                title="預設 CAD 深色預覽主題"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  padding: '2px 6px',
-                  border: 'none',
-                  background: renderTheme === 'dark' ? '#2563eb' : '#262626',
-                  color: renderTheme === 'dark' ? '#ffffff' : '#a3a3a3',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <Moon size={10} />
-                <span>深色</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRenderTheme('light')}
-                title="切換淺色列印預覽主題"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  padding: '2px 6px',
-                  border: 'none',
-                  borderLeft: '1px solid #404040',
-                  background: renderTheme === 'light' ? '#2563eb' : '#262626',
-                  color: renderTheme === 'light' ? '#ffffff' : '#a3a3a3',
-                  fontSize: 10,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                }}
-              >
-                <Sun size={10} />
-                <span>淺色</span>
-              </button>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: '#d4d4d4' }}>
-            <label
-              style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
-              title={formatSectionReason(analysis?.recommended_section_reason) || '切換是否生成剖面視圖 SECTION A-A'}
-            >
-              <input
-                type="checkbox"
-                checked={enabledViews.includes('section')}
-                onChange={() => handleToggleSheetView('section')}
-                style={{ accentColor: '#2563eb' }}
-              />
-              <span>含剖面視圖</span>
-              {analysis?.recommended_section_reason && (
-                <span
-                  title={formatSectionReason(analysis.recommended_section_reason)}
+              {/* Compact Dark / Light Render Theme Selector */}
+              <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={() => setRenderTheme('dark')}
+                  title="預設 CAD 深色預覽主題"
                   style={{
-                    display: 'inline-flex',
+                    display: 'flex',
                     alignItems: 'center',
                     gap: 3,
-                    fontSize: 9,
-                    padding: '1px 5px',
-                    borderRadius: 3,
-                    background: analysis.recommended_include_section ? '#172554' : '#262626',
-                    border: `1px solid ${analysis.recommended_include_section ? '#2563eb' : '#404040'}`,
-                    color: analysis.recommended_include_section ? '#93c5fd' : '#a3a3a3',
+                    padding: '2px 6px',
+                    border: 'none',
+                    background: renderTheme === 'dark' ? '#2563eb' : '#262626',
+                    color: renderTheme === 'dark' ? '#ffffff' : '#a3a3a3',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
                   }}
                 >
-                  <Info size={9} />
-                  <span>{analysis.recommended_include_section ? '幾何建議開啟' : '幾何建議關閉'}</span>
-                </span>
-              )}
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-              <input type="checkbox" checked={simplifiedViews} onChange={(e) => setSimplifiedViews(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>精簡視圖</span>
-            </label>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#a3a3a3' }}>
-              <input type="checkbox" checked={forceRerender} onChange={(e) => setForceRerender(e.target.checked)} style={{ accentColor: '#2563eb' }} />
-              <span>強制重算（略過歷史快取）</span>
-            </label>
-          </div>
-          {analysis?.recommended_section_reason && (
-            <div style={{ fontSize: 10, color: '#a3a3a3', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span>剖面判定：{formatSectionReason(analysis.recommended_section_reason)}</span>
+                  <Moon size={10} />
+                  <span>深色</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRenderTheme('light')}
+                  title="切換淺色列印預覽主題"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '2px 6px',
+                    border: 'none',
+                    borderLeft: '1px solid #404040',
+                    background: renderTheme === 'light' ? '#2563eb' : '#262626',
+                    color: renderTheme === 'light' ? '#ffffff' : '#a3a3a3',
+                    fontSize: 10,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Sun size={10} />
+                  <span>淺色</span>
+                </button>
+              </div>
             </div>
-          )}
 
-          <button
-            type="button"
-            disabled={isRendering || selectedIntentIds.size === 0}
-            onClick={handleRender}
-            style={{
-              width: '100%',
-              padding: '9px 14px',
-              background: isRendering || selectedIntentIds.size === 0 ? '#262626' : '#2563eb',
-              color: isRendering || selectedIntentIds.size === 0 ? '#737373' : '#ffffff',
-              border: 'none',
-              borderRadius: 4,
-              fontSize: 13,
-              fontWeight: 600,
-              cursor: isRendering || selectedIntentIds.size === 0 ? 'not-allowed' : 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 6,
-            }}
-          >
-            {isRendering ? <Loader2 size={15} className="animate-spin" /> : <FileOutput size={15} />}
-            <span>
-              {isRendering
-                ? (activeQueueJob && activeQueueJob.queue_position > 0
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', fontSize: 11, color: '#d4d4d4' }}>
+              <label
+                style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+                title={formatSectionReason(analysis?.recommended_section_reason) || '切換是否生成剖面視圖 SECTION A-A'}
+              >
+                <input
+                  type="checkbox"
+                  checked={enabledViews.includes('section')}
+                  onChange={() => handleToggleSheetView('section')}
+                  style={{ accentColor: '#2563eb' }}
+                />
+                <span>含剖面視圖</span>
+                {analysis?.recommended_section_reason && (
+                  <span
+                    title={formatSectionReason(analysis.recommended_section_reason)}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      fontSize: 9,
+                      padding: '1px 5px',
+                      borderRadius: 3,
+                      background: analysis.recommended_include_section ? '#172554' : '#262626',
+                      border: `1px solid ${analysis.recommended_include_section ? '#2563eb' : '#404040'}`,
+                      color: analysis.recommended_include_section ? '#93c5fd' : '#a3a3a3',
+                    }}
+                  >
+                    <Info size={9} />
+                    <span>{analysis.recommended_include_section ? '幾何建議開啟' : '幾何建議關閉'}</span>
+                  </span>
+                )}
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                <input type="checkbox" checked={simplifiedViews} onChange={(e) => setSimplifiedViews(e.target.checked)} style={{ accentColor: '#2563eb' }} />
+                <span>精簡視圖</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer', color: '#a3a3a3' }}>
+                <input type="checkbox" checked={forceRerender} onChange={(e) => setForceRerender(e.target.checked)} style={{ accentColor: '#2563eb' }} />
+                <span>強制重算（略過歷史快取）</span>
+              </label>
+            </div>
+            {analysis?.recommended_section_reason && (
+              <div style={{ fontSize: 10, color: '#a3a3a3', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>剖面判定：{formatSectionReason(analysis.recommended_section_reason)}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={isRendering || selectedIntentIds.size === 0}
+              onClick={handleRender}
+              style={{
+                width: '100%',
+                padding: '9px 14px',
+                background: isRendering || selectedIntentIds.size === 0 ? '#262626' : '#2563eb',
+                color: isRendering || selectedIntentIds.size === 0 ? '#737373' : '#ffffff',
+                border: 'none',
+                borderRadius: 4,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: isRendering || selectedIntentIds.size === 0 ? 'not-allowed' : 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              {isRendering ? <Loader2 size={15} className="animate-spin" /> : <FileOutput size={15} />}
+              <span>
+                {isRendering
+                  ? (activeQueueJob && activeQueueJob.queue_position > 0
                     ? `排隊等待算力中（第 ${activeQueueJob.queue_position} 位 / 共 ${activeQueueJob.queue_length} 筆）...`
                     : 'V5.8 AAG 正在生成 1:1 工程圖並執行 14-Gate 稽核...')
-                : `生成 V5.8 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
-            </span>
-          </button>
-        </div>
+                  : `生成 V5.8 工程圖（已選 ${selectedIntentIds.size} 項特徵）`}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -6079,11 +6190,11 @@ export function V3AagWorkbenchPanel({
                       setPreviewRefModal((prev) =>
                         prev && prev.altUrl
                           ? {
-                              ...prev,
-                              url: prev.altUrl,
-                              altUrl: prev.url,
-                              altLabel: prev.altLabel === '切換看公司原圖' ? '切換看個人 V3 歸檔圖' : '切換看公司原圖',
-                            }
+                            ...prev,
+                            url: prev.altUrl,
+                            altUrl: prev.url,
+                            altLabel: prev.altLabel === '切換看公司原圖' ? '切換看個人 V3 歸檔圖' : '切換看公司原圖',
+                          }
                           : prev,
                       );
                     }}
@@ -6219,8 +6330,8 @@ export function V3AagWorkbenchPanel({
                 const modalMatched = getMatchedItemsFromPreview(companyApplyModal.preview);
                 const modalRecViews = sortCanonicalViews(
                   companyApplyModal.preview.recommended_views ||
-                    companyApplyModal.preview.reference_view_topology?.views ||
-                    [],
+                  companyApplyModal.preview.reference_view_topology?.views ||
+                  [],
                 );
                 const modalCallouts = normalizeProcessCallouts(companyApplyModal.preview.process_callouts);
                 const modalTolRows = companyApplyModal.preview.general_tolerance_table || [];
