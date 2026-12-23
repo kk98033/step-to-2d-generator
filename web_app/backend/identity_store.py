@@ -1815,6 +1815,91 @@ class IdentityStore:
             "stress_source_run_id": current.get("stress_source_run_id"),
         }
 
+    def db_backup_settings(self) -> Dict[str, Any]:
+        defaults: Dict[str, Any] = {
+            "enabled": True,
+            "hourly_enabled": True,
+            "hourly_minute": 5,
+            "keep_hourly": 48,
+            "daily_enabled": True,
+            "daily_hour": 3,
+            "daily_minute": 15,
+            "keep_daily": 30,
+            "include_historical_daily": True,
+            "compress_historical": True,
+            "mirror_saved_renders": True,
+            "dr_enabled": True,
+            "keep_dr": 7,
+        }
+        with self.engine.connect() as conn:
+            raw = conn.execute(select(system_settings.c.value_json).where(
+                system_settings.c.key == "db_backup_settings"
+            )).scalar_one_or_none()
+        loaded = _load_json(raw, {})
+        if not isinstance(loaded, dict):
+            return defaults
+        out = dict(defaults)
+        for k in ("enabled", "hourly_enabled", "daily_enabled", "include_historical_daily", "compress_historical", "mirror_saved_renders", "dr_enabled"):
+            if k in loaded:
+                out[k] = bool(loaded[k])
+        for k, lo, hi in [
+            ("hourly_minute", 0, 59),
+            ("keep_hourly", 1, 720),
+            ("daily_hour", 0, 23),
+            ("daily_minute", 0, 59),
+            ("keep_daily", 1, 365),
+            ("keep_dr", 1, 90),
+        ]:
+            if k in loaded:
+                try:
+                    out[k] = max(lo, min(hi, int(loaded[k])))
+                except (TypeError, ValueError):
+                    pass
+        return out
+
+    def set_db_backup_settings(self, payload: Dict[str, Any], actor_user_id: str) -> Dict[str, Any]:
+        current = self.db_backup_settings()
+        updated = dict(current)
+        for k in ("enabled", "hourly_enabled", "daily_enabled", "include_historical_daily", "compress_historical", "mirror_saved_renders", "dr_enabled"):
+            if k in payload and payload[k] is not None:
+                updated[k] = bool(payload[k])
+        for k, lo, hi in [
+            ("hourly_minute", 0, 59),
+            ("keep_hourly", 1, 720),
+            ("daily_hour", 0, 23),
+            ("daily_minute", 0, 59),
+            ("keep_daily", 1, 365),
+            ("keep_dr", 1, 90),
+        ]:
+            if k in payload and payload[k] is not None:
+                try:
+                    v = int(payload[k])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{k} must be an integer") from exc
+                if not lo <= v <= hi:
+                    raise ValueError(f"{k} must be between {lo} and {hi}")
+                updated[k] = v
+        now = _utcnow()
+        with self.engine.begin() as conn:
+            existing = conn.execute(select(system_settings.c.key).where(
+                system_settings.c.key == "db_backup_settings"
+            )).first()
+            values = {
+                "value_json": _json(updated),
+                "updated_by_user_id": actor_user_id,
+                "updated_at": now,
+            }
+            if existing:
+                conn.execute(update(system_settings).where(
+                    system_settings.c.key == "db_backup_settings"
+                ).values(**values))
+            else:
+                conn.execute(insert(system_settings).values(
+                    key="db_backup_settings", **values
+                ))
+            self._audit_conn(conn, actor_user_id, "DB_BACKUP_SETTINGS_UPDATED", "SYSTEM", None, updated)
+        return updated
+
     def _trash_conn(
         self,
         conn: Any,

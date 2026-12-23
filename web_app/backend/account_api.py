@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -175,6 +176,8 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                 "/api/admin/v3-kb/ingest": "V3_KB_BATCH_INGESTED",
                 "/api/admin/stress-tests": "STRESS_TEST_STARTED",
                 "/api/admin/stress-tests/auto-safe": "STRESS_TEST_STARTED",
+                "/api/admin/backups/settings": "DB_BACKUP_SETTINGS_UPDATED",
+                "/api/admin/backups/run": "DB_BACKUP_MANUAL_TRIGGERED",
                 "/api/v4/notes/generate": "V4_NOTES_GENERATED",
                 "/api/v4/derived-materials/generate": "V4_DERIVED_MATERIALS_GENERATED",
             }
@@ -1082,6 +1085,68 @@ def admin_set_cad_concurrency(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"status": "ok", **settings}
+
+
+@router.get("/admin/backups")
+def admin_get_backups(admin: CurrentUser = Depends(require_admin)):
+    from web_app.backend.db_backup_manager import get_backup_overview
+
+    return get_backup_overview(store)
+
+
+@router.put("/admin/backups/settings")
+def admin_update_backup_settings(
+    payload: Dict[str, Any] = Body(...),
+    admin: CurrentUser = Depends(require_admin),
+):
+    from web_app.backend.db_backup_manager import get_backup_overview, sync_linux_crontab
+
+    try:
+        saved = store.set_db_backup_settings(payload, admin.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cron_sync = sync_linux_crontab(saved, store)
+    overview = get_backup_overview(store)
+    overview["cron_sync"] = cron_sync
+    return overview
+
+
+@router.post("/admin/backups/run")
+def admin_run_backup_now(
+    payload: Dict[str, Any] = Body(default={}),
+    admin: CurrentUser = Depends(require_admin),
+):
+    from web_app.backend.db_backup_manager import get_backup_overview, trigger_backup_now
+
+    tier = str((payload or {}).get("tier") or "hourly").strip().lower()
+    try:
+        manifest = trigger_backup_now(store, tier, admin.id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"資料庫備份執行失敗：{exc}") from exc
+    overview = get_backup_overview(store)
+    overview["last_run"] = manifest
+    return overview
+
+
+@router.get("/admin/backups/download/{tier}/{snapshot_id}/{filename}")
+def admin_download_backup_file(
+    tier: str,
+    snapshot_id: str,
+    filename: str,
+    admin: CurrentUser = Depends(require_admin),
+):
+    from web_app.backend.db_backup_manager import resolve_backup_download
+
+    try:
+        target = resolve_backup_download(store, tier, snapshot_id, filename)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    download_name = f"drawbridge_{tier}_{snapshot_id}_{filename}"
+    return FileResponse(str(target), filename=download_name, media_type="application/octet-stream")
 
 
 @router.post("/admin/trash/purge-expired")

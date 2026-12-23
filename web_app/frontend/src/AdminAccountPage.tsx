@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import axios from 'axios';
 import { AuditRequestDetails, auditActionLabels, requestInfo } from './AuditRequestDetails';
 import {
-  Activity, AlertCircle, ArchiveRestore, CheckCircle2, Clock3, Download,
-  Eye, EyeOff, FileSpreadsheet, FileText, KeyRound, Pencil, Plus, RefreshCw, Save, Search, Trash2, UserPlus, X,
+  Activity, AlertCircle, ArchiveRestore, CheckCircle2, Clock3, Database, Download,
+  Eye, EyeOff, FileSpreadsheet, FileText, HardDrive, KeyRound, Pencil, Plus, RefreshCw, Save, Search, ShieldCheck, Trash2, UserPlus, X,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
 import type { AccountSection } from './adminNavigation';
@@ -48,6 +48,59 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
   const [newDomain, setNewDomain] = useState('');
   const [editingDomain, setEditingDomain] = useState<string | null>(null);
   const [editedDomain, setEditedDomain] = useState('');
+  const [backupOverview, setBackupOverview] = useState<any>(null);
+  const [backupSettingsForm, setBackupSettingsForm] = useState({
+    enabled: true,
+    hourly_enabled: true,
+    hourly_minute: 5,
+    keep_hourly: 48,
+    daily_enabled: true,
+    daily_hour: 3,
+    daily_minute: 15,
+    keep_daily: 30,
+    include_historical_daily: true,
+    compress_historical: true,
+    mirror_saved_renders: true,
+    dr_enabled: true,
+    keep_dr: 7,
+  });
+  const [backupLoading, setBackupLoading] = useState(false);
+  const [backupRunningTier, setBackupRunningTier] = useState<'hourly' | 'daily' | null>(null);
+  const [backupSavingSettings, setBackupSavingSettings] = useState(false);
+  const [backupTierFilter, setBackupTierFilter] = useState<'all' | 'hourly' | 'daily'>('all');
+
+  const applyBackupOverview = (data: any) => {
+    setBackupOverview(data);
+    if (data?.settings) {
+      setBackupSettingsForm({
+        enabled: Boolean(data.settings.enabled),
+        hourly_enabled: Boolean(data.settings.hourly_enabled),
+        hourly_minute: Number(data.settings.hourly_minute ?? 5),
+        keep_hourly: Number(data.settings.keep_hourly ?? 48),
+        daily_enabled: Boolean(data.settings.daily_enabled),
+        daily_hour: Number(data.settings.daily_hour ?? 3),
+        daily_minute: Number(data.settings.daily_minute ?? 15),
+        keep_daily: Number(data.settings.keep_daily ?? 30),
+        include_historical_daily: Boolean(data.settings.include_historical_daily ?? true),
+        compress_historical: Boolean(data.settings.compress_historical ?? true),
+        mirror_saved_renders: Boolean(data.settings.mirror_saved_renders ?? true),
+        dr_enabled: Boolean(data.settings.dr_enabled ?? true),
+        keep_dr: Number(data.settings.keep_dr ?? 7),
+      });
+    }
+  };
+
+  const loadBackups = async () => {
+    setBackupLoading(true);
+    try {
+      const res = await axios.get(`${API_BASE}/api/admin/backups`);
+      applyBackupOverview(res.data);
+    } catch (reason) {
+      fail(reason, '備份狀態載入失敗');
+    } finally {
+      setBackupLoading(false);
+    }
+  };
 
   const load = async () => {
     const [userResponse, tagResponse, trashResponse, retentionResponse, domainResponse, concurrencyResponse] = await Promise.all([
@@ -76,6 +129,7 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
     const options = domainResponse.data.domains || [];
     setDomains(options);
     setAccount(value => ({ ...value, email_domain: options.includes(value.email_domain) ? value.email_domain : (options[0] || '') }));
+    axios.get(`${API_BASE}/api/admin/backups`).then(res => applyBackupOverview(res.data)).catch(() => {});
   };
 
   useEffect(() => {
@@ -370,6 +424,33 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
     } catch (reason) { fail(reason, '多人工作容量更新失敗'); }
   };
 
+  const saveBackupSettings = async () => {
+    setBackupSavingSettings(true);
+    try {
+      const res = await axios.put(`${API_BASE}/api/admin/backups/settings`, backupSettingsForm);
+      applyBackupOverview(res.data);
+      const synced = res.data?.cron_sync?.synced;
+      report(synced ? '資料庫備份設定已儲存，並即時同步系統排程。' : '資料庫備份設定已儲存。');
+    } catch (reason) {
+      fail(reason, '資料庫備份設定儲存失敗');
+    } finally {
+      setBackupSavingSettings(false);
+    }
+  };
+
+  const triggerManualBackup = async (tier: 'hourly' | 'daily') => {
+    setBackupRunningTier(tier);
+    try {
+      const res = await axios.post(`${API_BASE}/api/admin/backups/run`, { tier });
+      applyBackupOverview(res.data);
+      report(tier === 'hourly' ? '已完成工程師資料熱備份並通過完整性驗證。' : '已完成每日全量備份（含公司大庫壓縮與異地 DR 副本）。');
+    } catch (reason) {
+      fail(reason, '手動觸發備份失敗');
+    } finally {
+      setBackupRunningTier(null);
+    }
+  };
+
   const addDomain = async (event: FormEvent) => {
     event.preventDefault();
     try {
@@ -439,7 +520,237 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
         />}
 
         {tab === 'settings' && <section>
-          <Title title="系統設定" description="管理多人工作容量、公司 Email 網域與回收桶保留期限。" />
+          <Title title="系統設定" description="管理多人工作容量、資料庫自動備份保護、公司 Email 網域與回收桶保留期限。" />
+          <div style={panelStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Database size={18} color="#2563eb" />
+                <h3 style={{ margin: 0 }}>資料庫自動備份與工程師圖面保護</h3>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  disabled={backupRunningTier !== null}
+                  onClick={() => triggerManualBackup('hourly')}
+                  style={{ ...buttonStyle, opacity: backupRunningTier ? 0.6 : 1 }}
+                >
+                  <ShieldCheck size={15} />
+                  {backupRunningTier === 'hourly' ? '熱備份執行中...' : '立即備份工程師資料 (熱備份)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={backupRunningTier !== null}
+                  onClick={() => triggerManualBackup('daily')}
+                  style={{ ...buttonStyle, background: '#1e3a8a', borderColor: '#2563eb', opacity: backupRunningTier ? 0.6 : 1 }}
+                >
+                  <HardDrive size={15} />
+                  {backupRunningTier === 'daily' ? '全量備份執行中...' : '立即執行完整全量備份'}
+                </button>
+                <button
+                  type="button"
+                  disabled={backupLoading}
+                  onClick={loadBackups}
+                  style={{ ...buttonStyle, background: '#262626', borderColor: '#555' }}
+                >
+                  <RefreshCw size={15} className={backupLoading ? 'animate-spin' : ''} />重新整理
+                </button>
+              </div>
+            </div>
+            <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6, marginTop: 0 }}>
+              採用 SQLite 官方線上原子備份 API（全程不鎖定、不中斷工程師出圖）並於落地前執行 <code>PRAGMA quick_check</code> 驗證。特別保護工程師個人／客戶儲存的圖面快照、公差記憶、標註習慣與已歸檔之 DXF／SVG／PNG 實體檔。
+            </p>
+
+            {backupOverview && (() => {
+              const fmtBytes = (b: number) => {
+                if (!b || b <= 0) return '0 B';
+                if (b < 1024) return `${b} B`;
+                if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+                if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+                return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+              };
+              const fmtTs = (ts?: string | null) => {
+                if (!ts) return '尚未備份';
+                const d = new Date(ts);
+                return Number.isNaN(d.getTime()) ? ts : d.toLocaleString();
+              };
+              const liveStats = backupOverview.live_db?.personal_stats || {};
+              const sum = backupOverview.summary || {};
+              const filteredSnaps = (backupOverview.snapshots || []).filter(
+                (s: any) => backupTierFilter === 'all' || s.tier === backupTierFilter,
+              );
+              return (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12, marginBottom: 16 }}>
+                    <div style={{ background: '#111111', border: '1px solid #2e2e2e', padding: 12 }}>
+                      <div style={{ fontSize: 12, color: '#a3a3a3', display: 'flex', alignItems: 'center', gap: 6 }}><Clock3 size={13} color="#60a5fa" />工程師圖面熱備份（每小時）</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#f5f5f5', marginTop: 6 }}>{sum.hourly_count ?? 0} 份 · {liveStats.active_snapshots ?? 0} 張已存圖面</div>
+                      <div style={{ fontSize: 11, color: '#888', marginTop: 4 }}>最近：{fmtTs(sum.latest_hourly?.timestamp_utc)}</div>
+                    </div>
+                    <div style={{ background: '#111111', border: '1px solid #2e2e2e', padding: 12 }}>
+                      <div style={{ fontSize: 12, color: '#a3a3a3', display: 'flex', alignItems: 'center', gap: 6 }}><Database size={13} color="#34d399" />每日完整全量備份</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#f5f5f5', marginTop: 6 }}>{sum.daily_count ?? 0} 份 · 共 {fmtBytes(sum.total_backup_bytes || 0)}</div>
+                      <div style={{ fontSize: 11, color: '#888', marginTop: 4 }}>最近：{fmtTs(sum.latest_daily?.timestamp_utc)}</div>
+                    </div>
+                    <div style={{ background: '#111111', border: '1px solid #2e2e2e', padding: 12 }}>
+                      <div style={{ fontSize: 12, color: '#a3a3a3', display: 'flex', alignItems: 'center', gap: 6 }}><ShieldCheck size={13} color="#fbbf24" />已存圖面實體檔鏡像</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#f5f5f5', marginTop: 6 }}>{sum.saved_renders_mirror_files ?? 0} 檔 · {fmtBytes(sum.saved_renders_mirror_bytes || 0)}</div>
+                      <div style={{ fontSize: 11, color: '#888', marginTop: 4 }}>個人案例 {liveStats.active_personal_cases ?? 0} 筆 · 暫存歷史 {liveStats.render_history ?? 0} 筆</div>
+                    </div>
+                    <div style={{ background: '#111111', border: '1px solid #2e2e2e', padding: 12 }}>
+                      <div style={{ fontSize: 12, color: '#a3a3a3', display: 'flex', alignItems: 'center', gap: 6 }}><HardDrive size={13} color="#c084fc" />異地硬碟 DR 副本 & 空間</div>
+                      <div style={{ fontSize: 18, fontWeight: 700, color: '#f5f5f5', marginTop: 6 }}>{sum.dr_count ?? 0} 份 · 可用 {fmtBytes(backupOverview.paths?.disk_free_bytes || 0)}</div>
+                      <div style={{ fontSize: 11, color: '#888', marginTop: 4 }}>
+                        排程：{backupOverview.scheduler?.supported ? (backupOverview.scheduler?.active ? 'Linux Cron 運行中' : 'Cron 未啟用') : '手動／開發模式'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Settings Form */}
+                  <div style={{ background: '#111111', border: '1px solid #2e2e2e', padding: 14, marginBottom: 16 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: '#e5e5e5', marginBottom: 12 }}>排程與保留原則設定</div>
+                    <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginBottom: 12, fontSize: 13, color: '#d4d4d4' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.enabled} onChange={e => setBackupSettingsForm(s => ({ ...s, enabled: e.target.checked }))} />
+                        <strong>啟用自動備份排程</strong>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.hourly_enabled} onChange={e => setBackupSettingsForm(s => ({ ...s, hourly_enabled: e.target.checked }))} />
+                        <span>每小時熱備份（工程師圖面＋帳號）</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.daily_enabled} onChange={e => setBackupSettingsForm(s => ({ ...s, daily_enabled: e.target.checked }))} />
+                        <span>每日全量備份（含公司歷史大庫）</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.mirror_saved_renders} onChange={e => setBackupSettingsForm(s => ({ ...s, mirror_saved_renders: e.target.checked }))} />
+                        <span>同步鏡像已存圖面 DXF/SVG/PNG</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.compress_historical} onChange={e => setBackupSettingsForm(s => ({ ...s, compress_historical: e.target.checked }))} />
+                        <span>歷史大庫 gzip 壓縮</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                        <input type="checkbox" checked={backupSettingsForm.dr_enabled} onChange={e => setBackupSettingsForm(s => ({ ...s, dr_enabled: e.target.checked }))} />
+                        <span>同步寫入第二硬碟 DR 副本</span>
+                      </label>
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12 }}>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        每小時執行（分 0–59）
+                        <input type="number" min={0} max={59} value={backupSettingsForm.hourly_minute} onChange={e => setBackupSettingsForm(s => ({ ...s, hourly_minute: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        熱備份保留份數（1–720）
+                        <input type="number" min={1} max={720} value={backupSettingsForm.keep_hourly} onChange={e => setBackupSettingsForm(s => ({ ...s, keep_hourly: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        每日執行（時 0–23）
+                        <input type="number" min={0} max={23} value={backupSettingsForm.daily_hour} onChange={e => setBackupSettingsForm(s => ({ ...s, daily_hour: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        每日執行（分 0–59）
+                        <input type="number" min={0} max={59} value={backupSettingsForm.daily_minute} onChange={e => setBackupSettingsForm(s => ({ ...s, daily_minute: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        每日備份保留天數（1–365）
+                        <input type="number" min={1} max={365} value={backupSettingsForm.keep_daily} onChange={e => setBackupSettingsForm(s => ({ ...s, keep_daily: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                      <label style={{ color: '#aaa', fontSize: 12 }}>
+                        異地 DR 保留天數（1–90）
+                        <input type="number" min={1} max={90} value={backupSettingsForm.keep_dr} onChange={e => setBackupSettingsForm(s => ({ ...s, keep_dr: Number(e.target.value) }))} style={{ ...fieldStyle, marginTop: 5 }} />
+                      </label>
+                    </div>
+                    <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 11, color: '#737373', fontFamily: 'monospace' }}>
+                        備份目錄：{backupOverview.paths?.backup_root}
+                        {backupOverview.paths?.dr_root ? ` · DR：${backupOverview.paths.dr_root}` : ''}
+                      </span>
+                      <button type="button" disabled={backupSavingSettings} onClick={saveBackupSettings} style={buttonStyle}>
+                        <Save size={15} />{backupSavingSettings ? '儲存中...' : '儲存備份設定'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Backup Snapshot History List */}
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 10, flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: 13, color: '#e5e5e5' }}>歷史備份快照清單（共 {filteredSnaps.length} 筆）</strong>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {(['all', 'hourly', 'daily'] as const).map(f => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setBackupTierFilter(f)}
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: 12,
+                              background: backupTierFilter === f ? '#2563eb' : '#262626',
+                              color: backupTierFilter === f ? '#fff' : '#bbb',
+                              border: `1px solid ${backupTierFilter === f ? '#2563eb' : '#404040'}`,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {f === 'all' ? '全部' : f === 'hourly' ? '每小時熱備份' : '每日全量'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div style={{ maxHeight: 340, overflowY: 'auto', border: '1px solid #2b2b2b', background: '#111111' }}>
+                      {filteredSnaps.length === 0 ? (
+                        <div style={{ padding: 20, textAlign: 'center', color: '#737373', fontSize: 13 }}>尚無備份紀錄，請點擊上方「立即備份」建立第一份快照。</div>
+                      ) : filteredSnaps.map((snap: any) => (
+                        <div key={`${snap.tier}-${snap.snapshot_id}`} style={{ padding: '10px 12px', borderBottom: '1px solid #242424', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span style={{ fontSize: 11, fontWeight: 700, padding: '2px 6px', background: snap.tier === 'daily' ? '#1e3a8a' : '#262626', color: snap.tier === 'daily' ? '#bfdbfe' : '#d4d4d4', border: '1px solid #404040' }}>
+                                {snap.tier === 'daily' ? '每日全量' : '每小時熱備'}
+                              </span>
+                              <strong style={{ fontSize: 13, color: '#f5f5f5' }}>{fmtTs(snap.timestamp_utc)}</strong>
+                              <span style={{ fontSize: 11, color: snap.integrity_ok ? '#4ade80' : '#f87171', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                {snap.integrity_ok ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                                {snap.integrity_ok ? '完整性驗證通過' : '需檢查'}
+                              </span>
+                              <span style={{ fontSize: 11, color: '#888', fontFamily: 'monospace' }}>{fmtBytes(snap.total_bytes || 0)}</span>
+                            </div>
+                            <div style={{ fontSize: 11, color: '#999', marginTop: 4 }}>
+                              工程師已存圖面：{snap.personal_db_stats?.active_snapshots ?? '-'} 張
+                              （個人 {snap.personal_db_stats?.personal_snapshots ?? 0} / 客戶 {snap.personal_db_stats?.customer_snapshots ?? 0} / 公司 {snap.personal_db_stats?.company_snapshots ?? 0}）
+                              · 個人公差案例：{snap.personal_db_stats?.active_personal_cases ?? '-'} 筆
+                              · 帳號：{snap.identity_db_stats?.users ?? '-'} 人
+                              {snap.dr_secondary_disk ? ' · 已同步異地 DR' : ''}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            {(snap.files || []).filter((f: any) => f.name !== 'manifest.json').map((f: any) => (
+                              <a
+                                key={f.name}
+                                href={`${API_BASE}/api/admin/backups/download/${encodeURIComponent(snap.tier)}/${encodeURIComponent(snap.snapshot_id)}/${encodeURIComponent(f.name)}`}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '4px 8px',
+                                  fontSize: 11,
+                                  background: '#262626',
+                                  border: '1px solid #404040',
+                                  color: '#e5e5e5',
+                                  textDecoration: 'none',
+                                }}
+                                title={`下載 ${f.name} (${fmtBytes(f.size_bytes)})`}
+                              >
+                                <Download size={12} />
+                                <span>{f.name === 'v3_personal_memory.db' ? '工程師圖面庫' : f.name === 'identity.db' ? '帳號設定庫' : '公司歷史大庫'}</span>
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+          </div>
           <div style={panelStyle}>
             <h3>多人 CAD 工作容量</h3>
             <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6 }}>
