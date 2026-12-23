@@ -3590,7 +3590,7 @@ class V3EngineService:
                 min_similarity=0.72,
                 limit=5,
                 include_company_saved=use_company,
-                only_company_saved=(use_company and not use_personal),
+                only_company_saved=False,
             )
             if (use_personal or use_company)
             else []
@@ -3806,13 +3806,24 @@ class V3EngineService:
             except Exception:
                 pass
 
-        # Smart-ranked merged list: Customer > Personal > Company Saved V5 > Company Historical Official
-        source_rank = {
-            "CUSTOMER_SNAPSHOT": 0,
-            "PERSONAL_SNAPSHOT": 1,
-            "COMPANY_SAVED_SNAPSHOT": 2,
-            "COMPANY_HISTORICAL": 3,
-        }
+        # Smart-ranked merged list:
+        #   - COMPANY_ONLY: Company Historical stays #1 (zero auto-apply shift!), while user's own saved
+        #     personal/customer snapshots remain inspectable in the right-panel Personal/Customer tabs.
+        #   - PERSONAL_ONLY / BOTH: Customer > Personal > Company Saved V5 > Company Historical Official
+        if not use_personal:
+            source_rank = {
+                "COMPANY_HISTORICAL": 0,
+                "COMPANY_SAVED_SNAPSHOT": 1,
+                "CUSTOMER_SNAPSHOT": 2,
+                "PERSONAL_SNAPSHOT": 3,
+            }
+        else:
+            source_rank = {
+                "CUSTOMER_SNAPSHOT": 0,
+                "PERSONAL_SNAPSHOT": 1,
+                "COMPANY_SAVED_SNAPSHOT": 2,
+                "COMPANY_HISTORICAL": 3,
+            }
         all_similar = sorted(
             tagged_similar + company_similar,
             key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),

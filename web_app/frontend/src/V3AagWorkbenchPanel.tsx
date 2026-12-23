@@ -2809,28 +2809,28 @@ export function V3AagWorkbenchPanel({
           try {
             const preview = resumableApplyJob
               ? await pollV3AnalysisJobById<V3ApplyCompanyDrawingResponse>(resumableApplyJob, {
+                signal: controller.signal,
+                keepQueueBadgeOnComplete: true,
+                onJobUpdate: (job) => {
+                  if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
+                },
+              })
+              : await applyV3CompanyDrawingQueued(
+                {
+                  model_id: modelId,
+                  part_id: partId,
+                  drawing_ref: topCompany.drawing_file,
+                  customer_id: selectedCustomerId || null,
+                  force_refresh: forceRefresh,
+                },
+                {
                   signal: controller.signal,
                   keepQueueBadgeOnComplete: true,
                   onJobUpdate: (job) => {
                     if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
                   },
-                })
-              : await applyV3CompanyDrawingQueued(
-                  {
-                    model_id: modelId,
-                    part_id: partId,
-                    drawing_ref: topCompany.drawing_file,
-                    customer_id: selectedCustomerId || null,
-                    force_refresh: forceRefresh,
-                  },
-                  {
-                    signal: controller.signal,
-                    keepQueueBadgeOnComplete: true,
-                    onJobUpdate: (job) => {
-                      if (!isStale() && !resumableRenderJob) setActiveQueueJob(job);
-                    },
-                  },
-                );
+                },
+              );
             if (isStale()) return;
             const matched = getMatchedItemsFromPreview(preview);
             if (Array.isArray(preview.surface_zones)) {
@@ -2871,10 +2871,10 @@ export function V3AagWorkbenchPanel({
                 Array.isArray(preview.recommended_views) && preview.recommended_views.length > 0
                   ? preview.recommended_views
                   : Array.isArray(preview.reference_view_topology?.views) &&
-                      preview.reference_view_topology!.views.length > 0
+                    preview.reference_view_topology!.views.length > 0
                     ? (preview.reference_view_topology!.views as Array<string | { view_type?: string }>)
-                        .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
-                        .filter(Boolean)
+                      .map((v) => (typeof v === 'string' ? v : String(v?.view_type || '')))
+                      .filter(Boolean)
                     : [];
               const inheritedLayoutViews = sortCanonicalViews(rawRecViews);
               if (inheritedLayoutViews.length > 0) {
@@ -3713,6 +3713,30 @@ export function V3AagWorkbenchPanel({
         setRenderResult(updatedRes);
       }
       refreshStatsAndCustomers();
+      partCacheRef.current.delete(`${modelId}::${partId}`);
+      // Immediately refresh similar_drawings (~80ms disk cache hit) so the newly saved drawing appears live!
+      analyseV3PartQueued(modelId, partId, selectedCustomerId || null, {
+        part_name: (customDrawingTitle || partName || partId).trim() || partId,
+      })
+        .then((refreshed) => {
+          setAnalysis((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
+                  reference_source_mode: refreshed.reference_source_mode || prev.reference_source_mode,
+                }
+              : refreshed,
+          );
+          if (saved.target_db === 'personal') {
+            setSimilarSourceFilter('personal');
+          } else if (saved.target_db === 'customer') {
+            setSimilarSourceFilter('customer');
+          } else if (saved.target_db === 'company') {
+            setSimilarSourceFilter('company');
+          }
+        })
+        .catch(() => {});
       listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
         .then((hRes) => setPartRenderHistory(hRes.items || []))
         .catch(() => { });
@@ -3793,7 +3817,33 @@ export function V3AagWorkbenchPanel({
     const onProfileChanged = (evt: Event) => {
       const detail = (evt as CustomEvent).detail;
       if (detail?.reference_source_mode) {
-        setReferenceSourceMode(detail.reference_source_mode);
+        const nextMode = detail.reference_source_mode as V3ReferenceSourceMode;
+        setReferenceSourceMode(nextMode);
+        partCacheRef.current.clear();
+        if (nextMode === 'PERSONAL_ONLY') {
+          setSimilarSourceFilter('personal');
+        } else if (nextMode === 'COMPANY_ONLY') {
+          setSimilarSourceFilter('company');
+        } else {
+          setSimilarSourceFilter('all');
+        }
+        if (modelId && partId) {
+          analyseV3PartQueued(modelId, partId, selectedCustomerId || null, {
+            part_name: (customDrawingTitleRef.current || partNameRef.current || partId).trim() || partId,
+          })
+            .then((refreshed) => {
+              setAnalysis((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
+                      reference_source_mode: nextMode,
+                    }
+                  : refreshed,
+              );
+            })
+            .catch(() => {});
+        }
       }
       if (detail?.default_render_theme) {
         setRenderTheme(detail.default_render_theme);
@@ -3801,7 +3851,7 @@ export function V3AagWorkbenchPanel({
     };
     window.addEventListener('v3-profile-updated', onProfileChanged);
     return () => window.removeEventListener('v3-profile-updated', onProfileChanged);
-  }, []);
+  }, [modelId, partId, selectedCustomerId]);
 
   const handleCreateCustomer = async () => {
     const name = newCustomerName.trim();
@@ -4778,7 +4828,9 @@ export function V3AagWorkbenchPanel({
                   const allSims = analysis.similar_drawings;
                   const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
                   const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
-                  const compSims = allSims.filter((s) => s.source_type === 'COMPANY_HISTORICAL');
+                  const compSims = allSims.filter(
+                    (s) => s.source_type === 'COMPANY_HISTORICAL' || s.source_type === 'COMPANY_SAVED_SNAPSHOT',
+                  );
                   const filteredSims =
                     similarSourceFilter === 'customer'
                       ? custSims
@@ -6574,7 +6626,7 @@ export function V3AagWorkbenchPanel({
                 <div style={{ color: '#a3a3a3', fontSize: 12, padding: 16 }}>載入個人歸檔案例中...</div>
               ) : personalCases.length === 0 ? (
                 <div style={{ color: '#a3a3a3', fontSize: 12, padding: 16, lineHeight: 1.6 }}>
-                  目前尚未累積個人歸檔公差。勾選下方「出圖並歸檔學習」並生成工程圖後，系統就會自動記住您的公差與特徵偏好。
+                  目前尚未累積個人歸檔公差。生成滿意的工程圖後，點右上角「儲存納入參考庫」即可保存您的個人標註與公差規範。
                 </div>
               ) : (
                 personalCases.map((pc) => (

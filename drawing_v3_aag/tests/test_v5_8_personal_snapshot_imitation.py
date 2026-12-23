@@ -398,10 +398,11 @@ def test_real_step_same_model_100pct_imitation_and_company_zero_regression():
         assert applied_b["enabled_views"] == ["front", "section"]
         assert applied_b["drawing_notes"] == orig_notes
 
-        # 4) ZERO-REGRESSION CHECK: COMPANY_ONLY MUST STILL return identical Top-1 Forcecon DXF & score!
+        # 4) ZERO-REGRESSION CHECK: COMPANY_ONLY MUST STILL rank identical Forcecon DXF #1 (while keeping personal inspectable in personal tab!)
         after_comp = svc.load_and_analyse(stp_a, profile_id="eng_test", reference_source_mode="COMPANY_ONLY", force_refresh=True)
         after_comp_top = next((s for s in after_comp["similar_drawings"] if s.get("source_type") == "COMPANY_HISTORICAL"), None)
         assert after_comp_top is not None
+        assert after_comp["similar_drawings"][0]["source_type"] == "COMPANY_HISTORICAL"
         assert after_comp_top["drawing_file"] == base_comp_file
         assert after_comp_top["similarity"] == base_comp_sim
-        assert not any(s.get("source_type") == "PERSONAL_SNAPSHOT" for s in after_comp["similar_drawings"])
+        assert any(s.get("source_type") == "PERSONAL_SNAPSHOT" for s in after_comp["similar_drawings"])
