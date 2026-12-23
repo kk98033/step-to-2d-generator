@@ -1707,7 +1707,7 @@ function V4DrawingViewport2D({
             <a
               href={result.files.dxf_paperspace}
               download
-              title="下載傳統多視埠配置分頁版 DXF（AutoCAD Paper Space $TILEMODE=0）"
+              title="下載桌機 AutoCAD 傳統多視埠配置版 DXF（開啟後切換至 V3_ENGINEERING_SHEET 配置分頁；AutoCAD 網頁版 View-only 建議使用「下載 DXF」）"
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -3769,10 +3769,10 @@ export function V3AagWorkbenchPanel({
           setAnalysis((prev) =>
             prev
               ? {
-                  ...prev,
-                  similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
-                  reference_source_mode: refreshed.reference_source_mode || prev.reference_source_mode,
-                }
+                ...prev,
+                similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
+                reference_source_mode: refreshed.reference_source_mode || prev.reference_source_mode,
+              }
               : refreshed,
           );
           if (saved.target_db === 'personal') {
@@ -3786,7 +3786,7 @@ export function V3AagWorkbenchPanel({
             setSimilarSourceFilter('company');
           }
         })
-        .catch(() => {});
+        .catch(() => { });
       listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
         .then((hRes) => setPartRenderHistory(hRes.items || []))
         .catch(() => { });
@@ -3887,14 +3887,14 @@ export function V3AagWorkbenchPanel({
               setAnalysis((prev) =>
                 prev
                   ? {
-                      ...prev,
-                      similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
-                      reference_source_mode: nextMode,
-                    }
+                    ...prev,
+                    similar_drawings: refreshed.similar_drawings || prev.similar_drawings,
+                    reference_source_mode: nextMode,
+                  }
                   : refreshed,
               );
             })
-            .catch(() => {});
+            .catch(() => { });
         }
       }
       if (detail?.default_render_theme) {

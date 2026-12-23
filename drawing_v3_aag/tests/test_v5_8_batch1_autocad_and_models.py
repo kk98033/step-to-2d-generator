@@ -60,9 +60,13 @@ def test_autocad_dual_dxf_exporter_zero_audit_errors_and_true_scale(tmp_path: Pa
     doc.saveas(str(ps_path))
 
     d_ps = ezdxf.readfile(str(ps_path))
-    assert d_ps.header.get("$TILEMODE") == 0
+    # $TILEMODE=1 matches 100% of native corporate DXFs and prevents AutoCAD Web View-only React #185 crash
+    assert d_ps.header.get("$TILEMODE") == 1
     assert "Layout1" not in [l.name for l in d_ps.layouts]
     assert len(d_ps.audit().errors) == 0
+    # *Active VPORT must be configured to finite ModelSpace center/height (not default 0,0 / 1000)
+    ps_active_vp = d_ps.viewports.get("*Active")[0]
+    assert ps_active_vp.dxf.center.x != 0.0 or ps_active_vp.dxf.height != 1000.0
     # Finite ModelSpace extents (never 1e+20/-1e+20!) and canonical AutoCAD A3 paper setup
     extmin = d_ps.header.get("$EXTMIN")
     extmax = d_ps.header.get("$EXTMAX")

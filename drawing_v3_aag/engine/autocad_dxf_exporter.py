@@ -162,9 +162,12 @@ def _configure_active_vport(
     height: float,
     aspect_ratio: float = 420.0 / 297.0,
 ) -> None:
-    """Configure *Active VPORT so AutoCAD & AutoCAD Web open centered and zoomed to the sheet."""
+    """Configure *Active VPORT so AutoCAD Desktop & AutoCAD Web open centered and zoomed to the sheet."""
     try:
-        vport = doc.viewports.get("*Active")
+        vports = doc.viewports.get("*Active")
+        vport = vports[0] if isinstance(vports, list) and vports else vports
+        if vport is None:
+            vport = doc.viewports.new("*Active")
     except Exception:
         try:
             vport = doc.viewports.new("*Active")
@@ -178,6 +181,32 @@ def _configure_active_vport(
         vport.dxf.upper_right = (1.0, 1.0)
     except Exception:
         pass
+
+
+def _purge_orphaned_dim_blocks(doc: ezdxf.document.Drawing) -> int:
+    """Delete unreferenced anonymous *D* dimension blocks left by iterative layout/collision passes."""
+    referenced: set[str] = set()
+    for lay in doc.layouts:
+        for ent in lay:
+            etype = ent.dxftype()
+            if etype == "DIMENSION":
+                g = str(ent.dxf.get("geometry", "") or "").upper()
+                if g:
+                    referenced.add(g)
+            elif etype == "INSERT":
+                n = str(ent.dxf.get("name", "") or "").upper()
+                if n:
+                    referenced.add(n)
+    purged = 0
+    for blk in list(doc.blocks):
+        bname = str(blk.name or "")
+        if bname.upper().startswith("*D") and bname.upper() not in referenced:
+            try:
+                doc.blocks.delete_block(bname, safe=False)
+                purged += 1
+            except Exception:
+                pass
+    return purged
 
 
 def _set_header_extents(
@@ -342,9 +371,16 @@ def polish_paperspace_dxf(
     sheet: Any,
     sheet_size: tuple[float, float] = (420.0, 297.0),
 ) -> None:
-    """Upgrade a rendered V3/V5 PaperSpace document for native AutoCAD Desktop & AutoCAD Web opening."""
+    """Upgrade a rendered V3/V5 PaperSpace document for native AutoCAD Desktop & AutoCAD Web opening.
+
+    Uses ``$TILEMODE = 1`` (matching 100% of native Forcecon AutoCAD DXFs) so AutoCAD Web's
+    DXF View-Only renderer never hits its PaperSpace boot portal loop (React #185 at
+    ``notifyDestinationPortal``), while keeping ``V3_ENGINEERING_SHEET`` cleanly configured at
+    ``taborder = 1`` with sequential unique viewports for Desktop AutoCAD multi-viewport plotting.
+    """
     _ensure_clean_layout_table(doc, sheet_name=sheet.name)
     _normalize_paperspace_viewports(doc, sheet, sheet_size=sheet_size)
+    _purge_orphaned_dim_blocks(doc)
     msp = doc.modelspace()
     _normalize_canonical_page_setup(msp, sheet_size=sheet_size)
     mx0, my0, mx1, my1 = _compute_msp_finite_bounds(msp, sheet)
@@ -365,7 +401,9 @@ def polish_paperspace_dxf(
         pass
     sw, sh = float(sheet_size[0]), float(sheet_size[1])
     try:
-        doc.header["$TILEMODE"] = 0
+        # $TILEMODE = 1 avoids AutoCAD Web DXF View-only React #185 crash on PaperSpace boot
+        # while Desktop AutoCAD opens V3_ENGINEERING_SHEET cleanly via the tab bar at taborder=1.
+        doc.header["$TILEMODE"] = 1
         doc.header["$MAXACTVP"] = 64
         doc.header["$LIMMIN"] = (mx0, my0)
         doc.header["$LIMMAX"] = (mx1, my1)
@@ -642,6 +680,7 @@ def export_autocad_modelspace_sheet_dxf(
         pass
 
     # 5. Set AutoCAD Desktop & AutoCAD Web opening metadata ($TILEMODE=1, *Active zoom, clean extents)
+    _purge_orphaned_dim_blocks(doc)
     _set_header_extents(doc, 0.0, 0.0, w_m, h_m, tilemode=1)
     _configure_active_vport(
         doc,
