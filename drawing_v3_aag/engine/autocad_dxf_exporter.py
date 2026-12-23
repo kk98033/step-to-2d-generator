@@ -199,28 +199,137 @@ def _set_header_extents(
         pass
 
 
+def _normalize_canonical_page_setup(
+    layout: Any,
+    sheet_size: tuple[float, float] = (420.0, 297.0),
+) -> None:
+    """Apply AutoCAD Desktop & AutoCAD Web canonical A3 page setup (avoids unsupported ezdxf_* paper size)."""
+    sw, sh = float(sheet_size[0]), float(sheet_size[1])
+    canonical_paper = (
+        "ISO_A3_(420.00_x_297.00_MM)"
+        if abs(sw - 420.0) <= 1.0 and abs(sh - 297.0) <= 1.0
+        else f"ISO_full_bleed_({sw:.2f}_x_{sh:.2f}_MM)"
+    )
+    try:
+        dl = layout.dxf_layout.dxf
+        dl.plot_configuration_file = "none_device"
+        dl.paper_size = canonical_paper
+        dl.paper_width = sw
+        dl.paper_height = sh
+        dl.left_margin = 0.0
+        dl.bottom_margin = 0.0
+        dl.right_margin = 0.0
+        dl.top_margin = 0.0
+        dl.plot_paper_units = 1  # mm
+        dl.plot_rotation = 0
+        dl.scale_numerator = 1.0
+        dl.scale_denominator = 1.0
+        dl.unit_factor = 1.0
+    except Exception:
+        pass
+
+
+def _compute_msp_finite_bounds(
+    msp: Any,
+    sheet: Any | None = None,
+) -> tuple[float, float, float, float]:
+    """Compute finite 2D (x0, y0, x1, y1) bounds of Model Space so $EXTMIN/$EXTMAX are never 1e+20/-1e+20."""
+    xs: list[float] = []
+    ys: list[float] = []
+    if sheet is not None:
+        for vp in sheet.query("VIEWPORT"):
+            try:
+                if int(vp.dxf.get("id", 0) or 0) == 1:
+                    continue
+                vcx = float(vp.dxf.view_center_point.x)
+                vcy = float(vp.dxf.view_center_point.y)
+                vh = max(float(vp.dxf.view_height or 1.0), 1.0)
+                pw = max(float(vp.dxf.width or 1.0), 1.0)
+                ph = max(float(vp.dxf.height or 1.0), 1.0)
+                vw = vh * (pw / ph)
+                if math.isfinite(vcx) and math.isfinite(vcy) and math.isfinite(vw) and math.isfinite(vh):
+                    xs.extend((vcx - 0.5 * vw, vcx + 0.5 * vw))
+                    ys.extend((vcy - 0.5 * vh, vcy + 0.5 * vh))
+            except Exception:
+                continue
+    for ent in msp:
+        pt = _entity_anchor_xy(ent)
+        if pt is not None and math.isfinite(pt[0]) and math.isfinite(pt[1]):
+            xs.append(pt[0])
+            ys.append(pt[1])
+    if xs and ys:
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        pad = max(10.0, 0.04 * max(x1 - x0, y1 - y0, 1.0))
+        return (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+    return (0.0, 0.0, 420.0, 297.0)
+
+
 def _normalize_paperspace_viewports(
     doc: ezdxf.document.Drawing,
     sheet: Any,
     sheet_size: tuple[float, float] = (420.0, 297.0),
 ) -> None:
-    """Use ezdxf's native main viewport + standard AutoCAD status=2 on model viewports."""
+    """Enforce strict AutoCAD Desktop & AutoCAD Web VIEWPORT invariants.
+
+    Key invariants required by AutoCAD Web (prevents React #185 portal loop on PaperSpace layouts):
+      - Canonical A3 paper size (``ISO_A3_(420.00_x_297.00_MM)`` + ``none_device``)
+      - Main PaperSpace viewport has ``id=1``, ``status=1`` and matches ``layout.viewport_handle``
+      - Model viewports have strictly sequential UNIQUE ``id = 2, 3, ...`` (no gap at id=2!)
+      - Model viewports have strictly sequential UNIQUE stacking ``status = 2, 3, ...``
+        (DXF group code 68 is stacking order — duplicate status=2 confuses viewport portal sync!)
+      - Native AutoCAD active viewport status flags (``819232`` = VSF_CURRENTLY_ALWAYS_ENABLED |
+        VSF_ADAPTIVE_GRID_DISPLAY | VSF_NO_GRID_LIMITS | VSF_UCS_ICON_VISIBILITY)
+    """
     _ensure_viewports_layer(doc)
+    _normalize_canonical_page_setup(sheet, sheet_size=sheet_size)
     sw, sh = float(sheet_size[0]), float(sheet_size[1])
+    main_vp = None
     try:
-        sheet.reset_main_viewport()
+        main_vp = sheet.reset_main_viewport()
     except Exception:
         pass
+    main_handle = str(main_vp.dxf.handle) if main_vp is not None else None
+    next_id = 2
+    next_status = 2
+    # AutoCAD native model viewport flags (0xC8020 = VSF_CURRENTLY_ALWAYS_ENABLED |
+    # VSF_ADAPTIVE_GRID_DISPLAY | VSF_NO_GRID_LIMITS | VSF_UCS_ICON_VISIBILITY)
+    AUTOCAD_MODEL_VP_FLAGS = 819232
     for vp in sheet.query("VIEWPORT"):
-        cur_id = int(vp.dxf.get("id", 0) or 0)
-        if cur_id == 1:
+        is_main = (
+            (main_handle is not None and str(vp.dxf.handle) == main_handle)
+            or (main_handle is None and int(vp.dxf.get("id", 0) or 0) == 1)
+        )
+        if is_main:
+            vp.dxf.id = 1
             vp.dxf.status = 1
             vp.dxf.flags = 557088
             vp.dxf.layer = "VIEWPORTS"
+            vp.dxf.ucs_per_viewport = 1
+            vp.dxf.default_lighting_flag = 1
+            vp.dxf.default_lighting_type = 1
+            try:
+                sheet.set_current_viewport_handle(vp.dxf.handle)
+            except Exception:
+                pass
         else:
-            # AutoCAD Web & Desktop expect status=2 (active on-screen) on standard PaperSpace viewports
-            vp.dxf.status = 2
+            vp.dxf.id = next_id
+            vp.dxf.status = next_status
+            next_id += 1
+            next_status += 1
+            vp.dxf.flags = AUTOCAD_MODEL_VP_FLAGS
             vp.dxf.layer = "VIEWPORTS"
+            vp.dxf.ucs_per_viewport = 1
+            vp.dxf.default_lighting_flag = 1
+            vp.dxf.default_lighting_type = 1
+            vp.dxf.circle_zoom = 1000
+            # Guard against degenerate or non-finite viewport geometry
+            if not math.isfinite(float(vp.dxf.width or 0.0)) or float(vp.dxf.width) <= 0.1:
+                vp.dxf.width = 10.0
+            if not math.isfinite(float(vp.dxf.height or 0.0)) or float(vp.dxf.height) <= 0.1:
+                vp.dxf.height = 10.0
+            if not math.isfinite(float(vp.dxf.view_height or 0.0)) or float(vp.dxf.view_height) <= 0.1:
+                vp.dxf.view_height = float(vp.dxf.height)
     try:
         sheet.reset_extents((0.0, 0.0, 0.0), (sw, sh, 0.0))
         sheet.reset_limits((0.0, 0.0), (sw, sh))
@@ -236,6 +345,20 @@ def polish_paperspace_dxf(
     """Upgrade a rendered V3/V5 PaperSpace document for native AutoCAD Desktop & AutoCAD Web opening."""
     _ensure_clean_layout_table(doc, sheet_name=sheet.name)
     _normalize_paperspace_viewports(doc, sheet, sheet_size=sheet_size)
+    msp = doc.modelspace()
+    _normalize_canonical_page_setup(msp, sheet_size=sheet_size)
+    mx0, my0, mx1, my1 = _compute_msp_finite_bounds(msp, sheet)
+    try:
+        msp.reset_extents((mx0, my0, 0.0), (mx1, my1, 0.0))
+        msp.reset_limits((mx0, my0), (mx1, my1))
+    except Exception:
+        pass
+    _configure_active_vport(
+        doc,
+        center_xy=(0.5 * (mx0 + mx1), 0.5 * (my0 + my1)),
+        height=max(my1 - my0, 10.0) * 1.06,
+        aspect_ratio=max((mx1 - mx0) / max(my1 - my0, 1.0), 0.5),
+    )
     try:
         doc.layouts.set_active_layout(sheet.name)
     except Exception:
@@ -243,6 +366,11 @@ def polish_paperspace_dxf(
     sw, sh = float(sheet_size[0]), float(sheet_size[1])
     try:
         doc.header["$TILEMODE"] = 0
+        doc.header["$MAXACTVP"] = 64
+        doc.header["$LIMMIN"] = (mx0, my0)
+        doc.header["$LIMMAX"] = (mx1, my1)
+        doc.header["$EXTMIN"] = (mx0, my0, 0.0)
+        doc.header["$EXTMAX"] = (mx1, my1, 0.0)
         doc.header["$PLIMMIN"] = (0.0, 0.0)
         doc.header["$PLIMMAX"] = (sw, sh)
         doc.header["$PEXTMIN"] = (0.0, 0.0, 0.0)
@@ -500,11 +628,16 @@ def export_autocad_modelspace_sheet_dxf(
         status=2,
     )
     model_vp.dxf.layer = "VIEWPORTS"
+    _normalize_paperspace_viewports(doc, sheet, sheet_size=(sw, sh))
+    _normalize_canonical_page_setup(msp, sheet_size=(sw, sh))
     try:
-        sheet.reset_extents((0.0, 0.0, 0.0), (sw, sh, 0.0))
-        sheet.reset_limits((0.0, 0.0), (sw, sh))
         msp.reset_extents((0.0, 0.0, 0.0), (w_m, h_m, 0.0))
         msp.reset_limits((0.0, 0.0), (w_m, h_m))
+        doc.header["$PLIMMIN"] = (0.0, 0.0)
+        doc.header["$PLIMMAX"] = (sw, sh)
+        doc.header["$PEXTMIN"] = (0.0, 0.0, 0.0)
+        doc.header["$PEXTMAX"] = (sw, sh, 0.0)
+        doc.header["$MAXACTVP"] = 64
     except Exception:
         pass
 

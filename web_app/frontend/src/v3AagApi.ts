@@ -211,6 +211,8 @@ export interface V3SimilarDrawing {
   snapshot_id: string;
   source_type?: 'CUSTOMER_SNAPSHOT' | 'PERSONAL_SNAPSHOT' | 'COMPANY_SAVED_SNAPSHOT' | 'COMPANY_HISTORICAL';
   source_label?: string;
+  target_db?: V3TargetDb;
+  is_current_customer_match?: boolean;
   can_apply_clone?: boolean;
   part_name: string;
   drawing_file?: string;

@@ -23,6 +23,7 @@ def _simulate_new_compute_applied_snapshot_state(
     available_ids = set(intent_map.keys())
     used_ids: set[str] = set()
     views_to_enable: set[str] = set()
+    explicit_multi_views: set[str] = set()
     mapped_sels: list[dict] = []
 
     def max_ext(bbox):
@@ -100,7 +101,8 @@ def _simulate_new_compute_applied_snapshot_state(
             avail = list(intent.get("available_views") or intent.get("supported_views") or ["front"])
             raw_views = sel.get("views") if (isinstance(sel.get("views"), list) and sel["views"]) else ([sel["view"]] if sel.get("view") else [])
             valid_views = [v for v in raw_views if v in avail]
-            in_saved_valid = [v for v in valid_views if v in saved_views_set] if saved_views_set else valid_views
+            is_explicit_multi = len(valid_views) >= 2
+            in_saved_valid = [v for v in valid_views if v in saved_views_set] if (saved_views_set and not is_explicit_multi) else valid_views
             in_saved_avail = [v for v in avail if v in saved_views_set] if saved_views_set else []
             resolved_views = (
                 in_saved_valid
@@ -109,6 +111,8 @@ def _simulate_new_compute_applied_snapshot_state(
             )
             for v in resolved_views:
                 views_to_enable.add(v)
+                if is_explicit_multi:
+                    explicit_multi_views.add(v)
             mapped_sels.append({
                 "intent_id": target_id,
                 "view": resolved_views[0],
@@ -119,7 +123,7 @@ def _simulate_new_compute_applied_snapshot_state(
             })
 
     if saved_views:
-        final_views = list(dict.fromkeys(saved_views))
+        final_views = list(dict.fromkeys([*saved_views, *sorted(explicit_multi_views)]))
     elif views_to_enable:
         final_views = list(dict.fromkeys(views_to_enable))
     else:
@@ -406,3 +410,107 @@ def test_real_step_same_model_100pct_imitation_and_company_zero_regression():
         assert after_comp_top["drawing_file"] == base_comp_file
         assert after_comp_top["similarity"] == base_comp_sim
         assert any(s.get("source_type") == "PERSONAL_SNAPSHOT" for s in after_comp["similar_drawings"])
+
+
+def test_v588_customer_classification_multiview_and_custom_name(tmp_path: Path):
+    """Verify:
+    1) Customer snapshot stays CUSTOMER_SNAPSHOT with '客戶：<name>' even when customer_id=None.
+    2) Explicit per-feature multi-views (e.g. ['front', 'left', 'right']) survive both save & legacy apply.
+    3) Custom display name round-trips while canonical_part_key stays anchored to part_id (Latest-Only Upsert).
+    """
+    from drawing_v3_aag import V3EngineService
+
+    repo = Path(__file__).resolve().parents[2]
+    stp_a = (
+        repo
+        / "web_app"
+        / "backend"
+        / "data"
+        / "exp_v4_sandbox"
+        / "output"
+        / "CAT01_AxialFan_Tested_1AC085000H-R01_a2171af7_batch"
+        / "_parts"
+        / "_full_assembly.stp"
+    )
+    if not stp_a.is_file():
+        pytest.skip("Local Forcecon sandbox STEP fixture unavailable")
+
+    svc = V3EngineService(
+        tmp_path / "runs",
+        personal_db_path=tmp_path / "v588_cust.db",
+        historical_db_path=tmp_path / "empty_hist.db",
+    )
+    cust = svc.store.create_customer("test_client_A", profile_id="eng_c")
+    an = svc.load_and_analyse(stp_a, profile_id="eng_c", reference_source_mode="PERSONAL_ONLY", force_refresh=True)
+    multi_intent = next(
+        (i for i in an["intents"] if len(i.get("available_views") or i.get("supported_views") or []) >= 3),
+        an["intents"][0],
+    )
+    avail = list(multi_intent.get("available_views") or multi_intent.get("supported_views") or ["front", "left", "right"])
+    chosen_views = avail[:3]
+
+    # Save with custom display name AND intentionally omit extra views from enabled_views to verify backend union
+    saved = svc.save_drawing_to_reference_db(
+        stp_a,
+        [
+            {
+                "intent_id": multi_intent["intent_id"],
+                "view": chosen_views[0],
+                "views": chosen_views,
+                "fit_function": "AUTO",
+            }
+        ],
+        part_name="我的自訂軸心標準圖_v1",
+        model_id="M_CUST_1",
+        part_id="SHAFT-2AC085010H_1",
+        profile_id="eng_c",
+        target_db="customer",
+        customer_id=cust["customer_id"],
+        enabled_views=[chosen_views[0]],
+    )
+    assert saved["target_db"] == "customer"
+    assert saved["customer_id"] == cust["customer_id"]
+    assert saved["part_name"] == "我的自訂軸心標準圖_v1"
+
+    # Re-analyse with customer_id=None ("通用") -> MUST still classify as CUSTOMER_SNAPSHOT (NOT PERSONAL_SNAPSHOT!)
+    an_generic = svc.load_and_analyse(
+        stp_a,
+        profile_id="eng_c",
+        customer_id=None,
+        reference_source_mode="BOTH",
+        force_refresh=True,
+    )
+    cust_hits = [s for s in an_generic["similar_drawings"] if s.get("source_type") == "CUSTOMER_SNAPSHOT"]
+    pers_hits = [s for s in an_generic["similar_drawings"] if s.get("source_type") == "PERSONAL_SNAPSHOT"]
+    assert len(cust_hits) == 1
+    assert len(pers_hits) == 0
+    c_hit = cust_hits[0]
+    assert c_hit["part_name"] == "我的自訂軸心標準圖_v1"
+    assert c_hit["source_label"] == "客戶：test_client_A"
+    assert c_hit["customer_id"] == cust["customer_id"]
+    assert c_hit["is_current_customer_match"] is False
+    # Backend automatically preserved explicit multi-views in enabled_views!
+    for v in chosen_views:
+        assert v in c_hit["enabled_views"]
+
+    # Also verify legacy snapshot apply (where snapshot_meta.enabled_views only had [chosen_views[0]]!)
+    legacy_sd = {**c_hit, "enabled_views": [chosen_views[0]]}
+    applied = _simulate_new_compute_applied_snapshot_state(legacy_sd, an_generic)
+    assert applied["selections"][0]["views"] == chosen_views
+    for v in chosen_views:
+        assert v in applied["enabled_views"]
+
+    # Saving again with a NEW custom name for the same part_id replaces previous (Latest-Only Upsert)
+    saved2 = svc.save_drawing_to_reference_db(
+        stp_a,
+        [{"intent_id": multi_intent["intent_id"], "view": chosen_views[0], "views": chosen_views, "fit_function": "AUTO"}],
+        part_name="我的自訂軸心標準圖_v2",
+        model_id="M_CUST_1",
+        part_id="SHAFT-2AC085010H_1",
+        profile_id="eng_c",
+        target_db="customer",
+        customer_id=cust["customer_id"],
+        enabled_views=chosen_views,
+    )
+    assert saved2["superseded_snapshots"] == 1
+    assert saved2["part_name"] == "我的自訂軸心標準圖_v2"

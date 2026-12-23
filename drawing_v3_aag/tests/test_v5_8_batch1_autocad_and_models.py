@@ -63,12 +63,24 @@ def test_autocad_dual_dxf_exporter_zero_audit_errors_and_true_scale(tmp_path: Pa
     assert d_ps.header.get("$TILEMODE") == 0
     assert "Layout1" not in [l.name for l in d_ps.layouts]
     assert len(d_ps.audit().errors) == 0
+    # Finite ModelSpace extents (never 1e+20/-1e+20!) and canonical AutoCAD A3 paper setup
+    extmin = d_ps.header.get("$EXTMIN")
+    extmax = d_ps.header.get("$EXTMAX")
+    assert extmin[0] < extmax[0] and abs(extmin[0]) < 1e9 and abs(extmax[0]) < 1e9
     ps_sheet = d_ps.layouts.get("V3_ENGINEERING_SHEET")
     assert ps_sheet.dxf.taborder == 1
-    ps_vps = [(vp.dxf.id, vp.dxf.status, vp.dxf.layer) for vp in ps_sheet.query("VIEWPORT")]
-    assert ps_vps[0] == (1, 1, "VIEWPORTS")
+    assert ps_sheet.dxf_layout.dxf.paper_size == "ISO_A3_(420.00_x_297.00_MM)"
+    assert ps_sheet.dxf_layout.dxf.plot_configuration_file == "none_device"
+    ps_vps = [(vp.dxf.id, vp.dxf.status, vp.dxf.layer, vp.dxf.flags) for vp in ps_sheet.query("VIEWPORT")]
+    assert ps_vps[0][:3] == (1, 1, "VIEWPORTS")
     assert len(ps_vps) == 3
-    assert all(st == 2 and lyr == "VIEWPORTS" for _, st, lyr in ps_vps[1:])
+    # Strictly sequential unique IDs (1,2,3) and stacking statuses (1,2,3) + AutoCAD active flags
+    assert [(i, st, lyr) for i, st, lyr, _ in ps_vps] == [
+        (1, 1, "VIEWPORTS"),
+        (2, 2, "VIEWPORTS"),
+        (3, 3, "VIEWPORTS"),
+    ]
+    assert all(flg == 819232 for _, _, _, flg in ps_vps[1:])
 
     ms_path = tmp_path / "v3_multiview_modelspace.dxf"
     meta = export_autocad_modelspace_sheet_dxf(ps_path, ms_path, vp_specs=vp_specs, paper_scale=2.0)
@@ -81,12 +93,13 @@ def test_autocad_dual_dxf_exporter_zero_audit_errors_and_true_scale(tmp_path: Pa
     # Sheet texts cloned into Model Space
     msp_texts = [t.dxf.text for t in d_ms.modelspace().query("TEXT")]
     assert "PART-TEST-01" in msp_texts
-    # Paper space layout rebuilt cleanly at taborder=1 with native main VP + 1 model viewport
+    # Paper space layout rebuilt cleanly at taborder=1 with canonical A3 + sequential id/status (1,2)
     ms_sheet = d_ms.layouts.get("V3_ENGINEERING_SHEET")
     assert ms_sheet.dxf.taborder == 1
+    assert ms_sheet.dxf_layout.dxf.paper_size == "ISO_A3_(420.00_x_297.00_MM)"
+    assert ms_sheet.dxf_layout.dxf.plot_configuration_file == "none_device"
     ms_vps = [(vp.dxf.id, vp.dxf.status, vp.dxf.layer) for vp in ms_sheet.query("VIEWPORT")]
-    assert ms_vps[0] == (1, 1, "VIEWPORTS")
-    assert len(ms_vps) == 2 and ms_vps[1][1] == 2 and ms_vps[1][2] == "VIEWPORTS"
+    assert ms_vps == [(1, 1, "VIEWPORTS"), (2, 2, "VIEWPORTS")]
     # Primary view linear dimension kept true 40.0 mm span (rigid translation, zero scaling)
     dims = list(d_ms.modelspace().query("DIMENSION"))
     assert len(dims) == 1

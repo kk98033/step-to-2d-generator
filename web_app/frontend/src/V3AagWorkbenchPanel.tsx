@@ -572,6 +572,7 @@ function computeAppliedSnapshotState(
   const nextSelected = new Set<string>();
   const usedIds = new Set<string>();
   const viewsToEnable = new Set<string>();
+  const explicitMultiViewsToEnable = new Set<string>();
   const nextOverrides: Record<string, IntentOverride> = { ...(options.prevOverrides || {}) };
   const targetMaxExtent =
     getMaxExtentFromBbox(analysisRes?.structural_signature?.sorted_bbox_mm) ||
@@ -659,8 +660,11 @@ function computeAppliedSnapshotState(
             ? [sel.view]
             : [];
       const validViews = sortCanonicalViews(rawViews).filter((v) => avail.includes(v));
+      const isExplicitMultiView = validViews.length >= 2;
       const inSavedFromValid =
-        savedViewsSet.size > 0 ? validViews.filter((v) => savedViewsSet.has(v)) : validViews;
+        savedViewsSet.size > 0 && !isExplicitMultiView
+          ? validViews.filter((v) => savedViewsSet.has(v))
+          : validViews;
       const inSavedFromAvail =
         savedViewsSet.size > 0 ? avail.filter((v) => savedViewsSet.has(v)) : [];
       const resolvedViews =
@@ -674,6 +678,9 @@ function computeAppliedSnapshotState(
                 ? getSelectedViewsForIntent(intent, nextOverrides[targetId])
                 : ['front'];
       resolvedViews.forEach((v) => viewsToEnable.add(v));
+      if (isExplicitMultiView) {
+        resolvedViews.forEach((v) => explicitMultiViewsToEnable.add(v));
+      }
       const selPat =
         typeof sel.pattern_count === 'number' && Number.isFinite(sel.pattern_count) && sel.pattern_count >= 1
           ? Math.trunc(sel.pattern_count)
@@ -692,10 +699,14 @@ function computeAppliedSnapshotState(
     }
   }
 
-  // Exact view replacement (NEVER union with stale default views or leak views turned off by engineer!)
+  // Exact view replacement (NEVER union with stale default views or leak views turned off by engineer),
+  // while always preserving explicit per-feature multi-view selections (views.length >= 2)!
   let enabledViews: string[];
   if (savedViews.length > 0) {
-    enabledViews = savedViews;
+    enabledViews =
+      explicitMultiViewsToEnable.size > 0
+        ? sortCanonicalViews([...savedViews, ...Array.from(explicitMultiViewsToEnable)])
+        : savedViews;
   } else if (viewsToEnable.size > 0) {
     enabledViews = sortCanonicalViews(Array.from(viewsToEnable));
   } else {
@@ -773,6 +784,12 @@ function buildRenderSelections(
         : undefined;
     return {
       intent_id: it.intent_id,
+      ...(it.name ? { name: it.name } : {}),
+      ...(it.measurement_role ? { measurement_role: it.measurement_role } : {}),
+      ...(it.dim_type ? { dim_type: it.dim_type } : {}),
+      ...(typeof it.nominal_value === 'number' && Number.isFinite(it.nominal_value)
+        ? { nominal_value: it.nominal_value }
+        : {}),
       view: views[0],
       views,
       side: ov.side || it.default_side,
@@ -1995,6 +2012,7 @@ export function V3AagWorkbenchPanel({
   const [partRenderHistory, setPartRenderHistory] = useState<V3RenderHistoryItem[]>([]);
   const [activeQueueJob, setActiveQueueJob] = useState<V3RenderJobStatus | null>(null);
   const [saveRefModalOpen, setSaveRefModalOpen] = useState<boolean>(false);
+  const [saveRefDisplayName, setSaveRefDisplayName] = useState<string>('');
   const [saveRefTargetDb, setSaveRefTargetDb] = useState<V3TargetDb>('personal');
   const [saveRefCustomerId, setSaveRefCustomerId] = useState<string>('');
   const [saveRefNewCustomer, setSaveRefNewCustomer] = useState<string>('');
@@ -2006,6 +2024,8 @@ export function V3AagWorkbenchPanel({
   const [appliedRefDrawing, setAppliedRefDrawing] = useState<V3SimilarDrawing | null>(null);
   const [appliedDrawingNotes, setAppliedDrawingNotes] = useState<string[]>([]);
   const [similarSourceFilter, setSimilarSourceFilter] = useState<'all' | 'customer' | 'personal' | 'company'>('company');
+  const [similarCustomerFilter, setSimilarCustomerFilter] = useState<string>('all');
+  const lastSimilarResetKeyRef = useRef<string>('');
   const [companyApplyModal, setCompanyApplyModal] = useState<{
     sourceDrawing: V3SimilarDrawing;
     preview: V3ApplyCompanyDrawingResponse;
@@ -2103,14 +2123,22 @@ export function V3AagWorkbenchPanel({
   };
 
   useEffect(() => {
+    setSimilarCustomerFilter(selectedCustomerId || 'all');
+  }, [selectedCustomerId]);
+
+  useEffect(() => {
+    const partResetKey = `${modelId}::${partId}`;
+    if (lastSimilarResetKeyRef.current === partResetKey) return;
     const allSims = analysis?.similar_drawings || [];
+    if (!analysis) return;
+    lastSimilarResetKeyRef.current = partResetKey;
     if (allSims.length === 0) {
       setSimilarSourceFilter('company');
       return;
     }
     const hasCompany = allSims.some((s) => s.source_type === 'COMPANY_HISTORICAL');
     setSimilarSourceFilter(hasCompany ? 'company' : 'all');
-  }, [analysis]);
+  }, [analysis, modelId, partId]);
 
   const isPartBusy =
     loadStageLabel !== null || isLoadingAnalysis || isRendering || isApplyingDrawing;
@@ -2599,14 +2627,25 @@ export function V3AagWorkbenchPanel({
         .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
 
       const topPersonalSnapshot = (res.similar_drawings || [])
-        .filter(
-          (sd) =>
-            (sd.source_type === 'PERSONAL_SNAPSHOT' || sd.source_type === 'CUSTOMER_SNAPSHOT') &&
+        .filter((sd) => {
+          if (sd.source_type !== 'PERSONAL_SNAPSHOT' && sd.source_type !== 'CUSTOMER_SNAPSHOT') {
+            return false;
+          }
+          if (sd.source_type === 'CUSTOMER_SNAPSHOT' && selectedCustomerId && sd.customer_id !== selectedCustomerId) {
+            return false;
+          }
+          return (
             Array.isArray(sd.selections) &&
             sd.selections.length > 0 &&
-            Number(sd.similarity ?? 0) >= AUTO_APPLY_SNAPSHOT_MIN_SIMILARITY,
-        )
-        .sort((a, b) => Number(b.similarity ?? 0) - Number(a.similarity ?? 0))[0];
+            Number(sd.similarity ?? 0) >= AUTO_APPLY_SNAPSHOT_MIN_SIMILARITY
+          );
+        })
+        .sort((a, b) => {
+          const aCust = selectedCustomerId && a.customer_id === selectedCustomerId ? 1 : 0;
+          const bCust = selectedCustomerId && b.customer_id === selectedCustomerId ? 1 : 0;
+          if (aCust !== bCust) return bCust - aCust;
+          return Number(b.similarity ?? 0) - Number(a.similarity ?? 0);
+        })[0];
 
       const topCompanySavedSnapshot = (res.similar_drawings || [])
         .filter(
@@ -3309,28 +3348,22 @@ export function V3AagWorkbenchPanel({
   const handleToggleIntentViewChip = useCallback((it: V3DimensionIntent, viewId: string) => {
     const avail = getAvailableViewsForIntent(it);
     if (!avail.includes(viewId)) return;
-    let shouldEnableSheetView = false;
-    setOverrides((prev) => {
-      const curOv = prev[it.intent_id] || {};
-      const curViews = getSelectedViewsForIntent(it, curOv);
-      let nextViews: string[];
-      if (curViews.includes(viewId)) {
-        if (curViews.length <= 1) return prev;
-        nextViews = curViews.filter((v) => v !== viewId);
-      } else {
-        nextViews = sortCanonicalViews([...curViews, viewId]);
-        shouldEnableSheetView = true;
-      }
-      return {
-        ...prev,
-        [it.intent_id]: {
-          ...curOv,
-          views: nextViews,
-          view: nextViews[0],
-        },
-      };
-    });
-    if (shouldEnableSheetView) {
+    const curOv = latestStateRef.current.overrides[it.intent_id] || {};
+    const curViews = getSelectedViewsForIntent(it, curOv);
+    const isRemoving = curViews.includes(viewId);
+    if (isRemoving && curViews.length <= 1) return;
+    const nextViews = isRemoving
+      ? curViews.filter((v) => v !== viewId)
+      : sortCanonicalViews([...curViews, viewId]);
+    setOverrides((prev) => ({
+      ...prev,
+      [it.intent_id]: {
+        ...(prev[it.intent_id] || {}),
+        views: nextViews,
+        view: nextViews[0],
+      },
+    }));
+    if (!isRemoving) {
       setEnabledViews((prev) => {
         if (prev.includes(viewId)) return prev;
         return sortCanonicalViews([...prev, viewId]);
@@ -3541,9 +3574,13 @@ export function V3AagWorkbenchPanel({
         appliedProcessCallouts,
         approvedProcessCalloutKeys,
       );
-      const effectiveViews = sortCanonicalViews(
-        enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top'],
+      const explicitMultiViews = selections.flatMap((s) =>
+        Array.isArray(s.views) && s.views.length >= 2 ? s.views : [],
       );
+      const effectiveViews = sortCanonicalViews([
+        ...(enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top']),
+        ...explicitMultiViews,
+      ]);
       const szOverridesPayload = surfaceZones.map((z) => ({
         zone_id: z.zone_id,
         zone_type: z.zone_type,
@@ -3649,19 +3686,26 @@ export function V3AagWorkbenchPanel({
   ]);
 
   const handleOpenSaveRefModal = useCallback(() => {
+    setSaveRefDisplayName((customDrawingTitle || partName || partId).trim());
     setSaveRefTargetDb(selectedCustomerId ? 'customer' : 'personal');
     setSaveRefCustomerId(selectedCustomerId || '');
     setSaveRefNewCustomer('');
     setSaveRefModalOpen(true);
-  }, [selectedCustomerId]);
+  }, [selectedCustomerId, customDrawingTitle, partName, partId]);
 
   const handleConfirmSaveRef = useCallback(async () => {
     const activeRes = latestStateRef.current.renderResult;
     const selectedList = allIntents.filter((i) => selectedIntentIds.has(i.intent_id));
     const selections = buildRenderSelections(selectedList, overrides);
-    const effectiveSaveViews = sortCanonicalViews(
-      enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top'],
+    const explicitMultiViews = selections.flatMap((s) =>
+      Array.isArray(s.views) && s.views.length >= 2 ? s.views : [],
     );
+    const effectiveSaveViews = sortCanonicalViews([
+      ...(enabledViews.length > 0 ? enabledViews : ['front', 'right', 'top']),
+      ...explicitMultiViews,
+    ]);
+    const finalRefDisplayName =
+      saveRefDisplayName.trim() || (customDrawingTitle || partName || partId).trim() || partId;
     const szPayload = surfaceZones.map((z) => ({
       zone_id: z.zone_id,
       zone_type: z.zone_type,
@@ -3685,7 +3729,7 @@ export function V3AagWorkbenchPanel({
       const saved = await saveV3ToReferenceDb({
         model_id: modelId,
         part_id: partId,
-        part_name: (customDrawingTitle || partName || partId).trim() || partId,
+        part_name: finalRefDisplayName,
         selections: selections.length > 0 ? selections : undefined,
         target_db: saveRefTargetDb,
         customer_id: saveRefTargetDb === 'customer' ? (saveRefCustomerId || null) : null,
@@ -3713,6 +3757,9 @@ export function V3AagWorkbenchPanel({
         setRenderResult(updatedRes);
       }
       refreshStatsAndCustomers();
+      if (saveRefTargetDb === 'customer' && !saveRefCustomerId && saveRefNewCustomer.trim()) {
+        window.dispatchEvent(new CustomEvent('v3-customers-updated'));
+      }
       partCacheRef.current.delete(`${modelId}::${partId}`);
       // Immediately refresh similar_drawings (~80ms disk cache hit) so the newly saved drawing appears live!
       analyseV3PartQueued(modelId, partId, selectedCustomerId || null, {
@@ -3732,6 +3779,9 @@ export function V3AagWorkbenchPanel({
             setSimilarSourceFilter('personal');
           } else if (saved.target_db === 'customer') {
             setSimilarSourceFilter('customer');
+            if (saved.customer_id) {
+              setSimilarCustomerFilter(saved.customer_id);
+            }
           } else if (saved.target_db === 'company') {
             setSimilarSourceFilter('company');
           }
@@ -3761,9 +3811,11 @@ export function V3AagWorkbenchPanel({
     partId,
     partName,
     customDrawingTitle,
+    saveRefDisplayName,
     saveRefTargetDb,
     saveRefCustomerId,
     saveRefNewCustomer,
+    selectedCustomerId,
     materialProcess,
     enabledViews,
     appliedDrawingNotes,
@@ -4826,11 +4878,38 @@ export function V3AagWorkbenchPanel({
                 {/* Similar Historical Drawings Card with 4-Source Database Selector */}
                 {analysis && analysis.similar_drawings && analysis.similar_drawings.length > 0 && (() => {
                   const allSims = analysis.similar_drawings;
-                  const custSims = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
-                  const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT' || s.source_type === 'CUSTOMER_SNAPSHOT');
+                  const custSimsAll = allSims.filter((s) => s.source_type === 'CUSTOMER_SNAPSHOT');
+                  const persSims = allSims.filter((s) => s.source_type === 'PERSONAL_SNAPSHOT');
                   const compSims = allSims.filter(
                     (s) => s.source_type === 'COMPANY_HISTORICAL' || s.source_type === 'COMPANY_SAVED_SNAPSHOT',
                   );
+                  const customerFilterOptions: Array<{ id: string; name: string; count: number }> = [];
+                  const seenCustIds = new Set<string>();
+                  for (const c of customers) {
+                    const cnt = custSimsAll.filter((s) => s.customer_id === c.customer_id).length;
+                    customerFilterOptions.push({ id: c.customer_id, name: c.name, count: cnt });
+                    seenCustIds.add(c.customer_id);
+                  }
+                  for (const s of custSimsAll) {
+                    if (s.customer_id && !seenCustIds.has(s.customer_id)) {
+                      const cnt = custSimsAll.filter((x) => x.customer_id === s.customer_id).length;
+                      customerFilterOptions.push({
+                        id: s.customer_id,
+                        name: s.customer_name || '客戶庫',
+                        count: cnt,
+                      });
+                      seenCustIds.add(s.customer_id);
+                    }
+                  }
+                  const activeCustFilter =
+                    similarCustomerFilter !== 'all' &&
+                    customerFilterOptions.some((o) => o.id === similarCustomerFilter)
+                      ? similarCustomerFilter
+                      : 'all';
+                  const custSims =
+                    activeCustFilter === 'all'
+                      ? custSimsAll
+                      : custSimsAll.filter((s) => s.customer_id === activeCustFilter);
                   const filteredSims =
                     similarSourceFilter === 'customer'
                       ? custSims
@@ -4847,7 +4926,7 @@ export function V3AagWorkbenchPanel({
                           <BookOpen size={12} color="#3b82f6" />
                           <span>相似歷史圖面（依純 3D 幾何檢索）</span>
                         </span>
-                        <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(4, filteredSims.length)} / {filteredSims.length}</span>
+                        <span style={{ fontSize: 10, color: '#737373' }}>顯示 {Math.min(6, filteredSims.length)} / {filteredSims.length}</span>
                       </div>
 
                       {/* 4-Source Database Filter Bar */}
@@ -4856,7 +4935,7 @@ export function V3AagWorkbenchPanel({
                           [
                             ['company', `公司原圖庫 (${compSims.length})`],
                             ['all', `全部 (${allSims.length})`],
-                            ['customer', `僅此客戶 (${custSims.length})`],
+                            ['customer', `客戶歸檔 (${custSimsAll.length})`],
                             ['personal', `個人歸檔 (${persSims.length})`],
                           ] as const
                         ).map(([key, lbl]) => (
@@ -4880,13 +4959,46 @@ export function V3AagWorkbenchPanel({
                         ))}
                       </div>
 
+                      {/* Per-Customer Selector when Customer Archive tab is active */}
+                      {similarSourceFilter === 'customer' && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 10, color: '#a3a3a3', whiteSpace: 'nowrap' }}>篩選客戶：</span>
+                          <select
+                            value={activeCustFilter}
+                            onChange={(e) => setSimilarCustomerFilter(e.target.value)}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              padding: '3px 6px',
+                              background: '#262626',
+                              border: '1px solid #404040',
+                              borderRadius: 3,
+                              color: '#f5f5f5',
+                              fontSize: 10,
+                            }}
+                          >
+                            <option value="all">全部客戶 ({custSimsAll.length})</option>
+                            {customerFilterOptions.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name} ({c.count})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
                       {filteredSims.length === 0 ? (
                         <div style={{ fontSize: 10, color: '#a3a3a3', padding: '4px 2px' }}>
-                          此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。
+                          {similarSourceFilter === 'customer'
+                            ? activeCustFilter === 'all'
+                              ? '目前尚無相似的客戶歸檔圖面，可於右上角「儲存納入參考庫」選擇客戶歸檔。'
+                              : '此客戶尚無與本零件相似的歸檔圖面，可切換「全部客戶」或「全部」檢視。'
+                            : '此資料庫來源目前尚無相似舊圖，可切換「全部」或「公司原圖庫」檢視。'}
                         </div>
                       ) : (
-                        filteredSims.slice(0, 4).map((sd) => {
+                        filteredSims.slice(0, 6).map((sd) => {
                           const isCompany = sd.source_type === 'COMPANY_HISTORICAL';
+                          const isCustomerSnap = sd.source_type === 'CUSTOMER_SNAPSHOT';
                           const refName = sd.drawing_file || sd.part_name;
                           const primaryUrl = isCompany
                             ? getV3ReferenceDrawingUrl(refName, { source: 'company' })
@@ -4912,7 +5024,7 @@ export function V3AagWorkbenchPanel({
                             >
                               <div style={{ minWidth: 0, flex: 1 }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : '#14532d', color: isCompany ? '#bfdbfe' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
+                                  <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: isCompany ? '#1e3a8a' : isCustomerSnap ? '#164e63' : '#14532d', color: isCompany ? '#bfdbfe' : isCustomerSnap ? '#a5f3fc' : '#bbf7d0', fontWeight: 600, flexShrink: 0 }}>
                                     {Math.round(sd.similarity * 100)}%
                                   </span>
                                   <span style={{ fontSize: 11, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -6116,6 +6228,28 @@ export function V3AagWorkbenchPanel({
               為避免資料庫無限疊加，同零件在目標資料庫中<strong>只會保留最新儲存的一版</strong>參與推薦檢索。
             </div>
             <div>
+              <label style={{ display: 'block', fontSize: 12, color: '#d4d4d4', marginBottom: 6 }}>
+                參考圖名稱（顯示於參考庫與相似圖面列表）
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                placeholder="輸入好辨識的參考圖名稱（例如：SHAFT-2AC085010H_標準三視圖）"
+                value={saveRefDisplayName}
+                onChange={(e) => setSaveRefDisplayName(e.target.value)}
+                style={{
+                  width: '100%',
+                  boxSizing: 'border-box',
+                  padding: '8px 10px',
+                  background: '#262626',
+                  border: '1px solid #404040',
+                  borderRadius: 4,
+                  color: '#f5f5f5',
+                  fontSize: 13,
+                }}
+              />
+            </div>
+            <div>
               <label style={{ display: 'block', fontSize: 12, color: '#d4d4d4', marginBottom: 6 }}>選擇目標資料庫</label>
               <select
                 value={saveRefTargetDb}
@@ -6161,7 +6295,11 @@ export function V3AagWorkbenchPanel({
               </button>
               <button
                 type="button"
-                disabled={isSavingRef || (saveRefTargetDb === 'customer' && !saveRefCustomerId && !saveRefNewCustomer.trim())}
+                disabled={
+                  isSavingRef ||
+                  !saveRefDisplayName.trim() ||
+                  (saveRefTargetDb === 'customer' && !saveRefCustomerId && !saveRefNewCustomer.trim())
+                }
                 onClick={handleConfirmSaveRef}
                 style={{
                   padding: '8px 16px',

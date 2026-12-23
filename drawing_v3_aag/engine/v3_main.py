@@ -3588,7 +3588,7 @@ class V3EngineService:
                 analysis["structural_signature"],
                 profile_id=profile_id,
                 min_similarity=0.72,
-                limit=5,
+                limit=15,
                 include_company_saved=use_company,
                 only_company_saved=False,
             )
@@ -3607,19 +3607,33 @@ class V3EngineService:
                     **ps,
                     "source_type": "COMPANY_SAVED_SNAPSHOT",
                     "source_label": "公司精選 V5 參考",
+                    "is_current_customer_match": False,
                     "can_apply_clone": True,
                 })
                 continue
-            is_cust_match = bool(customer_id and ps.get("customer_id") == customer_id)
-            if is_cust_match:
+            is_customer_snap = (tdb == "customer") or bool(ps.get("customer_id"))
+            is_cust_match = bool(is_customer_snap and customer_id and ps.get("customer_id") == customer_id)
+            if is_customer_snap:
                 cust_sim_cnt += 1
-            pers_sim_cnt += 1
-            tagged_similar.append({
-                **ps,
-                "source_type": "CUSTOMER_SNAPSHOT" if is_cust_match else "PERSONAL_SNAPSHOT",
-                "source_label": "同客戶參考庫" if is_cust_match else "個人參考庫",
-                "can_apply_clone": True,
-            })
+                cname = str(ps.get("customer_name") or "").strip()
+                if not cname or cname == "個人通用":
+                    cname = "客戶庫"
+                tagged_similar.append({
+                    **ps,
+                    "source_type": "CUSTOMER_SNAPSHOT",
+                    "source_label": f"客戶：{cname}",
+                    "is_current_customer_match": is_cust_match,
+                    "can_apply_clone": True,
+                })
+            else:
+                pers_sim_cnt += 1
+                tagged_similar.append({
+                    **ps,
+                    "source_type": "PERSONAL_SNAPSHOT",
+                    "source_label": "個人參考庫",
+                    "is_current_customer_match": False,
+                    "can_apply_clone": True,
+                })
 
         # Also query Company Historical Official Drawings (v3_historical_tolerances.db) for cold-start & original-drawing traceability!
         company_similar: list[dict[str, Any]] = []
@@ -3810,23 +3824,32 @@ class V3EngineService:
         #   - COMPANY_ONLY: Company Historical stays #1 (zero auto-apply shift!), while user's own saved
         #     personal/customer snapshots remain inspectable in the right-panel Personal/Customer tabs.
         #   - PERSONAL_ONLY / BOTH: Customer > Personal > Company Saved V5 > Company Historical Official
-        if not use_personal:
-            source_rank = {
-                "COMPANY_HISTORICAL": 0,
-                "COMPANY_SAVED_SNAPSHOT": 1,
-                "CUSTOMER_SNAPSHOT": 2,
-                "PERSONAL_SNAPSHOT": 3,
-            }
-        else:
-            source_rank = {
-                "CUSTOMER_SNAPSHOT": 0,
-                "PERSONAL_SNAPSHOT": 1,
-                "COMPANY_SAVED_SNAPSHOT": 2,
-                "COMPANY_HISTORICAL": 3,
-            }
+        def _similar_sort_key(m: dict[str, Any]) -> tuple[int, int, float]:
+            stype = str(m.get("source_type") or "")
+            if not use_personal:
+                base_rank = {
+                    "COMPANY_HISTORICAL": 0,
+                    "COMPANY_SAVED_SNAPSHOT": 1,
+                    "CUSTOMER_SNAPSHOT": 2,
+                    "PERSONAL_SNAPSHOT": 3,
+                }.get(stype, 9)
+                cust_tie = 0 if m.get("is_current_customer_match") else 1
+                return (base_rank, cust_tie, -float(m.get("similarity", 0.0)))
+            if stype == "CUSTOMER_SNAPSHOT":
+                base_rank = 0 if m.get("is_current_customer_match") else 2
+            elif stype == "PERSONAL_SNAPSHOT":
+                base_rank = 1
+            elif stype == "COMPANY_SAVED_SNAPSHOT":
+                base_rank = 3
+            elif stype == "COMPANY_HISTORICAL":
+                base_rank = 4
+            else:
+                base_rank = 9
+            return (base_rank, 0, -float(m.get("similarity", 0.0)))
+
         all_similar = sorted(
             tagged_similar + company_similar,
-            key=lambda m: (source_rank.get(m.get("source_type", ""), 9), -float(m.get("similarity", 0.0))),
+            key=_similar_sort_key,
         )
 
         if cached_rec_section is not None:
@@ -6881,6 +6904,7 @@ class V3EngineService:
         # Enrich selections with readable + cross-model geometric matching metadata
         enriched_snapshot_sels: list[dict[str, Any]] = []
         inferred_views: list[str] = []
+        explicit_multi_views: list[str] = []
         for sel in selections:
             it_meta = intents_by_id.get(sel.get("intent_id")) or sel.get("intent") or {}
             tcfg = sel.get("tolerance_config")
@@ -6900,6 +6924,10 @@ class V3EngineService:
             for sv in sel_views:
                 if sv not in inferred_views:
                     inferred_views.append(sv)
+            if len(sel_views) >= 2:
+                for sv in sel_views:
+                    if sv not in explicit_multi_views:
+                        explicit_multi_views.append(sv)
             enriched_snapshot_sels.append({
                 **sel,
                 "name": sel.get("name") or it_meta.get("name") or sel.get("intent_id"),
@@ -6912,7 +6940,10 @@ class V3EngineService:
 
         norm_enabled_views = [str(v).strip() for v in (enabled_views or []) if str(v).strip()]
         if not norm_enabled_views and inferred_views:
-            norm_enabled_views = inferred_views
+            norm_enabled_views = list(inferred_views)
+        for mv in explicit_multi_views:
+            if mv not in norm_enabled_views:
+                norm_enabled_views.append(mv)
         norm_notes = [str(n).strip() for n in (drawing_notes or []) if str(n).strip()]
         norm_zones = [dict(z) for z in (surface_zones or []) if isinstance(z, dict)]
         norm_gen_tol = [dict(r) for r in (general_tolerance_table or []) if isinstance(r, dict)] if general_tolerance_table else None
@@ -7008,6 +7039,7 @@ class V3EngineService:
         self.invalidate_analysis_cache(profile_id=None if tdb == "company" else profile_id)
         return {
             "snapshot_id": snap["snapshot_id"],
+            "part_name": snap["part_name"],
             "target_db": tdb,
             "customer_id": eff_cid,
             "canonical_part_key": ckey,

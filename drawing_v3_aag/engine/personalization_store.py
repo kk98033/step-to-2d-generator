@@ -1001,7 +1001,7 @@ class V3PersonalizationStore:
                     "part_family": r["part_family"],
                     "target_db": tdb,
                     "customer_id": cid,
-                    "customer_name": cust_map.get(str(cid), "個人通用") if cid else ("公司精選參考庫" if tdb == "company" else "個人通用"),
+                    "customer_name": cust_map.get(str(cid), "客戶庫") if cid else ("公司精選參考庫" if tdb == "company" else "個人通用"),
                     "material_process": r["material_process"],
                     "render_id": rid,
                     "structural_signature": sig,
