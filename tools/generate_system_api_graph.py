@@ -22,6 +22,11 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKEND_FILES = (
     ROOT / "web_app/backend/server.py",
     ROOT / "web_app/backend/account_api.py",
+    ROOT / "web_app/backend/case_library_api.py",
+    ROOT / "web_app/backend/v3_aag_api.py",
+    ROOT / "web_app/backend/v3_kb_admin_api.py",
+    ROOT / "web_app/backend/v4_lab_api.py",
+    ROOT / "web_app/backend/bom_proxy.py",
 )
 FRONTEND_ROOT = ROOT / "web_app/frontend/src"
 WORKER_FILE = ROOT / "tools/cad_annotation_worker.py"
@@ -41,7 +46,7 @@ def rel(path: Path) -> str:
 
 
 def normalize_path(value: str) -> str:
-    value = value.replace("${API_BASE}", "")
+    value = value.replace("${API_BASE}", "").replace("${API}", "")
     value = re.sub(r"\$\{[^}]+\}", "{param}", value)
     value = value.split("?", 1)[0]
     value = re.sub(r"//+", "/", value.strip())
@@ -97,13 +102,35 @@ def module_functions(statements: list[ast.stmt]) -> list[ast.FunctionDef | ast.A
     return found
 
 
+def _extract_router_prefixes(tree: ast.Module) -> dict[str, str]:
+    """Extract APIRouter(prefix=...) variable-name -> prefix map from a backend module."""
+    prefixes: dict[str, str] = {"app": ""}
+    for stmt in tree.body:
+        if not isinstance(stmt, ast.Assign) or not isinstance(stmt.value, ast.Call):
+            continue
+        if called_name(stmt.value.func) != "APIRouter":
+            continue
+        pref = ""
+        for kw in stmt.value.keywords:
+            if kw.arg == "prefix":
+                lit = literal_string(kw.value)
+                if lit is not None:
+                    pref = lit
+        for tgt in stmt.targets:
+            if isinstance(tgt, ast.Name):
+                prefixes[tgt.id] = pref
+    return prefixes
+
+
 def scan_backend() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     routes: list[dict[str, Any]] = []
     calls: list[dict[str, Any]] = []
     for path in BACKEND_FILES:
+        if not path.is_file():
+            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         module = path.stem
-        prefix = "/api" if path.name == "account_api.py" else ""
+        router_prefixes = _extract_router_prefixes(tree)
         functions = module_functions(tree.body)
         local_functions = {item.name for item in functions}
         for function in functions:
@@ -114,9 +141,9 @@ def scan_backend() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 method = decorator.func.attr.lower()
                 owner = called_name(decorator.func.value)
                 endpoint = literal_string(decorator.args[0]) if decorator.args else None
-                if method not in HTTP_METHODS or owner not in {"app", "router"} or endpoint is None:
+                if method not in HTTP_METHODS or owner not in router_prefixes or endpoint is None:
                     continue
-                full_path = normalize_path(prefix + endpoint)
+                full_path = normalize_path(router_prefixes[owner] + endpoint)
                 routes.append(
                     {
                         "id": node_id("api", route_key(method, full_path)),

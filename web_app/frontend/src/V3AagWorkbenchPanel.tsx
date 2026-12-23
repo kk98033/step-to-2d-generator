@@ -1703,28 +1703,6 @@ function V4DrawingViewport2D({
               <span>下載 DXF</span>
             </a>
           )}
-          {result.files.dxf_paperspace && result.files.dxf_paperspace !== result.files.dxf && (
-            <a
-              href={result.files.dxf_paperspace}
-              download
-              title="下載桌機 AutoCAD 傳統多視埠配置版 DXF（開啟後切換至 V3_ENGINEERING_SHEET 配置分頁；AutoCAD 網頁版 View-only 建議使用「下載 DXF」）"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '5px 8px',
-                background: '#262626',
-                border: '1px solid #404040',
-                borderRadius: 4,
-                color: '#d4d4d4',
-                textDecoration: 'none',
-                fontSize: 11,
-              }}
-            >
-              <Download size={12} />
-              <span>配置版 DXF</span>
-            </a>
-          )}
           {result.files.pdf && (
             <a
               href={result.files.pdf}
@@ -4903,7 +4881,7 @@ export function V3AagWorkbenchPanel({
                   }
                   const activeCustFilter =
                     similarCustomerFilter !== 'all' &&
-                    customerFilterOptions.some((o) => o.id === similarCustomerFilter)
+                      customerFilterOptions.some((o) => o.id === similarCustomerFilter)
                       ? similarCustomerFilter
                       : 'all';
                   const custSims =

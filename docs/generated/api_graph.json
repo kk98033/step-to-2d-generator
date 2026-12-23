@@ -1,6 +1,11 @@
 {
   "edges": [
     {
+      "from": "api_022f4d1f05",
+      "to": "backend:v3_kb_admin_api:kb_start_ingest",
+      "type": "handled_by"
+    },
+    {
       "from": "api_05ca578439",
       "to": "backend:server:save_tolerance_case",
       "type": "handled_by"
@@ -16,8 +21,18 @@
       "type": "handled_by"
     },
     {
+      "from": "api_07b5fdb406",
+      "to": "backend:v3_kb_admin_api:kb_create_scheme",
+      "type": "handled_by"
+    },
+    {
       "from": "api_083a730bfd",
       "to": "backend:account_api:admin_bulk_delete_users",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_0bbc257f0e",
+      "to": "backend:case_library_api:create_collection",
       "type": "handled_by"
     },
     {
@@ -46,6 +61,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_107e05b400",
+      "to": "backend:v4_lab_api:get_parametric_2d_sheet_file_v4",
+      "type": "handled_by"
+    },
+    {
       "from": "api_12c6e3426c",
       "to": "backend:server:admin_accounts_page",
       "type": "handled_by"
@@ -61,6 +81,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_14bca83b4d",
+      "to": "backend:v3_aag_api:update_engineer_profile",
+      "type": "handled_by"
+    },
+    {
       "from": "api_16c11b71f7",
       "to": "backend:server:admin_accounts_page",
       "type": "handled_by"
@@ -68,6 +93,21 @@
     {
       "from": "api_1783356baa",
       "to": "backend:server:get_drawing_details",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_182d4ba922",
+      "to": "backend:v3_aag_api:recommend_tolerances_v3",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_191a519218",
+      "to": "backend:v3_aag_api:list_available_engines",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_195576152d",
+      "to": "backend:v3_aag_api:reset_personal_habits_endpoint",
       "type": "handled_by"
     },
     {
@@ -83,6 +123,11 @@
     {
       "from": "api_1eec223a19",
       "to": "backend:server:download_tolerance_audit_source_step",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_1f256ffe88",
+      "to": "backend:v4_lab_api:get_v5_convergence_image",
       "type": "handled_by"
     },
     {
@@ -111,13 +156,38 @@
       "type": "handled_by"
     },
     {
+      "from": "api_26107ab4e6",
+      "to": "backend:case_library_api:curate_artifact",
+      "type": "handled_by"
+    },
+    {
       "from": "api_265a62585b",
       "to": "backend:server:get_active_annotation_job",
       "type": "handled_by"
     },
     {
+      "from": "api_26b9977de0",
+      "to": "backend:v3_aag_api:get_active_v3_render_job",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_26dcd33d60",
+      "to": "backend:case_library_api:collections",
+      "type": "handled_by"
+    },
+    {
       "from": "api_2770f3a162",
       "to": "backend:account_api:admin_update_recommendation_tag",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_2793d4d0a6",
+      "to": "backend:server:rename_model_endpoint",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_282ab7bc33",
+      "to": "backend:case_library_api:create_customer",
       "type": "handled_by"
     },
     {
@@ -131,6 +201,21 @@
       "type": "handled_by"
     },
     {
+      "from": "api_2e2cbcef0f",
+      "to": "backend:case_library_api:update_collection",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_2fe9dfbfc1",
+      "to": "backend:account_api:admin_run_backup_now",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_303125c3de",
+      "to": "backend:v3_aag_api:list_reference_snapshots",
+      "type": "handled_by"
+    },
+    {
       "from": "api_320c83515b",
       "to": "backend:account_api:admin_list_trash",
       "type": "handled_by"
@@ -138,6 +223,11 @@
     {
       "from": "api_331cca1ba7",
       "to": "backend:account_api:admin_purge_expired_trash",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_336024c2e2",
+      "to": "backend:v3_aag_api:get_latest_v3_render_for_part",
       "type": "handled_by"
     },
     {
@@ -151,6 +241,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_3743b08c45",
+      "to": "backend:v3_aag_api:delete_v3_render_history_item",
+      "type": "handled_by"
+    },
+    {
       "from": "api_37b9e05670",
       "to": "backend:server:get_model",
       "type": "handled_by"
@@ -158,6 +253,16 @@
     {
       "from": "api_37f2e66f6f",
       "to": "backend:server:admin_accounts_page",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_384cf3a375",
+      "to": "backend:v3_kb_admin_api:admin_approve_submission",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_3856daea30",
+      "to": "backend:v3_kb_admin_api:admin_delete_submission",
       "type": "handled_by"
     },
     {
@@ -176,6 +281,21 @@
       "type": "handled_by"
     },
     {
+      "from": "api_3bcd1ab8d7",
+      "to": "backend:v3_aag_api:get_engineer_profile",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_3cddff10b1",
+      "to": "backend:v3_aag_api:submit_v3_analyse_job",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_3d3974a8b3",
+      "to": "backend:v3_kb_admin_api:kb_toggle_drawing",
+      "type": "handled_by"
+    },
+    {
       "from": "api_40f718de18",
       "to": "backend:server:compare_files",
       "type": "handled_by"
@@ -191,8 +311,28 @@
       "type": "handled_by"
     },
     {
+      "from": "api_451e034bbd",
+      "to": "backend:v3_aag_api:get_face_mesh_v3",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_46d65ed468",
+      "to": "backend:account_api:admin_get_backups",
+      "type": "handled_by"
+    },
+    {
       "from": "api_472db4fd33",
       "to": "backend:server:update_tolerances",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_49a7a94ab0",
+      "to": "backend:case_library_api:update_customer",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_49ab786d01",
+      "to": "backend:v3_aag_api:delete_reference_snapshot",
       "type": "handled_by"
     },
     {
@@ -201,13 +341,43 @@
       "type": "handled_by"
     },
     {
+      "from": "api_4a680368df",
+      "to": "backend:v3_aag_api:render_drawing_v3",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_4b16d5aa30",
+      "to": "backend:v3_aag_api:get_v3_render_job_status",
+      "type": "handled_by"
+    },
+    {
       "from": "api_4b1ecf7daa",
       "to": "backend:account_api:me",
       "type": "handled_by"
     },
     {
+      "from": "api_4d28c8191c",
+      "to": "backend:v3_aag_api:analyse_part_v3",
+      "type": "handled_by"
+    },
+    {
       "from": "api_4e604319d3",
       "to": "backend:server:download_drawing_file",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_4f93898d91",
+      "to": "backend:case_library_api:export_cases",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_50007d0103",
+      "to": "backend:v3_kb_admin_api:kb_list_schemes",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_51d966f8d7",
+      "to": "backend:v3_aag_api:list_demo_rules",
       "type": "handled_by"
     },
     {
@@ -221,8 +391,28 @@
       "type": "handled_by"
     },
     {
+      "from": "api_573c87f3bb",
+      "to": "backend:v3_kb_admin_api:kb_upload_submission",
+      "type": "handled_by"
+    },
+    {
       "from": "api_5864569b89",
       "to": "backend:server:list_processed_fan_20260625",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_59608c0bd6",
+      "to": "backend:v3_aag_api:list_engineer_customers",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_5acc996cce",
+      "to": "backend:v3_aag_api:create_engineer_customer",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_5b9a024a18",
+      "to": "backend:v3_aag_api:get_v3_analysis_job_status",
       "type": "handled_by"
     },
     {
@@ -233,6 +423,11 @@
     {
       "from": "api_5bf64c0c4d",
       "to": "backend:server:admin_set_runtime_maintenance",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_5c660b5ffd",
+      "to": "backend:account_api:admin_update_backup_settings",
       "type": "handled_by"
     },
     {
@@ -256,8 +451,38 @@
       "type": "handled_by"
     },
     {
+      "from": "api_5f22a22dd0",
+      "to": "backend:v3_aag_api:save_demo_rule",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_618274438a",
+      "to": "backend:case_library_api:review_share",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_61bedc0f5e",
+      "to": "backend:v3_kb_admin_api:kb_list_batches",
+      "type": "handled_by"
+    },
+    {
       "from": "api_62b736f244",
       "to": "backend:account_api:admin_create_company_email_domain",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_62fa92539b",
+      "to": "backend:account_api:admin_export_initial_passwords",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_630cce4379",
+      "to": "backend:v3_kb_admin_api:kb_delete_my_submission",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_66fc578c37",
+      "to": "backend:v4_lab_api:generate_notes_v4",
       "type": "handled_by"
     },
     {
@@ -286,6 +511,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_73a49c4a36",
+      "to": "backend:v4_lab_api:resolve_derived_materials_v4",
+      "type": "handled_by"
+    },
+    {
       "from": "api_74a67d91dc",
       "to": "backend:server:submit_custom_annotation_drawing",
       "type": "handled_by"
@@ -293,6 +523,11 @@
     {
       "from": "api_74db88143f",
       "to": "backend:account_api:auth_config",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_750079ad55",
+      "to": "backend:case_library_api:remove_case",
       "type": "handled_by"
     },
     {
@@ -316,8 +551,23 @@
       "type": "handled_by"
     },
     {
+      "from": "api_7d2f4bddd4",
+      "to": "backend:v3_aag_api:delete_personal_case",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_7f4543367e",
+      "to": "backend:case_library_api:cases",
+      "type": "handled_by"
+    },
+    {
       "from": "api_8078c6d9ef",
       "to": "backend:server:admin_accounts_page",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_818053ae4a",
+      "to": "backend:v3_aag_api:get_v3_render_history_detail",
       "type": "handled_by"
     },
     {
@@ -328,6 +578,16 @@
     {
       "from": "api_83708bfd8b",
       "to": "backend:account_api:admin_create_recommendation_tag",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_85280d04e1",
+      "to": "backend:v4_lab_api:post_v5_convergence_user_feedback",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_85a279ee34",
+      "to": "backend:v3_kb_admin_api:kb_rollback_batch",
       "type": "handled_by"
     },
     {
@@ -351,13 +611,28 @@
       "type": "handled_by"
     },
     {
+      "from": "api_9184095b1c",
+      "to": "backend:v4_lab_api:get_v4_lab_info",
+      "type": "handled_by"
+    },
+    {
       "from": "api_93d575c7c7",
       "to": "backend:account_api:restore_engineer_trash",
       "type": "handled_by"
     },
     {
+      "from": "api_9541a880b0",
+      "to": "backend:v4_lab_api:get_v5_convergence_state",
+      "type": "handled_by"
+    },
+    {
       "from": "api_979db7672d",
       "to": "backend:account_api:get_preferences",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_980aa4646f",
+      "to": "backend:v3_kb_admin_api:kb_scan_folder",
       "type": "handled_by"
     },
     {
@@ -368,6 +643,11 @@
     {
       "from": "api_998593a2db",
       "to": "backend:server:get_active_job",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_99aa428737",
+      "to": "backend:case_library_api:delete_customer",
       "type": "handled_by"
     },
     {
@@ -391,6 +671,21 @@
       "type": "handled_by"
     },
     {
+      "from": "api_a064f51c30",
+      "to": "backend:v3_aag_api:list_active_v3_jobs",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_a0699d93ed",
+      "to": "backend:bom_proxy:bom_root",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_a10a972f58",
+      "to": "backend:case_library_api:artifacts",
+      "type": "handled_by"
+    },
+    {
       "from": "api_a1982fabdf",
       "to": "backend:account_api:admin_operation_logs",
       "type": "handled_by"
@@ -406,6 +701,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_a38e16ee9b",
+      "to": "backend:v3_aag_api:list_v3_render_history",
+      "type": "handled_by"
+    },
+    {
       "from": "api_a4e83714f0",
       "to": "backend:server:get_tolerance_stats",
       "type": "handled_by"
@@ -416,8 +716,18 @@
       "type": "handled_by"
     },
     {
+      "from": "api_a6b9545b75",
+      "to": "backend:v3_aag_api:submit_v3_render_job",
+      "type": "handled_by"
+    },
+    {
       "from": "api_a6c5ae5102",
       "to": "backend:server:get_candidate_annotation_rules",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_a7e8afc32f",
+      "to": "backend:server:get_model_thumbnail",
       "type": "handled_by"
     },
     {
@@ -431,8 +741,23 @@
       "type": "handled_by"
     },
     {
+      "from": "api_a94b1faa81",
+      "to": "backend:v3_kb_admin_api:kb_list_my_submissions",
+      "type": "handled_by"
+    },
+    {
       "from": "api_a9ca548bab",
       "to": "backend:server:get_tolerances",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_ac0c5bc45a",
+      "to": "backend:v3_kb_admin_api:admin_reject_submission",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_afbb625fd7",
+      "to": "backend:case_library_api:request_share",
       "type": "handled_by"
     },
     {
@@ -456,8 +781,43 @@
       "type": "handled_by"
     },
     {
+      "from": "api_b626443e8b",
+      "to": "backend:case_library_api:compatibility",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_b8d8497fc3",
+      "to": "backend:v3_aag_api:get_active_v3_analysis_job",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_b90976a0e4",
+      "to": "backend:v3_kb_admin_api:kb_submission_capabilities",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_ba1c5ace22",
+      "to": "backend:v3_kb_admin_api:kb_update_config",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_bb38f36606",
+      "to": "backend:server:delete_model_endpoint",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_bc049b49b1",
+      "to": "backend:v3_aag_api:apply_company_drawing_v3",
+      "type": "handled_by"
+    },
+    {
       "from": "api_bc8142994f",
       "to": "backend:server:admin_stress_test_config",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_be3f3e08f7",
+      "to": "backend:v3_kb_admin_api:kb_list_drawings",
       "type": "handled_by"
     },
     {
@@ -471,6 +831,16 @@
       "type": "handled_by"
     },
     {
+      "from": "api_c2d0e3878e",
+      "to": "backend:server:v5_convergence_monitor_page",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_c3b4f4401b",
+      "to": "backend:server:get_model_db_impact",
+      "type": "handled_by"
+    },
+    {
       "from": "api_c6db0ec742",
       "to": "backend:server:admin_accounts_page",
       "type": "handled_by"
@@ -478,6 +848,11 @@
     {
       "from": "api_c76457e41b",
       "to": "backend:server:admin_start_auto_safe_stress_test",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_c7d03e2920",
+      "to": "backend:v3_kb_admin_api:kb_ingest_status",
       "type": "handled_by"
     },
     {
@@ -496,6 +871,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_cb3182b044",
+      "to": "backend:v3_kb_admin_api:kb_delete_drawing",
+      "type": "handled_by"
+    },
+    {
       "from": "api_cc99451e92",
       "to": "backend:server:admin_restore_stress_settings",
       "type": "handled_by"
@@ -511,8 +891,23 @@
       "type": "handled_by"
     },
     {
+      "from": "api_d2236bb2f1",
+      "to": "backend:v3_aag_api:measure_faces_v3",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_d6f67602f7",
+      "to": "backend:v3_aag_api:save_to_reference_db",
+      "type": "handled_by"
+    },
+    {
       "from": "api_d752871c43",
       "to": "backend:server:get_drawing_package",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_d80bdeefb1",
+      "to": "backend:v4_lab_api:download_companion_pack_v4",
       "type": "handled_by"
     },
     {
@@ -531,8 +926,28 @@
       "type": "handled_by"
     },
     {
+      "from": "api_db160f4915",
+      "to": "backend:v3_kb_admin_api:kb_overview",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_db49a52dd1",
+      "to": "backend:v3_aag_api:get_v3_stats",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_db70b88656",
+      "to": "backend:v4_lab_api:post_v5_convergence_user_review",
+      "type": "handled_by"
+    },
+    {
       "from": "api_dbc68176ec",
       "to": "backend:account_api:admin_audit_events",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_dca1103b78",
+      "to": "backend:account_api:admin_download_backup_file",
       "type": "handled_by"
     },
     {
@@ -543,6 +958,16 @@
     {
       "from": "api_df516ab627",
       "to": "backend:server:get_tolerance_audit_model_preview",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_df7354a3b7",
+      "to": "backend:v3_kb_admin_api:admin_rescan_submission",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_e12c0018fe",
+      "to": "backend:v3_aag_api:batch_delete_v3_render_history",
       "type": "handled_by"
     },
     {
@@ -576,6 +1001,16 @@
       "type": "handled_by"
     },
     {
+      "from": "api_e9cbf03d4c",
+      "to": "backend:case_library_api:share_requests",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_e9ee67141c",
+      "to": "backend:v3_aag_api:preview_reference_drawing_v3",
+      "type": "handled_by"
+    },
+    {
       "from": "api_ea1d38d400",
       "to": "backend:server:admin_workforce_dashboard",
       "type": "handled_by"
@@ -591,13 +1026,28 @@
       "type": "handled_by"
     },
     {
+      "from": "api_ec08d984be",
+      "to": "backend:v3_aag_api:delete_engineer_customer",
+      "type": "handled_by"
+    },
+    {
       "from": "api_ec249a57a0",
       "to": "backend:server:admin_knowledge_base_page",
       "type": "handled_by"
     },
     {
+      "from": "api_ed43ff0c8b",
+      "to": "backend:v3_kb_admin_api:admin_list_submissions",
+      "type": "handled_by"
+    },
+    {
       "from": "api_eefd637ef5",
       "to": "backend:server:get_drawing_history",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_f229b7106e",
+      "to": "backend:case_library_api:source_file",
       "type": "handled_by"
     },
     {
@@ -613,6 +1063,16 @@
     {
       "from": "api_f8a4a78361",
       "to": "backend:account_api:integration_ack_credential_notification",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_f8e3a892e9",
+      "to": "backend:v3_aag_api:list_personal_cases",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_f91647fd48",
+      "to": "backend:v3_aag_api:submit_v3_apply_company_job",
       "type": "handled_by"
     },
     {
@@ -651,9 +1111,24 @@
       "type": "handled_by"
     },
     {
+      "from": "api_fef4bf0d47",
+      "to": "backend:v4_lab_api:generate_parametric_2d_sheet_v4",
+      "type": "handled_by"
+    },
+    {
       "from": "api_ffd7dc53c2",
       "to": "backend:account_api:admin_download_user_import_template",
       "type": "handled_by"
+    },
+    {
+      "from": "backend:account_api:admin_bulk_delete_users",
+      "to": "backend:account_api:_notify_user_session_revoked",
+      "type": "calls"
+    },
+    {
+      "from": "backend:account_api:admin_delete_user",
+      "to": "backend:account_api:_notify_user_session_revoked",
+      "type": "calls"
     },
     {
       "from": "backend:account_api:admin_import_users",
@@ -666,13 +1141,28 @@
       "type": "calls"
     },
     {
+      "from": "backend:account_api:admin_reset_password",
+      "to": "backend:account_api:_notify_user_session_revoked",
+      "type": "calls"
+    },
+    {
       "from": "backend:account_api:admin_resolve_import_domains",
       "to": "backend:account_api:_import_rows_with_domain_review",
       "type": "calls"
     },
     {
+      "from": "backend:account_api:admin_update_user",
+      "to": "backend:account_api:_notify_user_session_revoked",
+      "type": "calls"
+    },
+    {
       "from": "backend:account_api:change_password",
       "to": "backend:account_api:_request_token",
+      "type": "calls"
+    },
+    {
+      "from": "backend:account_api:logout",
+      "to": "backend:account_api:_notify_user_session_revoked",
       "type": "calls"
     },
     {
@@ -683,6 +1173,76 @@
     {
       "from": "backend:account_api:presence_heartbeat",
       "to": "backend:account_api:_request_token",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:cases",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:create_collection",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:create_customer",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:curate_artifact",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:curate_artifact",
+      "to": "backend:case_library_api:collections",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:curate_artifact",
+      "to": "worker:native_case_payloads",
+      "type": "dispatches"
+    },
+    {
+      "from": "backend:case_library_api:delete_customer",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:export_cases",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:remove_case",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:request_share",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:review_share",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:source_file",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:update_collection",
+      "to": "backend:case_library_api:call",
+      "type": "calls"
+    },
+    {
+      "from": "backend:case_library_api:update_customer",
+      "to": "backend:case_library_api:call",
       "type": "calls"
     },
     {
@@ -794,6 +1354,11 @@
       "from": "backend:server:_candidate_annotation_rules_impl",
       "to": "worker:experimental_candidates",
       "type": "dispatches"
+    },
+    {
+      "from": "backend:server:_ensure_model_thumbnail",
+      "to": "backend:server:_render_stl_isometric_thumbnail",
+      "type": "calls"
     },
     {
       "from": "backend:server:_find_tolerance_case",
@@ -1251,6 +1816,11 @@
       "type": "calls"
     },
     {
+      "from": "backend:server:delete_model_endpoint",
+      "to": "backend:server:_safe_output_dir",
+      "type": "calls"
+    },
+    {
       "from": "backend:server:download_drawing_file",
       "to": "backend:server:lookup_drawing_paths",
       "type": "calls"
@@ -1398,6 +1968,21 @@
     {
       "from": "backend:server:get_model",
       "to": "backend:server:build_parts_map",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:get_model_db_impact",
+      "to": "backend:server:_safe_output_dir",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:get_model_thumbnail",
+      "to": "backend:server:_ensure_model_thumbnail",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:get_model_thumbnail",
+      "to": "backend:server:_safe_output_dir",
       "type": "calls"
     },
     {
@@ -1611,6 +2196,11 @@
       "type": "calls"
     },
     {
+      "from": "backend:server:rename_model_endpoint",
+      "to": "backend:server:_safe_output_dir",
+      "type": "calls"
+    },
+    {
       "from": "backend:server:render_dxf_to_pdf_cached",
       "to": "backend:server:render_dxf_to_svg_cached",
       "type": "calls"
@@ -1642,12 +2232,22 @@
     },
     {
       "from": "backend:server:run_compare_job",
+      "to": "backend:server:_ensure_model_thumbnail",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:run_compare_job",
       "to": "backend:server:_set_job_state",
       "type": "calls"
     },
     {
       "from": "backend:server:run_compare_job",
       "to": "backend:server:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:run_job",
+      "to": "backend:server:_ensure_model_thumbnail",
       "type": "calls"
     },
     {
@@ -1802,17 +2402,1007 @@
     },
     {
       "from": "backend:server:upload_file",
-      "to": "backend:server:_set_job_state",
-      "type": "calls"
-    },
-    {
-      "from": "backend:server:upload_file",
       "to": "backend:server:_utc_iso",
       "type": "calls"
     },
     {
       "from": "backend:server:upload_file",
       "to": "backend:server:run_job",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_acquire_slot_cancellable",
+      "to": "backend:v3_aag_api:_get_cancel_reason",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_compute_assembly_hint",
+      "to": "backend:v3_aag_api:is_full_assembly_part_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_ensure_v3_watchdog_started",
+      "to": "backend:v3_aag_api:run_v3_watchdog_sweep",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_execute_v3_render_payload",
+      "to": "backend:v3_aag_api:_file_url_from_output",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_execute_v3_render_payload",
+      "to": "backend:v3_aag_api:_run_v3_isolated_or_direct",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_execute_v3_render_payload",
+      "to": "backend:v3_aag_api:_safe_remove_render_dir",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_execute_v3_render_payload",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_execute_v3_render_payload",
+      "to": "backend:v3_aag_api:_write_v3_operation_audit",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_lookup_valid_cached_render",
+      "to": "backend:v3_aag_api:_render_files_still_exist",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_normalize_render_request",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_resolve_model_step",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_resolve_model_step",
+      "to": "backend:v3_aag_api:_safe_segment",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_resolve_reference_dxf_path",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "to": "backend:v3_aag_api:_acquire_slot_cancellable",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "to": "backend:v3_aag_api:_get_cancel_event",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "to": "backend:v3_aag_api:_get_cancel_reason",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "to": "backend:v3_aag_api:_prune_terminal_v3_analysis_jobs",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_acquire_slot_cancellable",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_execute_v3_render_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_get_cancel_event",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_get_cancel_reason",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_prune_terminal_v3_render_jobs",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_async_v3_render_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_with_capacity_slot",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_run_with_capacity_slot",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_set_job_cancelled",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_v3_analysis_job_payload",
+      "to": "backend:v3_aag_api:_v3_analysis_queue_position",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_v3_render_job_payload",
+      "to": "backend:v3_aag_api:_v3_render_queue_position",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_write_v3_operation_audit",
+      "to": "backend:v3_aag_api:_current_git_commit",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:_write_v3_operation_audit",
+      "to": "backend:v3_aag_api:_file_sha256_safe",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:analyse_part_v3",
+      "to": "backend:v3_aag_api:_compute_assembly_hint",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:analyse_part_v3",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:analyse_part_v3",
+      "to": "backend:v3_aag_api:_run_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:analyse_part_v3",
+      "to": "backend:v3_aag_api:_sanitize_analysis_for_role",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:analyse_part_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:apply_company_drawing_v3",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:apply_company_drawing_v3",
+      "to": "backend:v3_aag_api:_run_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:apply_company_drawing_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:batch_delete_v3_render_history",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:batch_delete_v3_render_history",
+      "to": "backend:v3_aag_api:_safe_remove_render_dir",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:batch_delete_v3_render_history",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:cancel_user_v3_jobs",
+      "to": "backend:v3_aag_api:_emit_v3_audit",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:cancel_user_v3_jobs",
+      "to": "backend:v3_aag_api:_set_job_cancelled",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:configure_v3_runtime_bridge",
+      "to": "backend:v3_aag_api:_ensure_v3_watchdog_started",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:create_engineer_customer",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_engineer_customer",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_personal_case",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_reference_snapshot",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_v3_render_history_item",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_v3_render_history_item",
+      "to": "backend:v3_aag_api:_safe_remove_render_dir",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:delete_v3_render_history_item",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_active_v3_analysis_job",
+      "to": "backend:v3_aag_api:_active_v3_analysis_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_active_v3_analysis_job",
+      "to": "backend:v3_aag_api:_v3_analysis_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_active_v3_render_job",
+      "to": "backend:v3_aag_api:_active_v3_render_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_active_v3_render_job",
+      "to": "backend:v3_aag_api:_v3_render_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_engineer_profile",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_face_mesh_v3",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_face_mesh_v3",
+      "to": "backend:v3_aag_api:_run_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_face_mesh_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_latest_v3_render_for_part",
+      "to": "backend:v3_aag_api:_render_files_still_exist",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_latest_v3_render_for_part",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_latest_v3_render_for_part",
+      "to": "backend:v3_aag_api:_safe_segment",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_latest_v3_render_for_part",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_v3_analysis_job_status",
+      "to": "backend:v3_aag_api:_v3_analysis_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_v3_render_history_detail",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_v3_render_job_status",
+      "to": "backend:v3_aag_api:_v3_render_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_v3_stats",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:get_v3_stats",
+      "to": "backend:v3_aag_api:list_personal_cases",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_active_v3_jobs",
+      "to": "backend:v3_aag_api:get_v3_active_jobs_snapshot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_demo_rules",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_engineer_customers",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_personal_cases",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_reference_snapshots",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:list_v3_render_history",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:measure_faces_v3",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:measure_faces_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:preview_reference_drawing_v3",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:preview_reference_drawing_v3",
+      "to": "backend:v3_aag_api:_resolve_reference_dxf_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:preview_reference_drawing_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:recommend_tolerances_v3",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:recommend_tolerances_v3",
+      "to": "backend:v3_aag_api:_run_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:recommend_tolerances_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_active_v3_render_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_compute_render_cache_key",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_execute_v3_render_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_lookup_valid_cached_render",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_normalize_render_request",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_run_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:_v3_render_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:render_drawing_v3",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:reset_personal_habits_endpoint",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:run_v3_watchdog_sweep",
+      "to": "backend:v3_aag_api:_emit_v3_audit",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:run_v3_watchdog_sweep",
+      "to": "backend:v3_aag_api:_parse_iso_ts",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:run_v3_watchdog_sweep",
+      "to": "backend:v3_aag_api:_set_job_cancelled",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:save_demo_rule",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:save_demo_rule",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:save_to_reference_db",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:save_to_reference_db",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_active_v3_analysis_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_compute_assembly_hint",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_get_cancel_event",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_run_v3_isolated_or_direct",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_sanitize_analysis_for_role",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:_v3_analysis_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_analyse_job",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_active_v3_analysis_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_get_cancel_event",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_resolve_model_step",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_run_async_v3_analysis_job",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_run_v3_isolated_or_direct",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:_v3_analysis_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_apply_company_job",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_active_v3_render_job_for_user",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_compute_render_cache_key",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_lookup_valid_cached_render",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_normalize_render_request",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_run_async_v3_render_job",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:_v3_render_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_render_job",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:_compute_render_cache_key",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:_require_bridge",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:_run_async_v3_render_job",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:_v3_render_job_payload",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:submit_v3_replay_job",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_aag_api:update_engineer_profile",
+      "to": "backend:v3_aag_api:get_v3_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "to": "backend:v3_kb_admin_api:_forward_bom_files_to_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "to": "backend:v3_kb_admin_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_approve_submission",
+      "to": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_delete_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_list_submissions",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_reject_submission",
+      "to": "backend:v3_kb_admin_api:_utc_iso",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_reject_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_rescan_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:admin_rescan_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_create_scheme",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_delete_drawing",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_delete_my_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_ingest_status",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_list_batches",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_list_drawings",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_list_my_submissions",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_list_schemes",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_overview",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_overview",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_rollback_batch",
+      "to": "backend:v3_kb_admin_api:_invalidate_ref_dxf_cache",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_rollback_batch",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_scan_folder",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_start_ingest",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_submission_capabilities",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_toggle_drawing",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_update_config",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_upload_submission",
+      "to": "backend:v3_kb_admin_api:_approve_submission_impl",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_upload_submission",
+      "to": "backend:v3_kb_admin_api:_ingest_uploaded_files_to_private_stores",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_upload_submission",
+      "to": "backend:v3_kb_admin_api:_parse_str_list_field",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_upload_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_admin_service",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v3_kb_admin_api:kb_upload_submission",
+      "to": "backend:v3_kb_admin_api:get_kb_staging_manager",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:_resolve_allowed_reference_dxf_for_pack",
+      "to": "backend:v4_lab_api:_is_within_any_root",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:download_companion_pack_v4",
+      "to": "backend:v4_lab_api:_collect_allowed_reference_roots",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:download_companion_pack_v4",
+      "to": "backend:v4_lab_api:_resolve_allowed_reference_dxf_for_pack",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:download_companion_pack_v4",
+      "to": "backend:v4_lab_api:_resolve_v4_db_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:download_companion_pack_v4",
+      "to": "backend:v4_lab_api:_safe_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:download_companion_pack_v4",
+      "to": "backend:v4_lab_api:_v4_output_root",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_notes_v4",
+      "to": "backend:v4_lab_api:_load_step_context_optional",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_notes_v4",
+      "to": "backend:v4_lab_api:_resolve_v4_db_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_notes_v4",
+      "to": "backend:v4_lab_api:_resolve_v4_stats_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_notes_v4",
+      "to": "backend:v4_lab_api:_run_v4_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_parametric_2d_sheet_v4",
+      "to": "backend:v4_lab_api:_run_v4_with_capacity_slot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:generate_parametric_2d_sheet_v4",
+      "to": "backend:v4_lab_api:_v4_output_root",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_parametric_2d_sheet_file_v4",
+      "to": "backend:v4_lab_api:_safe_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_parametric_2d_sheet_file_v4",
+      "to": "backend:v4_lab_api:_v4_output_root",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v4_lab_info",
+      "to": "backend:v4_lab_api:_resolve_v4_db_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v4_lab_info",
+      "to": "backend:v4_lab_api:_resolve_v4_stats_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_image",
+      "to": "backend:v4_lab_api:_is_inside_sandbox",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_image",
+      "to": "backend:v4_lab_api:_read_convergence_json",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_image",
+      "to": "backend:v4_lab_api:_require_v4_lab_sandbox",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_image",
+      "to": "backend:v4_lab_api:_safe_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_state",
+      "to": "backend:v4_lab_api:_read_convergence_json",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_state",
+      "to": "backend:v4_lab_api:_require_v4_lab_sandbox",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:get_v5_convergence_state",
+      "to": "backend:v4_lab_api:_sanitize_ledger_for_web",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:post_v5_convergence_user_feedback",
+      "to": "backend:v4_lab_api:_require_v4_lab_sandbox",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:post_v5_convergence_user_feedback",
+      "to": "backend:v4_lab_api:_safe_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:post_v5_convergence_user_review",
+      "to": "backend:v4_lab_api:_require_v4_lab_sandbox",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:post_v5_convergence_user_review",
+      "to": "backend:v4_lab_api:_safe_id",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:resolve_derived_materials_v4",
+      "to": "backend:v4_lab_api:_load_step_context_optional",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:resolve_derived_materials_v4",
+      "to": "backend:v4_lab_api:_resolve_v4_db_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:v4_lab_api:resolve_derived_materials_v4",
+      "to": "backend:v4_lab_api:_run_v4_with_capacity_slot",
       "type": "calls"
     },
     {
@@ -1826,38 +3416,33 @@
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:deleteArtifact",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:deleteLegacyArtifact",
       "to": "api_8fb03bb6c4",
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:deleteCase",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:deleteLegacyCase",
       "to": "api_0efb42d753",
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:load",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:loadAll",
       "to": "api_979db7672d",
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:load",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:loadAll",
       "to": "api_bf0ac6bf96",
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:load",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:loadAll",
       "to": "api_f2c04c6f4b",
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:load",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:loadAll",
       "to": "api_fe30514773",
-      "type": "calls_api"
-    },
-    {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:resetPreferences",
-      "to": "api_8d4de9cd12",
       "type": "calls_api"
     },
     {
@@ -1866,7 +3451,7 @@
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:savePreferences",
+      "from": "frontend:web_app/frontend/src/AccountPortal.tsx:saveLegacyPreferences",
       "to": "api_347b144ca9",
       "type": "calls_api"
     },
@@ -1906,6 +3491,11 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:exportInitialPasswords",
+      "to": "api_62fa92539b",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:importAccounts",
       "to": "api_3520f7dda6",
       "type": "calls_api"
@@ -1918,6 +3508,11 @@
     {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:load",
       "to": "api_320c83515b",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:load",
+      "to": "api_46d65ed468",
       "type": "calls_api"
     },
     {
@@ -1943,6 +3538,11 @@
     {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:load",
       "to": "api_e1f6590f51",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:loadBackups",
+      "to": "api_46d65ed468",
       "type": "calls_api"
     },
     {
@@ -1981,6 +3581,11 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:saveBackupSettings",
+      "to": "api_5c660b5ffd",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:saveCadConcurrency",
       "to": "api_103692d5bc",
       "type": "calls_api"
@@ -2003,6 +3608,11 @@
     {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:toggleUser",
       "to": "api_8b57a7977e",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:triggerManualBackup",
+      "to": "api_2fe9dfbfc1",
       "type": "calls_api"
     },
     {
@@ -2036,6 +3646,91 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:AdminKnowledgeBasePage",
+      "to": "api_61bedc0f5e",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:AdminKnowledgeBasePage",
+      "to": "api_be3f3e08f7",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:AdminKnowledgeBasePage",
+      "to": "api_c7d03e2920",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:AdminKnowledgeBasePage",
+      "to": "api_db160f4915",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:AdminKnowledgeBasePage",
+      "to": "api_ed43ff0c8b",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleAdminWebUpload",
+      "to": "api_573c87f3bb",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleApproveSubmission",
+      "to": "api_384cf3a375",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleCreateScheme",
+      "to": "api_07b5fdb406",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleDeleteDrawing",
+      "to": "api_cb3182b044",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleDeleteSubmission",
+      "to": "api_3856daea30",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleRejectSubmission",
+      "to": "api_ac0c5bc45a",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleRescanSubmission",
+      "to": "api_df7354a3b7",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleRollbackBatch",
+      "to": "api_85a279ee34",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleSaveConfig",
+      "to": "api_ba1c5ace22",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleScan",
+      "to": "api_980aa4646f",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleStartIngest",
+      "to": "api_022f4d1f05",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminKnowledgeBasePage.tsx:handleToggleDrawing",
+      "to": "api_3d3974a8b3",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/AdminOperationReplayPage.tsx:load",
       "to": "api_1d43ff639c",
       "type": "calls_api"
@@ -2043,11 +3738,6 @@
     {
       "from": "frontend:web_app/frontend/src/AdminOperationReplayPage.tsx:load",
       "to": "api_4b1ecf7daa",
-      "type": "calls_api"
-    },
-    {
-      "from": "frontend:web_app/frontend/src/AdminOperationReplayPage.tsx:load",
-      "to": "api_5ca8664a1a",
       "type": "calls_api"
     },
     {
@@ -2176,8 +3866,38 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleConfirmDeleteModel",
+      "to": "api_bb38f36606",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleConfirmRenameModel",
+      "to": "api_2793d4d0a6",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleDeleteTemplate",
+      "to": "api_5864569b89",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleDeleteTemplate",
+      "to": "api_5d8c00a351",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/App.tsx:handleDeleteTemplate",
       "to": "api_9b0ab6c1c1",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleDeleteTemplate",
+      "to": "api_d9504a9166",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:handleDeleteTemplate",
+      "to": "api_fc200403a2",
       "type": "calls_api"
     },
     {
@@ -2201,26 +3921,6 @@
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/App.tsx:handleTreeNewScroll",
-      "to": "api_5864569b89",
-      "type": "calls_api"
-    },
-    {
-      "from": "frontend:web_app/frontend/src/App.tsx:handleTreeNewScroll",
-      "to": "api_5d8c00a351",
-      "type": "calls_api"
-    },
-    {
-      "from": "frontend:web_app/frontend/src/App.tsx:handleTreeNewScroll",
-      "to": "api_d9504a9166",
-      "type": "calls_api"
-    },
-    {
-      "from": "frontend:web_app/frontend/src/App.tsx:handleTreeNewScroll",
-      "to": "api_fc200403a2",
-      "type": "calls_api"
-    },
-    {
       "from": "frontend:web_app/frontend/src/App.tsx:handleUpload",
       "to": "api_5459ae75a5",
       "type": "calls_api"
@@ -2236,6 +3936,11 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/App.tsx:openDeleteModelDialog",
+      "to": "api_c3b4f4401b",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/App.tsx:poll",
       "to": "api_5ca8664a1a",
       "type": "calls_api"
@@ -2243,6 +3948,16 @@
     {
       "from": "frontend:web_app/frontend/src/App.tsx:reanalyzeWholeModel",
       "to": "api_fdfdd2250a",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:refreshCaseCollections",
+      "to": "api_26dcd33d60",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:refreshModelsList",
+      "to": "api_d9504a9166",
       "type": "calls_api"
     },
     {
@@ -2291,8 +4006,163 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:load",
+      "to": "api_13e5582fe4",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:load",
+      "to": "api_26dcd33d60",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:load",
+      "to": "api_7f4543367e",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:load",
+      "to": "api_a10a972f58",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:load",
+      "to": "api_e9cbf03d4c",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_0bbc257f0e",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_26107ab4e6",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_282ab7bc33",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_2e2cbcef0f",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_49a7a94ab0",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_618274438a",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_750079ad55",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_7f4543367e",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_99aa428737",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_afbb625fd7",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/CaseLibraryPanel.tsx:toggle",
+      "to": "api_b626443e8b",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/KbUploadModal.tsx:KbUploadModal",
+      "to": "api_a94b1faa81",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/KbUploadModal.tsx:handleDelete",
+      "to": "api_630cce4379",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/KbUploadModal.tsx:handleSubmit",
+      "to": "api_573c87f3bb",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/SystemStatus.tsx:load",
       "to": "api_0daff942a7",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:batchDeleteV3RenderHistory",
+      "to": "api_e12c0018fe",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:deleteV3Customer",
+      "to": "api_ec08d984be",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:deleteV3PersonalCase",
+      "to": "api_7d2f4bddd4",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:deleteV3ReferenceSnapshot",
+      "to": "api_49ab786d01",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:deleteV3RenderHistory",
+      "to": "api_3743b08c45",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:getLatestV3RenderHistory",
+      "to": "api_336024c2e2",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:getV3RenderHistoryDetail",
+      "to": "api_818053ae4a",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:listV3ReferenceSnapshots",
+      "to": "api_303125c3de",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:listV3RenderHistory",
+      "to": "api_a38e16ee9b",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:resetV3PersonalHabits",
+      "to": "api_195576152d",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:saveV3DemonstrationRule",
+      "to": "api_5f22a22dd0",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/v3AagApi.ts:saveV3ToReferenceDb",
+      "to": "api_d6f67602f7",
       "type": "calls_api"
     }
   ],
@@ -2304,7 +4174,7 @@
       "raw_url": "${API_BASE}/api/auth/config",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 55,
+        "line": 77,
         "symbol": "LoginPage"
       }
     },
@@ -2315,96 +4185,85 @@
       "raw_url": "${API_BASE}/api/auth/login",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 68,
+        "line": 90,
         "symbol": "submit"
       }
     },
     {
-      "id": "frontend_a3ceb49a15",
-      "method": "GET",
-      "path": "/api/engineer/preferences",
-      "raw_url": "${API_BASE}/api/engineer/preferences",
-      "source": {
-        "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 129,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a3ceb49a15",
-      "method": "GET",
-      "path": "/api/engineer/artifacts",
-      "raw_url": "${API_BASE}/api/engineer/artifacts",
-      "source": {
-        "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 130,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a3ceb49a15",
-      "method": "GET",
-      "path": "/api/engineer/tolerance-cases",
-      "raw_url": "${API_BASE}/api/engineer/tolerance-cases",
-      "source": {
-        "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 131,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a3ceb49a15",
+      "id": "frontend_f7baa85cc4",
       "method": "GET",
       "path": "/api/engineer/trash",
       "raw_url": "${API_BASE}/api/engineer/trash",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 132,
-        "symbol": "load"
+        "line": 200,
+        "symbol": "loadAll"
       }
     },
     {
-      "id": "frontend_bf7da80d1e",
+      "id": "frontend_f7baa85cc4",
+      "method": "GET",
+      "path": "/api/engineer/preferences",
+      "raw_url": "${API_BASE}/api/engineer/preferences",
+      "source": {
+        "file": "web_app/frontend/src/AccountPortal.tsx",
+        "line": 204,
+        "symbol": "loadAll"
+      }
+    },
+    {
+      "id": "frontend_f7baa85cc4",
+      "method": "GET",
+      "path": "/api/engineer/artifacts",
+      "raw_url": "${API_BASE}/api/engineer/artifacts",
+      "source": {
+        "file": "web_app/frontend/src/AccountPortal.tsx",
+        "line": 205,
+        "symbol": "loadAll"
+      }
+    },
+    {
+      "id": "frontend_f7baa85cc4",
+      "method": "GET",
+      "path": "/api/engineer/tolerance-cases",
+      "raw_url": "${API_BASE}/api/engineer/tolerance-cases",
+      "source": {
+        "file": "web_app/frontend/src/AccountPortal.tsx",
+        "line": 206,
+        "symbol": "loadAll"
+      }
+    },
+    {
+      "id": "frontend_3be4c4582a",
       "method": "PUT",
       "path": "/api/engineer/preferences",
       "raw_url": "${API_BASE}/api/engineer/preferences",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 147,
-        "symbol": "savePreferences"
+        "line": 393,
+        "symbol": "saveLegacyPreferences"
       }
     },
     {
-      "id": "frontend_466568bce1",
-      "method": "DELETE",
-      "path": "/api/engineer/preferences",
-      "raw_url": "${API_BASE}/api/engineer/preferences",
-      "source": {
-        "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 153,
-        "symbol": "resetPreferences"
-      }
-    },
-    {
-      "id": "frontend_8a60835bef",
+      "id": "frontend_9c204a20e5",
       "method": "DELETE",
       "path": "/api/engineer/tolerance-cases/{param}",
       "raw_url": "${API_BASE}/api/engineer/tolerance-cases/${id}",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 159,
-        "symbol": "deleteCase"
+        "line": 399,
+        "symbol": "deleteLegacyCase"
       }
     },
     {
-      "id": "frontend_943d4597c9",
+      "id": "frontend_caeec0de57",
       "method": "DELETE",
       "path": "/api/engineer/artifacts/{param}",
       "raw_url": "${API_BASE}/api/engineer/artifacts/${id}",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 163,
-        "symbol": "deleteArtifact"
+        "line": 404,
+        "symbol": "deleteLegacyArtifact"
       }
     },
     {
@@ -2414,7 +4273,7 @@
       "raw_url": "${API_BASE}/api/engineer/trash/${id}/restore",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 166,
+        "line": 408,
         "symbol": "restore"
       }
     },
@@ -2425,8 +4284,19 @@
       "raw_url": "${API_BASE}/api/auth/password",
       "source": {
         "file": "web_app/frontend/src/AccountPortal.tsx",
-        "line": 175,
+        "line": 418,
         "symbol": "changePassword"
+      }
+    },
+    {
+      "id": "frontend_0738ccb349",
+      "method": "GET",
+      "path": "/api/admin/backups",
+      "raw_url": "${API_BASE}/api/admin/backups",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 96,
+        "symbol": "loadBackups"
       }
     },
     {
@@ -2436,7 +4306,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 45,
+        "line": 107,
         "symbol": "load"
       }
     },
@@ -2447,7 +4317,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 46,
+        "line": 108,
         "symbol": "load"
       }
     },
@@ -2458,7 +4328,7 @@
       "raw_url": "${API_BASE}/api/admin/trash",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 47,
+        "line": 109,
         "symbol": "load"
       }
     },
@@ -2469,7 +4339,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 48,
+        "line": 110,
         "symbol": "load"
       }
     },
@@ -2480,7 +4350,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 49,
+        "line": 111,
         "symbol": "load"
       }
     },
@@ -2491,7 +4361,18 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 50,
+        "line": 112,
+        "symbol": "load"
+      }
+    },
+    {
+      "id": "frontend_a982b9342d",
+      "method": "GET",
+      "path": "/api/admin/backups",
+      "raw_url": "${API_BASE}/api/admin/backups",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 132,
         "symbol": "load"
       }
     },
@@ -2502,7 +4383,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 69,
+        "line": 136,
         "symbol": "load"
       }
     },
@@ -2513,7 +4394,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 79,
+        "line": 146,
         "symbol": "loadLogs"
       }
     },
@@ -2524,7 +4405,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 80,
+        "line": 147,
         "symbol": "loadLogs"
       }
     },
@@ -2535,7 +4416,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs/${operationId}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 132,
+        "line": 203,
         "symbol": "openOperationLog"
       }
     },
@@ -2546,7 +4427,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 141,
+        "line": 212,
         "symbol": "createAccount"
       }
     },
@@ -2557,7 +4438,7 @@
       "raw_url": "${API_BASE}/api/admin/users/import",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 154,
+        "line": 225,
         "symbol": "importAccounts"
       }
     },
@@ -2568,8 +4449,19 @@
       "raw_url": "${API_BASE}/api/admin/users/import/resolve-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 176,
+        "line": 247,
         "symbol": "resolveImportDomains"
+      }
+    },
+    {
+      "id": "frontend_cdbbabb859",
+      "method": "POST",
+      "path": "/api/admin/users/export-initial-passwords",
+      "raw_url": "${API_BASE}/api/admin/users/export-initial-passwords",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 281,
+        "symbol": "exportInitialPasswords"
       }
     },
     {
@@ -2579,7 +4471,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}/reset-password",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 197,
+        "line": 325,
         "symbol": "resetPassword"
       }
     },
@@ -2590,7 +4482,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 208,
+        "line": 336,
         "symbol": "toggleUser"
       }
     },
@@ -2601,7 +4493,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 217,
+        "line": 345,
         "symbol": "deleteUser"
       }
     },
@@ -2612,7 +4504,7 @@
       "raw_url": "${API_BASE}/api/admin/users/bulk-delete",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 236,
+        "line": 364,
         "symbol": "deleteSelectedUsers"
       }
     },
@@ -2623,7 +4515,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 246,
+        "line": 374,
         "symbol": "createTag"
       }
     },
@@ -2634,7 +4526,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags/${tag.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 257,
+        "line": 385,
         "symbol": "toggleTag"
       }
     },
@@ -2645,7 +4537,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}/restore",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 265,
+        "line": 393,
         "symbol": "restoreTrash"
       }
     },
@@ -2656,7 +4548,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 270,
+        "line": 398,
         "symbol": "purgeTrash"
       }
     },
@@ -2667,7 +4559,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 275,
+        "line": 403,
         "symbol": "saveRetention"
       }
     },
@@ -2678,8 +4570,30 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 287,
+        "line": 410,
         "symbol": "saveCadConcurrency"
+      }
+    },
+    {
+      "id": "frontend_b47c505d9e",
+      "method": "PUT",
+      "path": "/api/admin/backups/settings",
+      "raw_url": "${API_BASE}/api/admin/backups/settings",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 430,
+        "symbol": "saveBackupSettings"
+      }
+    },
+    {
+      "id": "frontend_a3df784cb3",
+      "method": "POST",
+      "path": "/api/admin/backups/run",
+      "raw_url": "${API_BASE}/api/admin/backups/run",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 444,
+        "symbol": "triggerManualBackup"
       }
     },
     {
@@ -2689,7 +4603,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 299,
+        "line": 457,
         "symbol": "addDomain"
       }
     },
@@ -2700,7 +4614,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 306,
+        "line": 464,
         "symbol": "saveDomain"
       }
     },
@@ -2711,7 +4625,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 312,
+        "line": 470,
         "symbol": "deleteDomain"
       }
     },
@@ -2744,7 +4658,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 33,
+        "line": 34,
         "symbol": "AdminCenter"
       }
     },
@@ -2755,7 +4669,7 @@
       "raw_url": "${API_BASE}/api/admin/runtime",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 49,
+        "line": 50,
         "symbol": "refresh"
       }
     },
@@ -2766,7 +4680,7 @@
       "raw_url": "${API_BASE}/api/admin/workforce",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 50,
+        "line": 51,
         "symbol": "refresh"
       }
     },
@@ -2777,7 +4691,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=12",
       "source": {
         "file": "web_app/frontend/src/AdminCenter.tsx",
-        "line": 115,
+        "line": 116,
         "symbol": "load"
       }
     },
@@ -2788,7 +4702,18 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/overview",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 276,
+        "line": 300,
+        "symbol": "AdminKnowledgeBasePage"
+      }
+    },
+    {
+      "id": "frontend_59ba8f921f",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/submissions",
+      "raw_url": "${API_BASE}/api/admin/v3-kb/submissions",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 329,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2799,7 +4724,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 297,
+        "line": 343,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2810,7 +4735,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 315,
+        "line": 361,
         "symbol": "AdminKnowledgeBasePage"
       }
     },
@@ -2821,8 +4746,63 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest/status",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 350,
+        "line": 399,
         "symbol": "AdminKnowledgeBasePage"
+      }
+    },
+    {
+      "id": "frontend_6e91cbb17e",
+      "method": "POST",
+      "path": "/api/kb/submissions/upload",
+      "raw_url": "${API_BASE}/api/kb/submissions/upload",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 425,
+        "symbol": "handleAdminWebUpload"
+      }
+    },
+    {
+      "id": "frontend_df2de52125",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{param}/approve",
+      "raw_url": "${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/approve",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 456,
+        "symbol": "handleApproveSubmission"
+      }
+    },
+    {
+      "id": "frontend_b15c0843d5",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{param}/reject",
+      "raw_url": "${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/reject",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 481,
+        "symbol": "handleRejectSubmission"
+      }
+    },
+    {
+      "id": "frontend_332425be8d",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{param}/rescan",
+      "raw_url": "${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}/rescan",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 498,
+        "symbol": "handleRescanSubmission"
+      }
+    },
+    {
+      "id": "frontend_8279503f36",
+      "method": "DELETE",
+      "path": "/api/admin/v3-kb/submissions/{param}",
+      "raw_url": "${API_BASE}/api/admin/v3-kb/submissions/${encodeURIComponent(sub.submission_id)}",
+      "source": {
+        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
+        "line": 514,
+        "symbol": "handleDeleteSubmission"
       }
     },
     {
@@ -2832,7 +4812,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/config",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 364,
+        "line": 529,
         "symbol": "handleSaveConfig"
       }
     },
@@ -2843,7 +4823,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/schemes",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 386,
+        "line": 551,
         "symbol": "handleCreateScheme"
       }
     },
@@ -2854,7 +4834,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/scan",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 409,
+        "line": 574,
         "symbol": "handleScan"
       }
     },
@@ -2865,7 +4845,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/ingest",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 430,
+        "line": 595,
         "symbol": "handleStartIngest"
       }
     },
@@ -2876,7 +4856,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/batches/${encodeURIComponent(batch.batch_id)}/rollback",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 455,
+        "line": 620,
         "symbol": "handleRollbackBatch"
       }
     },
@@ -2887,7 +4867,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 469,
+        "line": 634,
         "symbol": "handleToggleDrawing"
       }
     },
@@ -2898,7 +4878,7 @@
       "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
       "source": {
         "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 484,
+        "line": 649,
         "symbol": "handleDeleteDrawing"
       }
     },
@@ -2925,24 +4905,13 @@
       }
     },
     {
-      "id": "frontend_11523fa31a",
-      "method": "GET",
-      "path": "/api/annotation/jobs/{param}",
-      "raw_url": "${API_BASE}/api/annotation/jobs/${job.job_id}",
-      "source": {
-        "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 102,
-        "symbol": "load"
-      }
-    },
-    {
       "id": "frontend_378a99acb9",
       "method": "POST",
       "path": "/api/admin/operation-logs/{param}/replay",
       "raw_url": "${API_BASE}/api/admin/operation-logs/${encodeURIComponent(operationId)}/replay",
       "source": {
         "file": "web_app/frontend/src/AdminOperationReplayPage.tsx",
-        "line": 128,
+        "line": 129,
         "symbol": "startReplay"
       }
     },
@@ -2953,7 +4922,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/config",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 224,
+        "line": 233,
         "symbol": "load"
       }
     },
@@ -2964,7 +4933,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 225,
+        "line": 234,
         "symbol": "load"
       }
     },
@@ -2975,7 +4944,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${preferredId}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 248,
+        "line": 258,
         "symbol": "load"
       }
     },
@@ -2986,7 +4955,18 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 256,
+        "line": 266,
+        "symbol": "load"
+      }
+    },
+    {
+      "id": "frontend_4b4c382d20",
+      "method": "GET",
+      "path": "/api/admin/stress-tests/config",
+      "raw_url": "${API_BASE}/api/admin/stress-tests/config",
+      "source": {
+        "file": "web_app/frontend/src/AdminStressTestPage.tsx",
+        "line": 281,
         "symbol": "load"
       }
     },
@@ -2997,7 +4977,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 271,
+        "line": 295,
         "symbol": "load"
       }
     },
@@ -3008,7 +4988,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/auto-safe",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 300,
+        "line": 324,
         "symbol": "startAutoSafe"
       }
     },
@@ -3019,7 +4999,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 326,
+        "line": 353,
         "symbol": "start"
       }
     },
@@ -3030,7 +5010,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/stop",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 346,
+        "line": 373,
         "symbol": "stop"
       }
     },
@@ -3041,7 +5021,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/apply-recommendation",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 359,
+        "line": 386,
         "symbol": "applyRecommendation"
       }
     },
@@ -3052,7 +5032,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${current.run_id}/restore-settings",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 373,
+        "line": 400,
         "symbol": "restoreSettings"
       }
     },
@@ -3063,7 +5043,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${runId}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 387,
+        "line": 414,
         "symbol": "openHistory"
       }
     },
@@ -3074,7 +5054,7 @@
       "raw_url": "${API_BASE}/api/admin/stress-tests/${run.run_id}",
       "source": {
         "file": "web_app/frontend/src/AdminStressTestPage.tsx",
-        "line": 400,
+        "line": 427,
         "symbol": "deleteHistory"
       }
     },
@@ -3173,7 +5153,7 @@
       "raw_url": "${API_BASE}/api/annotation/history/${encodeURIComponent(modelId)}/${encodeURIComponent(selectedPart)}?engine=${candidateEngine}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 975,
+        "line": 992,
         "symbol": "restoreDrawingDraft"
       }
     },
@@ -3184,7 +5164,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 993,
+        "line": 1010,
         "symbol": "restore"
       }
     },
@@ -3195,7 +5175,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/${annotationJobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1018,
+        "line": 1035,
         "symbol": "poll"
       }
     },
@@ -3206,7 +5186,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1060,
+        "line": 1077,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -3217,7 +5197,7 @@
       "raw_url": "${API_BASE}/api/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1108,
+        "line": 1125,
         "symbol": "restore"
       }
     },
@@ -3228,7 +5208,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(saved.modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1124,
+        "line": 1141,
         "symbol": "restore"
       }
     },
@@ -3239,7 +5219,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1165,
+        "line": 1178,
         "symbol": "restore"
       }
     },
@@ -3250,7 +5230,7 @@
       "raw_url": "${API_BASE}/api/tolerance/stats",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1176,
+        "line": 1189,
         "symbol": "restore"
       }
     },
@@ -3261,7 +5241,7 @@
       "raw_url": "${API_BASE}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1184,
+        "line": 1197,
         "symbol": "restore"
       }
     },
@@ -3272,7 +5252,7 @@
       "raw_url": "${API_BASE}/api/features/${modelId}/${selectedPart}${forceRefresh ? '?refresh=true' : ''}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1284,
+        "line": 1262,
         "symbol": "restore"
       }
     },
@@ -3283,7 +5263,7 @@
       "raw_url": "${API_BASE}/api/annotation/candidate-rules/${modelId}/${selectedPart}?engine=${candidateEngine}${refreshParam}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1359,
+        "line": 1337,
         "symbol": "restore"
       }
     },
@@ -3294,7 +5274,7 @@
       "raw_url": "${API_BASE}/api/models/${modelId}/reanalyze",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1470,
+        "line": 1448,
         "symbol": "reanalyzeWholeModel"
       }
     },
@@ -3305,7 +5285,7 @@
       "raw_url": "${API_BASE}/api/health",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1674,
+        "line": 1652,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3316,7 +5296,7 @@
       "raw_url": "${API_BASE}/api/tolerance/experimental/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1694,
+        "line": 1672,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3327,7 +5307,7 @@
       "raw_url": "${API_BASE}/api/tolerance/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1695,
+        "line": 1673,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -3338,7 +5318,7 @@
       "raw_url": "${API_BASE}/api/tolerance/save-case",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1786,
+        "line": 1764,
         "symbol": "handleSaveAsHistoricalCase"
       }
     },
@@ -3349,7 +5329,7 @@
       "raw_url": "${API_BASE}/api/annotation/apply-template",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1819,
+        "line": 1797,
         "symbol": "handleApplyTemplate"
       }
     },
@@ -3360,7 +5340,7 @@
       "raw_url": "${API_BASE}/api/annotation/render",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1901,
+        "line": 1879,
         "symbol": "handleRenderCustomDrawing"
       }
     },
@@ -3371,7 +5351,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1986,
+        "line": 1964,
         "symbol": "handleSaveNewTemplate"
       }
     },
@@ -3382,52 +5362,52 @@
       "raw_url": "${API_BASE}/api/annotation/templates/${templateId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2011,
+        "line": 1989,
         "symbol": "handleDeleteTemplate"
       }
     },
     {
-      "id": "frontend_54d550639e",
+      "id": "frontend_e6fce89e9f",
       "method": "GET",
       "path": "/api/models",
       "raw_url": "${API_BASE}/api/models",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2079,
-        "symbol": "handleTreeNewScroll"
+        "line": 2035,
+        "symbol": "handleDeleteTemplate"
       }
     },
     {
-      "id": "frontend_54d550639e",
+      "id": "frontend_e6fce89e9f",
       "method": "GET",
       "path": "/api/examples",
       "raw_url": "${API_BASE}/api/examples",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2083,
-        "symbol": "handleTreeNewScroll"
+        "line": 2039,
+        "symbol": "handleDeleteTemplate"
       }
     },
     {
-      "id": "frontend_54d550639e",
+      "id": "frontend_e6fce89e9f",
       "method": "GET",
       "path": "/api/processed/fan-20260625",
       "raw_url": "${API_BASE}/api/processed/fan-20260625",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2086,
-        "symbol": "handleTreeNewScroll"
+        "line": 2042,
+        "symbol": "handleDeleteTemplate"
       }
     },
     {
-      "id": "frontend_54d550639e",
+      "id": "frontend_e6fce89e9f",
       "method": "GET",
       "path": "/api/status/{param}",
       "raw_url": "${API_BASE}/api/status/${jobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2102,
-        "symbol": "handleTreeNewScroll"
+        "line": 2058,
+        "symbol": "handleDeleteTemplate"
       }
     },
     {
@@ -3437,7 +5417,7 @@
       "raw_url": "${API_BASE}/api/results/${id}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2147,
+        "line": 2103,
         "symbol": "fetchResults"
       }
     },
@@ -3448,7 +5428,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2189,
+        "line": 2145,
         "symbol": "loadExistingModel"
       }
     },
@@ -3459,8 +5439,52 @@
       "raw_url": "${API_BASE}/api/upload",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2227,
+        "line": 2191,
         "symbol": "handleUpload"
+      }
+    },
+    {
+      "id": "frontend_f0b341b272",
+      "method": "GET",
+      "path": "/api/models",
+      "raw_url": "${API_BASE}/api/models",
+      "source": {
+        "file": "web_app/frontend/src/App.tsx",
+        "line": 2227,
+        "symbol": "refreshModelsList"
+      }
+    },
+    {
+      "id": "frontend_629ddc047f",
+      "method": "PATCH",
+      "path": "/api/models/{param}",
+      "raw_url": "${API_BASE}/api/models/${encodeURIComponent(modelId)}",
+      "source": {
+        "file": "web_app/frontend/src/App.tsx",
+        "line": 2243,
+        "symbol": "handleConfirmRenameModel"
+      }
+    },
+    {
+      "id": "frontend_0d81500b50",
+      "method": "GET",
+      "path": "/api/models/{param}/db-impact",
+      "raw_url": "${API_BASE}/api/models/${encodeURIComponent(model.id)}/db-impact",
+      "source": {
+        "file": "web_app/frontend/src/App.tsx",
+        "line": 2269,
+        "symbol": "openDeleteModelDialog"
+      }
+    },
+    {
+      "id": "frontend_1e88f2c4c0",
+      "method": "DELETE",
+      "path": "/api/models/{param}",
+      "raw_url": "${API_BASE}/api/models/${encodeURIComponent(model.id)}",
+      "source": {
+        "file": "web_app/frontend/src/App.tsx",
+        "line": 2296,
+        "symbol": "handleConfirmDeleteModel"
       }
     },
     {
@@ -3470,7 +5494,7 @@
       "raw_url": "${API_BASE}/api/compare",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2258,
+        "line": 2318,
         "symbol": "handleDiffUpload"
       }
     },
@@ -3481,7 +5505,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 5036,
+        "line": 5459,
         "symbol": "App"
       }
     },
@@ -3492,14 +5516,14 @@
       "raw_url": "${API_BASE}/api/auth/logout",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 5069,
+        "line": 5492,
         "symbol": "logout"
       }
     },
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/case-library/share-requests",
+      "path": "/api/case-library/share-requests",
       "raw_url": "${API}/api/case-library/share-requests",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3510,7 +5534,7 @@
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/recommendation-tags",
+      "path": "/api/recommendation-tags",
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3521,7 +5545,7 @@
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/case-library/collections",
+      "path": "/api/case-library/collections",
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3532,7 +5556,7 @@
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/case-library/artifacts",
+      "path": "/api/case-library/artifacts",
       "raw_url": "${API}/api/case-library/artifacts",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3543,7 +5567,7 @@
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/case-library/cases",
+      "path": "/api/case-library/cases",
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3554,7 +5578,7 @@
     {
       "id": "frontend_a5f0cbd458",
       "method": "GET",
-      "path": "/{param}/api/recommendation-tags",
+      "path": "/api/recommendation-tags",
       "raw_url": "${API}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3565,7 +5589,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/collections",
+      "path": "/api/case-library/collections",
       "raw_url": "${API}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3576,7 +5600,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/customers",
+      "path": "/api/case-library/customers",
       "raw_url": "${API}/api/case-library/customers",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3587,7 +5611,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "PATCH",
-      "path": "/{param}/api/case-library/customers/{param}",
+      "path": "/api/case-library/customers/{param}",
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3598,7 +5622,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "DELETE",
-      "path": "/{param}/api/case-library/customers/{param}",
+      "path": "/api/case-library/customers/{param}",
       "raw_url": "${API}/api/case-library/customers/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3609,7 +5633,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "PATCH",
-      "path": "/{param}/api/case-library/collections/{param}",
+      "path": "/api/case-library/collections/{param}",
       "raw_url": "${API}/api/case-library/collections/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3620,7 +5644,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/artifacts/{param}/cases",
+      "path": "/api/case-library/artifacts/{param}/cases",
       "raw_url": "${API}/api/case-library/artifacts/${artifactId}/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3631,7 +5655,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/cases/{param}/share",
+      "path": "/api/case-library/cases/{param}/share",
       "raw_url": "${API}/api/case-library/cases/${item.id}/share",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3642,7 +5666,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "DELETE",
-      "path": "/{param}/api/case-library/cases/{param}",
+      "path": "/api/case-library/cases/{param}",
       "raw_url": "${API}/api/case-library/cases/${item.id}",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3653,7 +5677,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "GET",
-      "path": "/{param}/api/case-library/cases",
+      "path": "/api/case-library/cases",
       "raw_url": "${API}/api/case-library/cases",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3664,7 +5688,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "GET",
-      "path": "/{param}/api/case-library/compatibility",
+      "path": "/api/case-library/compatibility",
       "raw_url": "${API}/api/case-library/compatibility",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3675,7 +5699,7 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
+      "path": "/api/case-library/share-requests/{param}/review",
       "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
@@ -3686,12 +5710,45 @@
     {
       "id": "frontend_31ab683fae",
       "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
+      "path": "/api/case-library/share-requests/{param}/review",
       "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
       "source": {
         "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
         "line": 158,
         "symbol": "toggle"
+      }
+    },
+    {
+      "id": "frontend_c11465d53e",
+      "method": "GET",
+      "path": "/api/kb/submissions/mine",
+      "raw_url": "${API_BASE}/api/kb/submissions/mine",
+      "source": {
+        "file": "web_app/frontend/src/KbUploadModal.tsx",
+        "line": 167,
+        "symbol": "KbUploadModal"
+      }
+    },
+    {
+      "id": "frontend_ef9b6dcd32",
+      "method": "POST",
+      "path": "/api/kb/submissions/upload",
+      "raw_url": "${API_BASE}/api/kb/submissions/upload",
+      "source": {
+        "file": "web_app/frontend/src/KbUploadModal.tsx",
+        "line": 263,
+        "symbol": "handleSubmit"
+      }
+    },
+    {
+      "id": "frontend_79e4d278cd",
+      "method": "DELETE",
+      "path": "/api/kb/submissions/{param}",
+      "raw_url": "${API_BASE}/api/kb/submissions/${encodeURIComponent(sub.submission_id)}",
+      "source": {
+        "file": "web_app/frontend/src/KbUploadModal.tsx",
+        "line": 297,
+        "symbol": "handleDelete"
       }
     },
     {
@@ -3701,8 +5758,19 @@
       "raw_url": "${API_BASE}/api/system/status",
       "source": {
         "file": "web_app/frontend/src/SystemStatus.tsx",
-        "line": 63,
+        "line": 64,
         "symbol": "load"
+      }
+    },
+    {
+      "id": "frontend_fa8d079a8b",
+      "method": "DELETE",
+      "path": "/api/v3/customers/{param}",
+      "raw_url": "/api/v3/customers/${encodeURIComponent(customerId)}",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 701,
+        "symbol": "deleteV3Customer"
       }
     },
     {
@@ -3712,7 +5780,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 521,
+        "line": 714,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -3723,8 +5791,107 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 660,
+        "line": 853,
         "symbol": "saveV3DemonstrationRule"
+      }
+    },
+    {
+      "id": "frontend_c04e786007",
+      "method": "POST",
+      "path": "/api/v3/reference/save",
+      "raw_url": "/api/v3/reference/save",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1245,
+        "symbol": "saveV3ToReferenceDb"
+      }
+    },
+    {
+      "id": "frontend_23844523df",
+      "method": "GET",
+      "path": "/api/v3/reference/snapshots",
+      "raw_url": "/api/v3/reference/snapshots",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1254,
+        "symbol": "listV3ReferenceSnapshots"
+      }
+    },
+    {
+      "id": "frontend_4a33dba8d2",
+      "method": "DELETE",
+      "path": "/api/v3/reference/snapshots/{param}",
+      "raw_url": "/api/v3/reference/snapshots/${encodeURIComponent(snapshotId)}",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1259,
+        "symbol": "deleteV3ReferenceSnapshot"
+      }
+    },
+    {
+      "id": "frontend_c963eabf9d",
+      "method": "POST",
+      "path": "/api/v3/reference/reset-habits",
+      "raw_url": "/api/v3/reference/reset-habits",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1264,
+        "symbol": "resetV3PersonalHabits"
+      }
+    },
+    {
+      "id": "frontend_594e08c5b7",
+      "method": "GET",
+      "path": "/api/v3/render-history",
+      "raw_url": "/api/v3/render-history",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1273,
+        "symbol": "listV3RenderHistory"
+      }
+    },
+    {
+      "id": "frontend_fae66829a8",
+      "method": "GET",
+      "path": "/api/v3/render-history/latest/{param}/{param}",
+      "raw_url": "/api/v3/render-history/latest/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1294,
+        "symbol": "getLatestV3RenderHistory"
+      }
+    },
+    {
+      "id": "frontend_e9e8290d12",
+      "method": "GET",
+      "path": "/api/v3/render-history/{param}",
+      "raw_url": "/api/v3/render-history/${encodeURIComponent(historyId)}",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1302,
+        "symbol": "getV3RenderHistoryDetail"
+      }
+    },
+    {
+      "id": "frontend_9076ab8291",
+      "method": "DELETE",
+      "path": "/api/v3/render-history/{param}",
+      "raw_url": "/api/v3/render-history/${encodeURIComponent(historyId)}",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1307,
+        "symbol": "deleteV3RenderHistory"
+      }
+    },
+    {
+      "id": "frontend_368b2080f4",
+      "method": "POST",
+      "path": "/api/v3/render-history/batch-delete",
+      "raw_url": "/api/v3/render-history/batch-delete",
+      "source": {
+        "file": "web_app/frontend/src/v3AagApi.ts",
+        "line": 1314,
+        "symbol": "batchDeleteV3RenderHistory"
       }
     }
   ],
@@ -3737,7 +5904,7 @@
       "path": "/admin",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3748,7 +5915,7 @@
       "path": "/admin/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3759,7 +5926,7 @@
       "path": "/admin/accounts",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3770,7 +5937,7 @@
       "path": "/admin/accounts/import",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3781,7 +5948,7 @@
       "path": "/admin/accounts/passwords",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3792,7 +5959,7 @@
       "path": "/admin/api-graph",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5607,
+        "line": 6058,
         "symbol": "admin_api_graph_page"
       }
     },
@@ -3803,7 +5970,7 @@
       "path": "/admin/knowledge-base",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5619,
+        "line": 6070,
         "symbol": "admin_knowledge_base_page"
       }
     },
@@ -3814,7 +5981,7 @@
       "path": "/admin/logs",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3825,7 +5992,7 @@
       "path": "/admin/operations/{operation_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5623,
+        "line": 6074,
         "symbol": "admin_operation_replay_page"
       }
     },
@@ -3836,7 +6003,7 @@
       "path": "/admin/presence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3847,7 +6014,7 @@
       "path": "/admin/service-control",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3858,7 +6025,7 @@
       "path": "/admin/settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3869,7 +6036,7 @@
       "path": "/admin/stress-test",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5611,
+        "line": 6062,
         "symbol": "admin_stress_test_page"
       }
     },
@@ -3880,7 +6047,7 @@
       "path": "/admin/system",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5615,
+        "line": 6066,
         "symbol": "admin_system_page"
       }
     },
@@ -3891,7 +6058,7 @@
       "path": "/admin/tags",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3902,7 +6069,7 @@
       "path": "/admin/trash",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5599,
+        "line": 6050,
         "symbol": "admin_accounts_page"
       }
     },
@@ -3913,8 +6080,52 @@
       "path": "/api/admin/audit-events",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 814,
+        "line": 975,
         "symbol": "admin_audit_events"
+      }
+    },
+    {
+      "handler": "admin_get_backups",
+      "id": "api_46d65ed468",
+      "method": "GET",
+      "path": "/api/admin/backups",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1091,
+        "symbol": "admin_get_backups"
+      }
+    },
+    {
+      "handler": "admin_download_backup_file",
+      "id": "api_dca1103b78",
+      "method": "GET",
+      "path": "/api/admin/backups/download/{tier}/{snapshot_id}/{filename}",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1134,
+        "symbol": "admin_download_backup_file"
+      }
+    },
+    {
+      "handler": "admin_run_backup_now",
+      "id": "api_2fe9dfbfc1",
+      "method": "POST",
+      "path": "/api/admin/backups/run",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1115,
+        "symbol": "admin_run_backup_now"
+      }
+    },
+    {
+      "handler": "admin_update_backup_settings",
+      "id": "api_5c660b5ffd",
+      "method": "PUT",
+      "path": "/api/admin/backups/settings",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1098,
+        "symbol": "admin_update_backup_settings"
       }
     },
     {
@@ -3924,7 +6135,7 @@
       "path": "/api/admin/company-cases/tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 965,
+        "line": 1188,
         "symbol": "admin_list_company_case_tags"
       }
     },
@@ -3935,7 +6146,7 @@
       "path": "/api/admin/company-cases/{case_id}/tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 970,
+        "line": 1193,
         "symbol": "admin_assign_company_case_tags"
       }
     },
@@ -3946,7 +6157,7 @@
       "path": "/api/admin/company-email-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 768,
+        "line": 929,
         "symbol": "admin_list_company_email_domains"
       }
     },
@@ -3957,7 +6168,7 @@
       "path": "/api/admin/company-email-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 773,
+        "line": 934,
         "symbol": "admin_create_company_email_domain"
       }
     },
@@ -3968,7 +6179,7 @@
       "path": "/api/admin/company-email-domains/{domain}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 800,
+        "line": 961,
         "symbol": "admin_delete_company_email_domain"
       }
     },
@@ -3979,7 +6190,7 @@
       "path": "/api/admin/company-email-domains/{domain}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 785,
+        "line": 946,
         "symbol": "admin_update_company_email_domain"
       }
     },
@@ -3990,7 +6201,7 @@
       "path": "/api/admin/operation-logs",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 831,
+        "line": 992,
         "symbol": "admin_operation_logs"
       }
     },
@@ -4001,7 +6212,7 @@
       "path": "/api/admin/operation-logs/{operation_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 844,
+        "line": 1005,
         "symbol": "admin_operation_log_detail"
       }
     },
@@ -4012,7 +6223,7 @@
       "path": "/api/admin/operation-logs/{operation_id}/replay",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4152,
+        "line": 4180,
         "symbol": "replay_annotation_operation"
       }
     },
@@ -4023,7 +6234,7 @@
       "path": "/api/admin/operation-logs/{operation_id}/reproduction",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 855,
+        "line": 1016,
         "symbol": "admin_operation_reproduction"
       }
     },
@@ -4034,7 +6245,7 @@
       "path": "/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 935,
+        "line": 1158,
         "symbol": "admin_list_recommendation_tags"
       }
     },
@@ -4045,7 +6256,7 @@
       "path": "/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 940,
+        "line": 1163,
         "symbol": "admin_create_recommendation_tag"
       }
     },
@@ -4056,7 +6267,7 @@
       "path": "/api/admin/recommendation-tags/{tag_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 952,
+        "line": 1175,
         "symbol": "admin_update_recommendation_tag"
       }
     },
@@ -4067,7 +6278,7 @@
       "path": "/api/admin/runtime",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3758,
+        "line": 3784,
         "symbol": "admin_runtime_status"
       }
     },
@@ -4078,7 +6289,7 @@
       "path": "/api/admin/runtime/maintenance",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3931,
+        "line": 3957,
         "symbol": "admin_set_runtime_maintenance"
       }
     },
@@ -4089,7 +6300,7 @@
       "path": "/api/admin/runtime/restart",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3950,
+        "line": 3976,
         "symbol": "admin_restart_runtime"
       }
     },
@@ -4100,7 +6311,7 @@
       "path": "/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 909,
+        "line": 1070,
         "symbol": "admin_get_cad_concurrency"
       }
     },
@@ -4111,7 +6322,7 @@
       "path": "/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 914,
+        "line": 1075,
         "symbol": "admin_set_cad_concurrency"
       }
     },
@@ -4122,7 +6333,7 @@
       "path": "/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 896,
+        "line": 1057,
         "symbol": "admin_get_trash_retention"
       }
     },
@@ -4133,7 +6344,7 @@
       "path": "/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 901,
+        "line": 1062,
         "symbol": "admin_set_trash_retention"
       }
     },
@@ -4144,7 +6355,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4034,
+        "line": 4060,
         "symbol": "admin_list_stress_tests"
       }
     },
@@ -4155,7 +6366,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4039,
+        "line": 4065,
         "symbol": "admin_start_stress_test"
       }
     },
@@ -4166,7 +6377,7 @@
       "path": "/api/admin/stress-tests/auto-safe",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3991,
+        "line": 4017,
         "symbol": "admin_start_auto_safe_stress_test"
       }
     },
@@ -4177,7 +6388,7 @@
       "path": "/api/admin/stress-tests/config",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3976,
+        "line": 4002,
         "symbol": "admin_stress_test_config"
       }
     },
@@ -4188,7 +6399,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4085,
+        "line": 4111,
         "symbol": "admin_delete_stress_test"
       }
     },
@@ -4199,7 +6410,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4077,
+        "line": 4103,
         "symbol": "admin_get_stress_test"
       }
     },
@@ -4210,7 +6421,7 @@
       "path": "/api/admin/stress-tests/{run_id}/apply-recommendation",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4104,
+        "line": 4130,
         "symbol": "admin_apply_stress_recommendation"
       }
     },
@@ -4221,7 +6432,7 @@
       "path": "/api/admin/stress-tests/{run_id}/restore-settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4135,
+        "line": 4163,
         "symbol": "admin_restore_stress_settings"
       }
     },
@@ -4232,7 +6443,7 @@
       "path": "/api/admin/stress-tests/{run_id}/stop",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4096,
+        "line": 4122,
         "symbol": "admin_stop_stress_test"
       }
     },
@@ -4243,7 +6454,7 @@
       "path": "/api/admin/system-api-graph",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 819,
+        "line": 980,
         "symbol": "admin_system_api_graph"
       }
     },
@@ -4254,7 +6465,7 @@
       "path": "/api/admin/trash",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 866,
+        "line": 1027,
         "symbol": "admin_list_trash"
       }
     },
@@ -4265,7 +6476,7 @@
       "path": "/api/admin/trash/purge-expired",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 930,
+        "line": 1153,
         "symbol": "admin_purge_expired_trash"
       }
     },
@@ -4276,7 +6487,7 @@
       "path": "/api/admin/trash/{trash_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 889,
+        "line": 1050,
         "symbol": "admin_purge_trash"
       }
     },
@@ -4287,7 +6498,7 @@
       "path": "/api/admin/trash/{trash_id}/restore",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 878,
+        "line": 1039,
         "symbol": "admin_restore_trash"
       }
     },
@@ -4298,7 +6509,7 @@
       "path": "/api/admin/users",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 475,
+        "line": 554,
         "symbol": "admin_list_users"
       }
     },
@@ -4309,7 +6520,7 @@
       "path": "/api/admin/users",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 480,
+        "line": 559,
         "symbol": "admin_create_user"
       }
     },
@@ -4320,8 +6531,19 @@
       "path": "/api/admin/users/bulk-delete",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 503,
+        "line": 583,
         "symbol": "admin_bulk_delete_users"
+      }
+    },
+    {
+      "handler": "admin_export_initial_passwords",
+      "id": "api_62fa92539b",
+      "method": "POST",
+      "path": "/api/admin/users/export-initial-passwords",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 853,
+        "symbol": "admin_export_initial_passwords"
       }
     },
     {
@@ -4331,7 +6553,7 @@
       "path": "/api/admin/users/import",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 617,
+        "line": 702,
         "symbol": "admin_import_users"
       }
     },
@@ -4342,7 +6564,7 @@
       "path": "/api/admin/users/import-template",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 727,
+        "line": 812,
         "symbol": "admin_download_user_import_template"
       }
     },
@@ -4353,7 +6575,7 @@
       "path": "/api/admin/users/import/resolve-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 665,
+        "line": 750,
         "symbol": "admin_resolve_import_domains"
       }
     },
@@ -4364,7 +6586,7 @@
       "path": "/api/admin/users/{user_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 492,
+        "line": 571,
         "symbol": "admin_delete_user"
       }
     },
@@ -4375,7 +6597,7 @@
       "path": "/api/admin/users/{user_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 517,
+        "line": 599,
         "symbol": "admin_update_user"
       }
     },
@@ -4386,8 +6608,195 @@
       "path": "/api/admin/users/{user_id}/reset-password",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 534,
+        "line": 618,
         "symbol": "admin_reset_password"
+      }
+    },
+    {
+      "handler": "kb_list_batches",
+      "id": "api_61bedc0f5e",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/batches",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 297,
+        "symbol": "kb_list_batches"
+      }
+    },
+    {
+      "handler": "kb_rollback_batch",
+      "id": "api_85a279ee34",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/batches/{batch_id}/rollback",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 303,
+        "symbol": "kb_rollback_batch"
+      }
+    },
+    {
+      "handler": "kb_update_config",
+      "id": "api_ba1c5ace22",
+      "method": "PUT",
+      "path": "/api/admin/v3-kb/config",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 216,
+        "symbol": "kb_update_config"
+      }
+    },
+    {
+      "handler": "kb_list_drawings",
+      "id": "api_be3f3e08f7",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/drawings",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 317,
+        "symbol": "kb_list_drawings"
+      }
+    },
+    {
+      "handler": "kb_delete_drawing",
+      "id": "api_cb3182b044",
+      "method": "DELETE",
+      "path": "/api/admin/v3-kb/drawings/{drawing_file}",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 359,
+        "symbol": "kb_delete_drawing"
+      }
+    },
+    {
+      "handler": "kb_toggle_drawing",
+      "id": "api_3d3974a8b3",
+      "method": "PATCH",
+      "path": "/api/admin/v3-kb/drawings/{drawing_file}",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 343,
+        "symbol": "kb_toggle_drawing"
+      }
+    },
+    {
+      "handler": "kb_start_ingest",
+      "id": "api_022f4d1f05",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/ingest",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 269,
+        "symbol": "kb_start_ingest"
+      }
+    },
+    {
+      "handler": "kb_ingest_status",
+      "id": "api_c7d03e2920",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/ingest/status",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 291,
+        "symbol": "kb_ingest_status"
+      }
+    },
+    {
+      "handler": "kb_overview",
+      "id": "api_db160f4915",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/overview",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 198,
+        "symbol": "kb_overview"
+      }
+    },
+    {
+      "handler": "kb_scan_folder",
+      "id": "api_980aa4646f",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/scan",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 255,
+        "symbol": "kb_scan_folder"
+      }
+    },
+    {
+      "handler": "kb_list_schemes",
+      "id": "api_50007d0103",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/schemes",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 233,
+        "symbol": "kb_list_schemes"
+      }
+    },
+    {
+      "handler": "kb_create_scheme",
+      "id": "api_07b5fdb406",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/schemes",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 239,
+        "symbol": "kb_create_scheme"
+      }
+    },
+    {
+      "handler": "admin_list_submissions",
+      "id": "api_ed43ff0c8b",
+      "method": "GET",
+      "path": "/api/admin/v3-kb/submissions",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 376,
+        "symbol": "admin_list_submissions"
+      }
+    },
+    {
+      "handler": "admin_delete_submission",
+      "id": "api_3856daea30",
+      "method": "DELETE",
+      "path": "/api/admin/v3-kb/submissions/{submission_id}",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 453,
+        "symbol": "admin_delete_submission"
+      }
+    },
+    {
+      "handler": "admin_approve_submission",
+      "id": "api_384cf3a375",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{submission_id}/approve",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 411,
+        "symbol": "admin_approve_submission"
+      }
+    },
+    {
+      "handler": "admin_reject_submission",
+      "id": "api_ac0c5bc45a",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{submission_id}/reject",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 430,
+        "symbol": "admin_reject_submission"
+      }
+    },
+    {
+      "handler": "admin_rescan_submission",
+      "id": "api_df7354a3b7",
+      "method": "POST",
+      "path": "/api/admin/v3-kb/submissions/{submission_id}/rescan",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 395,
+        "symbol": "admin_rescan_submission"
       }
     },
     {
@@ -4397,7 +6806,7 @@
       "path": "/api/admin/workforce",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3787,
+        "line": 3813,
         "symbol": "admin_workforce_dashboard"
       }
     },
@@ -4408,7 +6817,7 @@
       "path": "/api/annotation/apply-template",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3070,
+        "line": 3083,
         "symbol": "apply_annotation_template"
       }
     },
@@ -4419,7 +6828,7 @@
       "path": "/api/annotation/candidate-rules/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4323,
+        "line": 4358,
         "symbol": "get_candidate_annotation_rules"
       }
     },
@@ -4430,7 +6839,7 @@
       "path": "/api/annotation/history/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3602,
+        "line": 3615,
         "symbol": "get_drawing_history"
       }
     },
@@ -4441,7 +6850,7 @@
       "path": "/api/annotation/jobs/active",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3593,
+        "line": 3606,
         "symbol": "get_active_annotation_job"
       }
     },
@@ -4452,7 +6861,7 @@
       "path": "/api/annotation/jobs/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3618,
+        "line": 3631,
         "symbol": "get_annotation_job"
       }
     },
@@ -4463,7 +6872,7 @@
       "path": "/api/annotation/render",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3273,
+        "line": 3286,
         "symbol": "submit_custom_annotation_drawing"
       }
     },
@@ -4474,7 +6883,7 @@
       "path": "/api/annotation/templates",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3033,
+        "line": 3046,
         "symbol": "get_annotation_templates"
       }
     },
@@ -4485,7 +6894,7 @@
       "path": "/api/annotation/templates",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3040,
+        "line": 3053,
         "symbol": "save_annotation_template"
       }
     },
@@ -4496,7 +6905,7 @@
       "path": "/api/annotation/templates/{template_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3053,
+        "line": 3066,
         "symbol": "delete_annotation_template"
       }
     },
@@ -4507,7 +6916,7 @@
       "path": "/api/auth/config",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 318,
+        "line": 396,
         "symbol": "auth_config"
       }
     },
@@ -4518,7 +6927,7 @@
       "path": "/api/auth/login",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 271,
+        "line": 349,
         "symbol": "login"
       }
     },
@@ -4529,7 +6938,7 @@
       "path": "/api/auth/logout",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 327,
+        "line": 405,
         "symbol": "logout"
       }
     },
@@ -4540,7 +6949,7 @@
       "path": "/api/auth/me",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 336,
+        "line": 415,
         "symbol": "me"
       }
     },
@@ -4551,8 +6960,184 @@
       "path": "/api/auth/password",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 358,
+        "line": 437,
         "symbol": "change_password"
+      }
+    },
+    {
+      "handler": "artifacts",
+      "id": "api_a10a972f58",
+      "method": "GET",
+      "path": "/api/case-library/artifacts",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 58,
+        "symbol": "artifacts"
+      }
+    },
+    {
+      "handler": "curate_artifact",
+      "id": "api_26107ab4e6",
+      "method": "POST",
+      "path": "/api/case-library/artifacts/{artifact_id}/cases",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 90,
+        "symbol": "curate_artifact"
+      }
+    },
+    {
+      "handler": "cases",
+      "id": "api_7f4543367e",
+      "method": "GET",
+      "path": "/api/case-library/cases",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 75,
+        "symbol": "cases"
+      }
+    },
+    {
+      "handler": "remove_case",
+      "id": "api_750079ad55",
+      "method": "DELETE",
+      "path": "/api/case-library/cases/{record_id}",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 127,
+        "symbol": "remove_case"
+      }
+    },
+    {
+      "handler": "request_share",
+      "id": "api_afbb625fd7",
+      "method": "POST",
+      "path": "/api/case-library/cases/{record_id}/share",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 133,
+        "symbol": "request_share"
+      }
+    },
+    {
+      "handler": "collections",
+      "id": "api_26dcd33d60",
+      "method": "GET",
+      "path": "/api/case-library/collections",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 28,
+        "symbol": "collections"
+      }
+    },
+    {
+      "handler": "create_collection",
+      "id": "api_0bbc257f0e",
+      "method": "POST",
+      "path": "/api/case-library/collections",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 38,
+        "symbol": "create_collection"
+      }
+    },
+    {
+      "handler": "update_collection",
+      "id": "api_2e2cbcef0f",
+      "method": "PATCH",
+      "path": "/api/case-library/collections/{collection_id}",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 53,
+        "symbol": "update_collection"
+      }
+    },
+    {
+      "handler": "compatibility",
+      "id": "api_b626443e8b",
+      "method": "GET",
+      "path": "/api/case-library/compatibility",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 63,
+        "symbol": "compatibility"
+      }
+    },
+    {
+      "handler": "create_customer",
+      "id": "api_282ab7bc33",
+      "method": "POST",
+      "path": "/api/case-library/customers",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 33,
+        "symbol": "create_customer"
+      }
+    },
+    {
+      "handler": "delete_customer",
+      "id": "api_99aa428737",
+      "method": "DELETE",
+      "path": "/api/case-library/customers/{customer_id}",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 48,
+        "symbol": "delete_customer"
+      }
+    },
+    {
+      "handler": "update_customer",
+      "id": "api_49a7a94ab0",
+      "method": "PATCH",
+      "path": "/api/case-library/customers/{customer_id}",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 43,
+        "symbol": "update_customer"
+      }
+    },
+    {
+      "handler": "export_cases",
+      "id": "api_4f93898d91",
+      "method": "GET",
+      "path": "/api/case-library/export",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 82,
+        "symbol": "export_cases"
+      }
+    },
+    {
+      "handler": "share_requests",
+      "id": "api_e9cbf03d4c",
+      "method": "GET",
+      "path": "/api/case-library/share-requests",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 138,
+        "symbol": "share_requests"
+      }
+    },
+    {
+      "handler": "review_share",
+      "id": "api_618274438a",
+      "method": "POST",
+      "path": "/api/case-library/share-requests/{request_id}/review",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 143,
+        "symbol": "review_share"
+      }
+    },
+    {
+      "handler": "source_file",
+      "id": "api_f229b7106e",
+      "method": "GET",
+      "path": "/api/case-library/sources/{case_id}/{extension}",
+      "source": {
+        "file": "web_app/backend/case_library_api.py",
+        "line": 167,
+        "symbol": "source_file"
       }
     },
     {
@@ -4562,7 +7147,7 @@
       "path": "/api/compare",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5113,
+        "line": 5230,
         "symbol": "compare_files"
       }
     },
@@ -4573,7 +7158,7 @@
       "path": "/api/drawings/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5216,
+        "line": 5666,
         "symbol": "get_drawing_package"
       }
     },
@@ -4584,7 +7169,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5259,
+        "line": 5709,
         "symbol": "get_part_annotations"
       }
     },
@@ -4595,7 +7180,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5283,
+        "line": 5733,
         "symbol": "save_part_annotations"
       }
     },
@@ -4606,7 +7191,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/features",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5226,
+        "line": 5676,
         "symbol": "get_drawing_part_features"
       }
     },
@@ -4617,7 +7202,7 @@
       "path": "/api/engineer/artifacts",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 411,
+        "line": 490,
         "symbol": "list_artifacts"
       }
     },
@@ -4628,7 +7213,7 @@
       "path": "/api/engineer/artifacts/{artifact_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 419,
+        "line": 498,
         "symbol": "delete_artifact"
       }
     },
@@ -4639,7 +7224,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 398,
+        "line": 477,
         "symbol": "reset_preferences"
       }
     },
@@ -4650,7 +7235,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 381,
+        "line": 460,
         "symbol": "get_preferences"
       }
     },
@@ -4661,7 +7246,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 386,
+        "line": 465,
         "symbol": "put_preferences"
       }
     },
@@ -4672,7 +7257,7 @@
       "path": "/api/engineer/tolerance-cases",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 437,
+        "line": 516,
         "symbol": "clear_personal_tolerance_cases"
       }
     },
@@ -4683,7 +7268,7 @@
       "path": "/api/engineer/tolerance-cases",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 432,
+        "line": 511,
         "symbol": "list_personal_tolerance_cases"
       }
     },
@@ -4694,7 +7279,7 @@
       "path": "/api/engineer/tolerance-cases/{case_record_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 443,
+        "line": 522,
         "symbol": "delete_personal_tolerance_case"
       }
     },
@@ -4705,7 +7290,7 @@
       "path": "/api/engineer/trash",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 453,
+        "line": 532,
         "symbol": "list_engineer_trash"
       }
     },
@@ -4716,7 +7301,7 @@
       "path": "/api/engineer/trash/{trash_id}/restore",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 462,
+        "line": 541,
         "symbol": "restore_engineer_trash"
       }
     },
@@ -4727,7 +7312,7 @@
       "path": "/api/examples",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5439,
+        "line": 5889,
         "symbol": "list_examples"
       }
     },
@@ -4738,7 +7323,7 @@
       "path": "/api/features/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4344,
+        "line": 4379,
         "symbol": "get_part_features"
       }
     },
@@ -4749,7 +7334,7 @@
       "path": "/api/health",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5485,
+        "line": 5935,
         "symbol": "health_check"
       }
     },
@@ -4760,7 +7345,7 @@
       "path": "/api/integrations/email/credential-notifications",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 983,
+        "line": 1206,
         "symbol": "integration_list_credential_notifications"
       }
     },
@@ -4771,7 +7356,7 @@
       "path": "/api/integrations/email/credential-notifications/{notification_id}/ack",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 994,
+        "line": 1217,
         "symbol": "integration_ack_credential_notification"
       }
     },
@@ -4782,8 +7367,52 @@
       "path": "/api/jobs/active",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5011,
+        "line": 5103,
         "symbol": "get_active_job"
+      }
+    },
+    {
+      "handler": "kb_submission_capabilities",
+      "id": "api_b90976a0e4",
+      "method": "GET",
+      "path": "/api/kb/submissions/capabilities",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 470,
+        "symbol": "kb_submission_capabilities"
+      }
+    },
+    {
+      "handler": "kb_list_my_submissions",
+      "id": "api_a94b1faa81",
+      "method": "GET",
+      "path": "/api/kb/submissions/mine",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 827,
+        "symbol": "kb_list_my_submissions"
+      }
+    },
+    {
+      "handler": "kb_upload_submission",
+      "id": "api_573c87f3bb",
+      "method": "POST",
+      "path": "/api/kb/submissions/upload",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 715,
+        "symbol": "kb_upload_submission"
+      }
+    },
+    {
+      "handler": "kb_delete_my_submission",
+      "id": "api_630cce4379",
+      "method": "DELETE",
+      "path": "/api/kb/submissions/{submission_id}",
+      "source": {
+        "file": "web_app/backend/v3_kb_admin_api.py",
+        "line": 834,
+        "symbol": "kb_delete_my_submission"
       }
     },
     {
@@ -4793,7 +7422,7 @@
       "path": "/api/model/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5192,
+        "line": 5640,
         "symbol": "get_model"
       }
     },
@@ -4804,8 +7433,41 @@
       "path": "/api/models",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5172,
+        "line": 5454,
         "symbol": "list_models"
+      }
+    },
+    {
+      "handler": "delete_model_endpoint",
+      "id": "api_bb38f36606",
+      "method": "DELETE",
+      "path": "/api/models/{model_id}",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5567,
+        "symbol": "delete_model_endpoint"
+      }
+    },
+    {
+      "handler": "rename_model_endpoint",
+      "id": "api_2793d4d0a6",
+      "method": "PATCH",
+      "path": "/api/models/{model_id}",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5512,
+        "symbol": "rename_model_endpoint"
+      }
+    },
+    {
+      "handler": "get_model_db_impact",
+      "id": "api_c3b4f4401b",
+      "method": "GET",
+      "path": "/api/models/{model_id}/db-impact",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5537,
+        "symbol": "get_model_db_impact"
       }
     },
     {
@@ -4815,8 +7477,19 @@
       "path": "/api/models/{model_id}/reanalyze",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4940,
+        "line": 5032,
         "symbol": "reanalyze_model"
+      }
+    },
+    {
+      "handler": "get_model_thumbnail",
+      "id": "api_a7e8afc32f",
+      "method": "GET",
+      "path": "/api/models/{model_id}/thumbnail",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 5492,
+        "symbol": "get_model_thumbnail"
       }
     },
     {
@@ -4826,7 +7499,7 @@
       "path": "/api/presence/heartbeat",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 341,
+        "line": 420,
         "symbol": "presence_heartbeat"
       }
     },
@@ -4837,7 +7510,7 @@
       "path": "/api/processed/fan-20260625",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5465,
+        "line": 5915,
         "symbol": "list_processed_fan_20260625"
       }
     },
@@ -4848,7 +7521,7 @@
       "path": "/api/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 406,
+        "line": 485,
         "symbol": "list_recommendation_tags"
       }
     },
@@ -4859,7 +7532,7 @@
       "path": "/api/results/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5020,
+        "line": 5112,
         "symbol": "get_results"
       }
     },
@@ -4870,7 +7543,7 @@
       "path": "/api/status/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4996,
+        "line": 5088,
         "symbol": "get_status"
       }
     },
@@ -4881,7 +7554,7 @@
       "path": "/api/system/status",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3700,
+        "line": 3726,
         "symbol": "system_status"
       }
     },
@@ -4892,7 +7565,7 @@
       "path": "/api/tolerance/audit/model-preview/{case_id}.png",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2340,
+        "line": 2353,
         "symbol": "get_tolerance_audit_model_preview"
       }
     },
@@ -4903,7 +7576,7 @@
       "path": "/api/tolerance/audit/source-step/{case_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2361,
+        "line": 2374,
         "symbol": "download_tolerance_audit_source_step"
       }
     },
@@ -4914,7 +7587,7 @@
       "path": "/api/tolerance/cases",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 1762,
+        "line": 1775,
         "symbol": "list_tolerance_cases"
       }
     },
@@ -4925,7 +7598,7 @@
       "path": "/api/tolerance/confirm-feature-case",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2945,
+        "line": 2958,
         "symbol": "confirm_feature_tolerance_case"
       }
     },
@@ -4936,7 +7609,7 @@
       "path": "/api/tolerance/debug/cases",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 1994,
+        "line": 2007,
         "symbol": "list_tolerance_debug_cases"
       }
     },
@@ -4947,7 +7620,7 @@
       "path": "/api/tolerance/debug/component-asset/{component_name}/{asset_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2213,
+        "line": 2226,
         "symbol": "get_tolerance_debug_component_asset"
       }
     },
@@ -4958,7 +7631,7 @@
       "path": "/api/tolerance/debug/component-details/{component_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2149,
+        "line": 2162,
         "symbol": "get_tolerance_debug_component_details"
       }
     },
@@ -4969,7 +7642,7 @@
       "path": "/api/tolerance/download/{model_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2580,
+        "line": 2593,
         "symbol": "download_drawing_file"
       }
     },
@@ -4980,7 +7653,7 @@
       "path": "/api/tolerance/drawing-details/{model_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2400,
+        "line": 2413,
         "symbol": "get_drawing_details"
       }
     },
@@ -4991,7 +7664,7 @@
       "path": "/api/tolerance/drawing-pdf/{model_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2376,
+        "line": 2389,
         "symbol": "get_drawing_pdf"
       }
     },
@@ -5002,7 +7675,7 @@
       "path": "/api/tolerance/drawing-svg/{model_name}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2261,
+        "line": 2274,
         "symbol": "get_drawing_svg"
       }
     },
@@ -5013,7 +7686,7 @@
       "path": "/api/tolerance/experimental/recommend",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2747,
+        "line": 2760,
         "symbol": "recommend_experimental_tolerances"
       }
     },
@@ -5024,7 +7697,7 @@
       "path": "/api/tolerance/external-predictions/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2700,
+        "line": 2713,
         "symbol": "delete_external_tolerance_predictions"
       }
     },
@@ -5035,7 +7708,7 @@
       "path": "/api/tolerance/external-predictions/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2681,
+        "line": 2694,
         "symbol": "get_external_tolerance_predictions"
       }
     },
@@ -5046,7 +7719,7 @@
       "path": "/api/tolerance/external-predictions/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2611,
+        "line": 2624,
         "symbol": "save_external_tolerance_predictions"
       }
     },
@@ -5057,7 +7730,7 @@
       "path": "/api/tolerance/open-local",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2543,
+        "line": 2556,
         "symbol": "open_local_drawing"
       }
     },
@@ -5068,7 +7741,7 @@
       "path": "/api/tolerance/recommend",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 2823,
+        "line": 2836,
         "symbol": "recommend_tolerances"
       }
     },
@@ -5079,7 +7752,7 @@
       "path": "/api/tolerance/save-case",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3004,
+        "line": 3017,
         "symbol": "save_tolerance_case"
       }
     },
@@ -5090,7 +7763,7 @@
       "path": "/api/tolerance/stats",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 1718,
+        "line": 1731,
         "symbol": "get_tolerance_stats"
       }
     },
@@ -5101,7 +7774,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5513,
+        "line": 5963,
         "symbol": "get_tolerances"
       }
     },
@@ -5112,7 +7785,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5519,
+        "line": 5969,
         "symbol": "update_tolerances"
       }
     },
@@ -5123,8 +7796,514 @@
       "path": "/api/upload",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4884,
+        "line": 4925,
         "symbol": "upload_file"
+      }
+    },
+    {
+      "handler": "analyse_part_v3",
+      "id": "api_4d28c8191c",
+      "method": "POST",
+      "path": "/api/v3/analyse",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1680,
+        "symbol": "analyse_part_v3"
+      }
+    },
+    {
+      "handler": "submit_v3_analyse_job",
+      "id": "api_3cddff10b1",
+      "method": "POST",
+      "path": "/api/v3/analyse/jobs",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1375,
+        "symbol": "submit_v3_analyse_job"
+      }
+    },
+    {
+      "handler": "get_active_v3_analysis_job",
+      "id": "api_b8d8497fc3",
+      "method": "GET",
+      "path": "/api/v3/analysis/jobs/active",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1657,
+        "symbol": "get_active_v3_analysis_job"
+      }
+    },
+    {
+      "handler": "get_v3_analysis_job_status",
+      "id": "api_5b9a024a18",
+      "method": "GET",
+      "path": "/api/v3/analysis/jobs/{job_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1666,
+        "symbol": "get_v3_analysis_job_status"
+      }
+    },
+    {
+      "handler": "apply_company_drawing_v3",
+      "id": "api_bc049b49b1",
+      "method": "POST",
+      "path": "/api/v3/apply-company-drawing",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1807,
+        "symbol": "apply_company_drawing_v3"
+      }
+    },
+    {
+      "handler": "submit_v3_apply_company_job",
+      "id": "api_f91647fd48",
+      "method": "POST",
+      "path": "/api/v3/apply-company-drawing/jobs",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1523,
+        "symbol": "submit_v3_apply_company_job"
+      }
+    },
+    {
+      "handler": "list_engineer_customers",
+      "id": "api_59608c0bd6",
+      "method": "GET",
+      "path": "/api/v3/customers",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 930,
+        "symbol": "list_engineer_customers"
+      }
+    },
+    {
+      "handler": "create_engineer_customer",
+      "id": "api_5acc996cce",
+      "method": "POST",
+      "path": "/api/v3/customers",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 936,
+        "symbol": "create_engineer_customer"
+      }
+    },
+    {
+      "handler": "delete_engineer_customer",
+      "id": "api_ec08d984be",
+      "method": "DELETE",
+      "path": "/api/v3/customers/{customer_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 954,
+        "symbol": "delete_engineer_customer"
+      }
+    },
+    {
+      "handler": "list_demo_rules",
+      "id": "api_51d966f8d7",
+      "method": "GET",
+      "path": "/api/v3/demonstration-rules",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 999,
+        "symbol": "list_demo_rules"
+      }
+    },
+    {
+      "handler": "save_demo_rule",
+      "id": "api_5f22a22dd0",
+      "method": "POST",
+      "path": "/api/v3/demonstration-rules",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1013,
+        "symbol": "save_demo_rule"
+      }
+    },
+    {
+      "handler": "list_available_engines",
+      "id": "api_191a519218",
+      "method": "GET",
+      "path": "/api/v3/engines",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 676,
+        "symbol": "list_available_engines"
+      }
+    },
+    {
+      "handler": "list_active_v3_jobs",
+      "id": "api_a064f51c30",
+      "method": "GET",
+      "path": "/api/v3/jobs/active",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2833,
+        "symbol": "list_active_v3_jobs"
+      }
+    },
+    {
+      "handler": "measure_faces_v3",
+      "id": "api_d2236bb2f1",
+      "method": "POST",
+      "path": "/api/v3/measure-faces",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1755,
+        "symbol": "measure_faces_v3"
+      }
+    },
+    {
+      "handler": "get_face_mesh_v3",
+      "id": "api_451e034bbd",
+      "method": "GET",
+      "path": "/api/v3/mesh/{model_id}/{part_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1734,
+        "symbol": "get_face_mesh_v3"
+      }
+    },
+    {
+      "handler": "list_personal_cases",
+      "id": "api_f8e3a892e9",
+      "method": "GET",
+      "path": "/api/v3/personal-cases",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 972,
+        "symbol": "list_personal_cases"
+      }
+    },
+    {
+      "handler": "delete_personal_case",
+      "id": "api_7d2f4bddd4",
+      "method": "DELETE",
+      "path": "/api/v3/personal-cases/{case_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 986,
+        "symbol": "delete_personal_case"
+      }
+    },
+    {
+      "handler": "get_engineer_profile",
+      "id": "api_3bcd1ab8d7",
+      "method": "GET",
+      "path": "/api/v3/profile",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 750,
+        "symbol": "get_engineer_profile"
+      }
+    },
+    {
+      "handler": "update_engineer_profile",
+      "id": "api_14bca83b4d",
+      "method": "PUT",
+      "path": "/api/v3/profile",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 756,
+        "symbol": "update_engineer_profile"
+      }
+    },
+    {
+      "handler": "recommend_tolerances_v3",
+      "id": "api_182d4ba922",
+      "method": "POST",
+      "path": "/api/v3/recommend-tolerances",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 1770,
+        "symbol": "recommend_tolerances_v3"
+      }
+    },
+    {
+      "handler": "preview_reference_drawing_v3",
+      "id": "api_e9ee67141c",
+      "method": "GET",
+      "path": "/api/v3/reference-drawing/{drawing_ref}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2775,
+        "symbol": "preview_reference_drawing_v3"
+      }
+    },
+    {
+      "handler": "reset_personal_habits_endpoint",
+      "id": "api_195576152d",
+      "method": "POST",
+      "path": "/api/v3/reference/reset-habits",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 922,
+        "symbol": "reset_personal_habits_endpoint"
+      }
+    },
+    {
+      "handler": "save_to_reference_db",
+      "id": "api_d6f67602f7",
+      "method": "POST",
+      "path": "/api/v3/reference/save",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 797,
+        "symbol": "save_to_reference_db"
+      }
+    },
+    {
+      "handler": "list_reference_snapshots",
+      "id": "api_303125c3de",
+      "method": "GET",
+      "path": "/api/v3/reference/snapshots",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 776,
+        "symbol": "list_reference_snapshots"
+      }
+    },
+    {
+      "handler": "delete_reference_snapshot",
+      "id": "api_49ab786d01",
+      "method": "DELETE",
+      "path": "/api/v3/reference/snapshots/{snapshot_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 905,
+        "symbol": "delete_reference_snapshot"
+      }
+    },
+    {
+      "handler": "render_drawing_v3",
+      "id": "api_4a680368df",
+      "method": "POST",
+      "path": "/api/v3/render",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2560,
+        "symbol": "render_drawing_v3"
+      }
+    },
+    {
+      "handler": "list_v3_render_history",
+      "id": "api_a38e16ee9b",
+      "method": "GET",
+      "path": "/api/v3/render-history",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2597,
+        "symbol": "list_v3_render_history"
+      }
+    },
+    {
+      "handler": "batch_delete_v3_render_history",
+      "id": "api_e12c0018fe",
+      "method": "POST",
+      "path": "/api/v3/render-history/batch-delete",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2679,
+        "symbol": "batch_delete_v3_render_history"
+      }
+    },
+    {
+      "handler": "get_latest_v3_render_for_part",
+      "id": "api_336024c2e2",
+      "method": "GET",
+      "path": "/api/v3/render-history/latest/{model_id}/{part_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2615,
+        "symbol": "get_latest_v3_render_for_part"
+      }
+    },
+    {
+      "handler": "delete_v3_render_history_item",
+      "id": "api_3743b08c45",
+      "method": "DELETE",
+      "path": "/api/v3/render-history/{history_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2665,
+        "symbol": "delete_v3_render_history_item"
+      }
+    },
+    {
+      "handler": "get_v3_render_history_detail",
+      "id": "api_818053ae4a",
+      "method": "GET",
+      "path": "/api/v3/render-history/{history_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2653,
+        "symbol": "get_v3_render_history_detail"
+      }
+    },
+    {
+      "handler": "submit_v3_render_job",
+      "id": "api_a6b9545b75",
+      "method": "POST",
+      "path": "/api/v3/render/jobs",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2454,
+        "symbol": "submit_v3_render_job"
+      }
+    },
+    {
+      "handler": "get_active_v3_render_job",
+      "id": "api_26b9977de0",
+      "method": "GET",
+      "path": "/api/v3/render/jobs/active",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2537,
+        "symbol": "get_active_v3_render_job"
+      }
+    },
+    {
+      "handler": "get_v3_render_job_status",
+      "id": "api_4b16d5aa30",
+      "method": "GET",
+      "path": "/api/v3/render/jobs/{job_id}",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 2546,
+        "symbol": "get_v3_render_job_status"
+      }
+    },
+    {
+      "handler": "get_v3_stats",
+      "id": "api_db49a52dd1",
+      "method": "GET",
+      "path": "/api/v3/stats",
+      "source": {
+        "file": "web_app/backend/v3_aag_api.py",
+        "line": 723,
+        "symbol": "get_v3_stats"
+      }
+    },
+    {
+      "handler": "post_v5_convergence_user_feedback",
+      "id": "api_85280d04e1",
+      "method": "POST",
+      "path": "/api/v4/convergence/feedback",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 907,
+        "symbol": "post_v5_convergence_user_feedback"
+      }
+    },
+    {
+      "handler": "get_v5_convergence_image",
+      "id": "api_1f256ffe88",
+      "method": "GET",
+      "path": "/api/v4/convergence/image/{model_id}/{slot}",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 828,
+        "symbol": "get_v5_convergence_image"
+      }
+    },
+    {
+      "handler": "post_v5_convergence_user_review",
+      "id": "api_db70b88656",
+      "method": "POST",
+      "path": "/api/v4/convergence/review",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 873,
+        "symbol": "post_v5_convergence_user_review"
+      }
+    },
+    {
+      "handler": "get_v5_convergence_state",
+      "id": "api_9541a880b0",
+      "method": "GET",
+      "path": "/api/v4/convergence/state",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 794,
+        "symbol": "get_v5_convergence_state"
+      }
+    },
+    {
+      "handler": "resolve_derived_materials_v4",
+      "id": "api_73a49c4a36",
+      "method": "POST",
+      "path": "/api/v4/derived-materials",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 277,
+        "symbol": "resolve_derived_materials_v4"
+      }
+    },
+    {
+      "handler": "download_companion_pack_v4",
+      "id": "api_d80bdeefb1",
+      "method": "POST",
+      "path": "/api/v4/derived-materials/download-pack",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 604,
+        "symbol": "download_companion_pack_v4"
+      }
+    },
+    {
+      "handler": "generate_parametric_2d_sheet_v4",
+      "id": "api_fef4bf0d47",
+      "method": "POST",
+      "path": "/api/v4/derived-materials/generate-2d",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 356,
+        "symbol": "generate_parametric_2d_sheet_v4"
+      }
+    },
+    {
+      "handler": "get_parametric_2d_sheet_file_v4",
+      "id": "api_107e05b400",
+      "method": "GET",
+      "path": "/api/v4/derived-materials/sheets/{sheet_id}/{filename}",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 434,
+        "symbol": "get_parametric_2d_sheet_file_v4"
+      }
+    },
+    {
+      "handler": "generate_notes_v4",
+      "id": "api_66fc578c37",
+      "method": "POST",
+      "path": "/api/v4/generate-notes",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 216,
+        "symbol": "generate_notes_v4"
+      }
+    },
+    {
+      "handler": "get_v4_lab_info",
+      "id": "api_9184095b1c",
+      "method": "GET",
+      "path": "/api/v4/lab-info",
+      "source": {
+        "file": "web_app/backend/v4_lab_api.py",
+        "line": 152,
+        "symbol": "get_v4_lab_info"
+      }
+    },
+    {
+      "handler": "bom_root",
+      "id": "api_a0699d93ed",
+      "method": "GET",
+      "path": "/bom",
+      "source": {
+        "file": "web_app/backend/bom_proxy.py",
+        "line": 29,
+        "symbol": "bom_root"
       }
     },
     {
@@ -5134,7 +8313,7 @@
       "path": "/convergence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5571,
+        "line": 6022,
         "symbol": "v5_convergence_monitor_page"
       }
     },
@@ -5145,7 +8324,7 @@
       "path": "/convergence/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5571,
+        "line": 6022,
         "symbol": "v5_convergence_monitor_page"
       }
     },
@@ -5156,7 +8335,7 @@
       "path": "/tolerance-audit-v2.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5556,
+        "line": 6006,
         "symbol": "tolerance_audit_v2_page"
       }
     },
@@ -5167,379 +8346,37 @@
       "path": "/tolerance-inspector.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5538,
+        "line": 5988,
         "symbol": "tolerance_inspector_page"
+      }
+    },
+    {
+      "handler": "v5_convergence_monitor_page",
+      "id": "api_c2d0e3878e",
+      "method": "GET",
+      "path": "/v5-convergence-monitor.html",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 6022,
+        "symbol": "v5_convergence_monitor_page"
       }
     }
   ],
   "schema_version": 1,
   "summary": {
-    "backend_routes": 131,
-    "frontend_http_calls": 130,
-    "unresolved_frontend_calls": 32,
+    "backend_routes": 224,
+    "frontend_http_calls": 157,
+    "unresolved_frontend_calls": 0,
     "worker_actions": 11
   },
-  "unresolved_frontend_calls": [
-    {
-      "id": "frontend_59ba8f921f",
-      "method": "GET",
-      "path": "/api/admin/v3-kb/overview",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/overview",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 276,
-        "symbol": "AdminKnowledgeBasePage"
-      }
-    },
-    {
-      "id": "frontend_59ba8f921f",
-      "method": "GET",
-      "path": "/api/admin/v3-kb/batches",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/batches",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 297,
-        "symbol": "AdminKnowledgeBasePage"
-      }
-    },
-    {
-      "id": "frontend_59ba8f921f",
-      "method": "GET",
-      "path": "/api/admin/v3-kb/drawings",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/drawings",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 315,
-        "symbol": "AdminKnowledgeBasePage"
-      }
-    },
-    {
-      "id": "frontend_59ba8f921f",
-      "method": "GET",
-      "path": "/api/admin/v3-kb/ingest/status",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/ingest/status",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 350,
-        "symbol": "AdminKnowledgeBasePage"
-      }
-    },
-    {
-      "id": "frontend_49ce88eac9",
-      "method": "PUT",
-      "path": "/api/admin/v3-kb/config",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/config",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 364,
-        "symbol": "handleSaveConfig"
-      }
-    },
-    {
-      "id": "frontend_1601909389",
-      "method": "POST",
-      "path": "/api/admin/v3-kb/schemes",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/schemes",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 386,
-        "symbol": "handleCreateScheme"
-      }
-    },
-    {
-      "id": "frontend_9ba6fc0d8b",
-      "method": "POST",
-      "path": "/api/admin/v3-kb/scan",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/scan",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 409,
-        "symbol": "handleScan"
-      }
-    },
-    {
-      "id": "frontend_e89f74e148",
-      "method": "POST",
-      "path": "/api/admin/v3-kb/ingest",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/ingest",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 430,
-        "symbol": "handleStartIngest"
-      }
-    },
-    {
-      "id": "frontend_3bae360626",
-      "method": "POST",
-      "path": "/api/admin/v3-kb/batches/{param}/rollback",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/batches/${encodeURIComponent(batch.batch_id)}/rollback",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 455,
-        "symbol": "handleRollbackBatch"
-      }
-    },
-    {
-      "id": "frontend_42e5ddb6c4",
-      "method": "PATCH",
-      "path": "/api/admin/v3-kb/drawings/{param}",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 469,
-        "symbol": "handleToggleDrawing"
-      }
-    },
-    {
-      "id": "frontend_f6d9d923dc",
-      "method": "DELETE",
-      "path": "/api/admin/v3-kb/drawings/{param}",
-      "raw_url": "${API_BASE}/api/admin/v3-kb/drawings/${encodeURIComponent(row.drawing_file)}",
-      "source": {
-        "file": "web_app/frontend/src/AdminKnowledgeBasePage.tsx",
-        "line": 484,
-        "symbol": "handleDeleteDrawing"
-      }
-    },
-    {
-      "id": "frontend_3574b27761",
-      "method": "GET",
-      "path": "/api/case-library/collections",
-      "raw_url": "${API_BASE}/api/case-library/collections",
-      "source": {
-        "file": "web_app/frontend/src/App.tsx",
-        "line": 1060,
-        "symbol": "refreshCaseCollections"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/case-library/share-requests",
-      "raw_url": "${API}/api/case-library/share-requests",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/recommendation-tags",
-      "raw_url": "${API}/api/recommendation-tags",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 37,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/case-library/collections",
-      "raw_url": "${API}/api/case-library/collections",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/case-library/artifacts",
-      "raw_url": "${API}/api/case-library/artifacts",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 42,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/case-library/cases",
-      "raw_url": "${API}/api/case-library/cases",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_a5f0cbd458",
-      "method": "GET",
-      "path": "/{param}/api/recommendation-tags",
-      "raw_url": "${API}/api/recommendation-tags",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 43,
-        "symbol": "load"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/collections",
-      "raw_url": "${API}/api/case-library/collections",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 66,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/customers",
-      "raw_url": "${API}/api/case-library/customers",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 85,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "PATCH",
-      "path": "/{param}/api/case-library/customers/{param}",
-      "raw_url": "${API}/api/case-library/customers/${item.id}",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 90,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "DELETE",
-      "path": "/{param}/api/case-library/customers/{param}",
-      "raw_url": "${API}/api/case-library/customers/${item.id}",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 101,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "PATCH",
-      "path": "/{param}/api/case-library/collections/{param}",
-      "raw_url": "${API}/api/case-library/collections/${item.id}",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 109,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/artifacts/{param}/cases",
-      "raw_url": "${API}/api/case-library/artifacts/${artifactId}/cases",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 128,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/cases/{param}/share",
-      "raw_url": "${API}/api/case-library/cases/${item.id}/share",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 139,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "DELETE",
-      "path": "/{param}/api/case-library/cases/{param}",
-      "raw_url": "${API}/api/case-library/cases/${item.id}",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 140,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "GET",
-      "path": "/{param}/api/case-library/cases",
-      "raw_url": "${API}/api/case-library/cases",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 145,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "GET",
-      "path": "/{param}/api/case-library/compatibility",
-      "raw_url": "${API}/api/case-library/compatibility",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 151,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
-      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 157,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_31ab683fae",
-      "method": "POST",
-      "path": "/{param}/api/case-library/share-requests/{param}/review",
-      "raw_url": "${API}/api/case-library/share-requests/${item.id}/review",
-      "source": {
-        "file": "web_app/frontend/src/CaseLibraryPanel.tsx",
-        "line": 158,
-        "symbol": "toggle"
-      }
-    },
-    {
-      "id": "frontend_26641ccaae",
-      "method": "DELETE",
-      "path": "/api/v3/personal-cases/{param}",
-      "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
-      "source": {
-        "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 521,
-        "symbol": "deleteV3PersonalCase"
-      }
-    },
-    {
-      "id": "frontend_c066d6b907",
-      "method": "POST",
-      "path": "/api/v3/demonstration-rules",
-      "raw_url": "/api/v3/demonstration-rules",
-      "source": {
-        "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 660,
-        "symbol": "saveV3DemonstrationRule"
-      }
-    }
-  ],
+  "unresolved_frontend_calls": [],
   "worker_actions": [
     {
       "action": "analysis",
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 450,
+        "line": 497,
         "symbol": "run_job"
       }
     },
@@ -5548,7 +8385,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 477,
+        "line": 524,
         "symbol": "run_job"
       }
     },
@@ -5557,7 +8394,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 446,
+        "line": 493,
         "symbol": "run_job"
       }
     },
@@ -5566,7 +8403,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 448,
+        "line": 495,
         "symbol": "run_job"
       }
     },
@@ -5575,7 +8412,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 444,
+        "line": 491,
         "symbol": "run_job"
       }
     },
@@ -5584,7 +8421,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 421,
+        "line": 468,
         "symbol": "run_job"
       }
     },
@@ -5593,7 +8430,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 408,
+        "line": 455,
         "symbol": "run_job"
       }
     },
@@ -5611,7 +8448,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 440,
+        "line": 487,
         "symbol": "run_job"
       }
     },
@@ -5620,7 +8457,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 438,
+        "line": 485,
         "symbol": "run_job"
       }
     },
@@ -5629,7 +8466,7 @@
       "handler": "run_job",
       "source": {
         "file": "tools/cad_annotation_worker.py",
-        "line": 442,
+        "line": 489,
         "symbol": "run_job"
       }
     }
