@@ -478,6 +478,11 @@ def _project_shape_custom_basis(
     from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
 
     try:
+        from .v3_renderer import _filter_hlr_edges_by_3d_bbox
+    except Exception:
+        _filter_hlr_edges_by_3d_bbox = None  # type: ignore[assignment]
+
+    try:
         ax2 = gp_Ax2(
             gp_Pnt(float(origin[0]), float(origin[1]), float(origin[2])),
             gp_Dir(float(sec_normal[0]), float(sec_normal[1]), float(sec_normal[2])),
@@ -490,6 +495,11 @@ def _project_shape_custom_basis(
         hlr.Hide()
         hlr_shapes = HLRBRep_HLRToShape(hlr)
         vis_edges = extract_edges_fn(hlr_shapes.VCompound()) + extract_edges_fn(hlr_shapes.OutLineVCompound())
+        if vis_edges and _filter_hlr_edges_by_3d_bbox is not None:
+            xd_ax, yd_ax = ax2.XDirection(), ax2.YDirection()
+            ur_hlr = (float(xd_ax.X()), float(xd_ax.Y()), float(xd_ax.Z()))
+            vu_hlr = (float(yd_ax.X()), float(yd_ax.Y()), float(yd_ax.Z()))
+            vis_edges = _filter_hlr_edges_by_3d_bbox(vis_edges, shape, ur_hlr, vu_hlr, origin)
         if vis_edges:
             return vis_edges
     except Exception as exc:
@@ -522,6 +532,11 @@ def _project_shape_custom_basis(
                 continue
     except Exception:
         pass
+    if edges_fb and _filter_hlr_edges_by_3d_bbox is not None:
+        try:
+            edges_fb = _filter_hlr_edges_by_3d_bbox(edges_fb, shape, sec_right, sec_up, origin)
+        except Exception:
+            pass
     return edges_fb
 
 

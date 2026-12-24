@@ -5,7 +5,7 @@ import {
   Home, ZoomIn, ZoomOut, CheckSquare, Square, 
   Layers, Sparkles, Wand2, Download, Save, Trash2, RotateCcw, RefreshCw,
   Cpu, Database, ExternalLink, FlaskConical, Activity, Upload, X, UserRound, ShieldCheck,
-  Pencil, Check, Eye
+  Pencil, Check, Eye, Wifi, WifiOff
 } from 'lucide-react';
 import axios from 'axios';
 import { AnalysisCache } from './analysisCache';
@@ -18,7 +18,10 @@ import { readRecommendationScope, saveRecommendationScope } from './recommendati
 import { AccountDialog, LoginPage, type AuthUser } from './AccountPortal';
 import { ForceconMark } from './BrandLogo';
 import { KbUploadModal } from './KbUploadModal';
-import SystemStatus from './SystemStatus';
+import SystemStatus, {
+  DRAWBRIDGE_CONNECTION_EVENT,
+  type DrawbridgeConnectionState,
+} from './SystemStatus';
 import { V3AagWorkbenchPanel } from './V3AagWorkbenchPanel';
 import { ModelDiffWorkbench } from './ModelDiffWorkbench';
 import { clearV4PanelCache } from './V4NotesAndDerivedPanel';
@@ -861,9 +864,17 @@ function WorkspaceApp({
     let cancelled = false;
     let pollTimer: number | null = null;
     const pollActive = () => {
+      let rFailed = false;
+      let aFailed = false;
       Promise.all([
-        getActiveV3RenderJob().catch(() => ({ active: false, job: null })),
-        getActiveV3AnalysisJob().catch(() => ({ active: false, job: null })),
+        getActiveV3RenderJob().catch(() => {
+          rFailed = true;
+          return { active: false, job: null };
+        }),
+        getActiveV3AnalysisJob().catch(() => {
+          aFailed = true;
+          return { active: false, job: null };
+        }),
       ])
         .then(([nr, na]) => {
           if (cancelled) return;
@@ -871,17 +882,20 @@ function WorkspaceApp({
           if (nextJob) {
             setV3QueueJob(nextJob);
             pollTimer = window.setTimeout(pollActive, 1100);
+          } else if (rFailed || aFailed) {
+            // Transient network error while checking active jobs: keep polling instead of clearing/marking completed
+            pollTimer = window.setTimeout(pollActive, 2000);
           } else {
             // Backend job finished (or was cancelled) — release lock & clear stuck widget cleanly
             setV3QueueJob((prev) =>
               prev && ['queued', 'processing', 'finalizing'].includes(prev.status)
                 ? { ...prev, status: 'completed', progress: 1, message: '背景階段已完成' }
-                : null,
+                : prev,
             );
           }
         })
         .catch(() => {
-          if (!cancelled) setV3QueueJob(null);
+          if (!cancelled) pollTimer = window.setTimeout(pollActive, 2000);
         });
     };
     pollTimer = window.setTimeout(pollActive, 1200);
@@ -891,20 +905,22 @@ function WorkspaceApp({
     };
   }, [isV3QueueJobInFlight]);
 
-  // Auto-dismiss terminal ("completed" / "error") bottom-right queue badge after 3.5s
-  const v3QueueTerminalStatus =
-    v3QueueJob && (v3QueueJob.status === 'completed' || v3QueueJob.status === 'error')
-      ? `${v3QueueJob.job_id}:${v3QueueJob.status}`
+  // Auto-dismiss ONLY "completed" bottom-right queue badge after 3.5s; keep "error" visible until manually dismissed
+  const v3QueueCompletedKey =
+    v3QueueJob && v3QueueJob.status === 'completed'
+      ? `${v3QueueJob.job_id}:completed`
       : null;
   useEffect(() => {
-    if (!v3QueueTerminalStatus) return;
+    if (!v3QueueCompletedKey) return;
     const t = window.setTimeout(() => {
       setV3QueueJob((prev) =>
-        prev && `${prev.job_id}:${prev.status}` === v3QueueTerminalStatus ? null : prev,
+        prev && prev.status === 'completed' && `${prev.job_id}:completed` === v3QueueCompletedKey
+          ? null
+          : prev,
       );
     }, 3500);
     return () => window.clearTimeout(t);
-  }, [v3QueueTerminalStatus]);
+  }, [v3QueueCompletedKey]);
 
   const isAnyV3RenderLocked = Boolean(
     isV3PartBusy ||
@@ -2052,10 +2068,15 @@ function WorkspaceApp({
   // Poll for status
   useEffect(() => {
     let interval: any;
+    let consecutiveNetworkErrors = 0;
+    let pollInFlight = false;
     if (status === 'processing' && jobId) {
       interval = setInterval(async () => {
+        if (pollInFlight) return;
+        pollInFlight = true;
         try {
-          const res = await axios.get(`${API_BASE}/api/status/${jobId}`);
+          const res = await axios.get(`${API_BASE}/api/status/${jobId}`, { timeout: 8000 });
+          consecutiveNetworkErrors = 0;
           setProgressMsg(res.data.message);
           const nextProgress = res.data.progress || {};
           setProgress({
@@ -2089,9 +2110,21 @@ function WorkspaceApp({
               await loadExistingModel(fallbackModelId);
             } else {
               setStatus('error');
-              setProgressMsg('重新解析工作已失效，請重新開啟模型。');
+              setProgressMsg('伺服器已重新啟動，本次上傳解析作業已中斷，請重新上傳此 STEP 檔案。');
+            }
+          } else {
+            consecutiveNetworkErrors += 1;
+            if (consecutiveNetworkErrors >= 12) {
+              clearInterval(interval);
+              window.localStorage.removeItem(`cad-active-job:${user.id}`);
+              setStatus('error');
+              setProgressMsg('與伺服器連線中斷，上傳／解析狀態確認失敗，請檢查網路或重新整理後確認模型清單。');
+            } else {
+              setProgressMsg(`與伺服器連線暫時中斷，正在自動重新連線（第 ${consecutiveNetworkErrors} 次）…`);
             }
           }
+        } finally {
+          pollInFlight = false;
         }
       }, 1000);
     }
@@ -5362,7 +5395,11 @@ function WorkspaceApp({
             ? ['等待資源', '圖庫規則比對', '套用完成']
             : ['等待資源', '繪製標註', '保存歷史'];
       return (
-        <div role="status" className="annotation-task">
+        <div
+          role="status"
+          className="annotation-task"
+          style={v3QueueJob.status === 'error' ? { borderColor: '#991b1b' } : undefined}
+        >
           <div className="annotation-task-heading">
             {v3QueueJob.status === 'error' ? <AlertTriangle size={17} color="#f87171" /> : v3QueueJob.status === 'completed' ? <CheckCircle size={17} color="#22c55e" /> : <Loader2 size={17} className="animate-spin" color="#60a5fa" />}
             <strong style={{ fontSize: 13 }}>{cardTitle}</strong>
@@ -5375,7 +5412,10 @@ function WorkspaceApp({
               </button>
             )}
           </div>
-          <div className="annotation-task-message">
+          <div
+            className="annotation-task-message"
+            style={v3QueueJob.status === 'error' ? { color: '#fecaca' } : undefined}
+          >
             {v3QueueJob.status === 'error' ? (v3QueueJob.error || v3QueueJob.message) : (v3QueueJob.message || '正在處理任務')}
           </div>
           {v3QueueJob.status !== 'error' && (
@@ -5440,8 +5480,45 @@ function App() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [v4LabInfo, setV4LabInfo] = useState<V4LabInfoResponse | null>(null);
   const [outdatedFrontendBuild, setOutdatedFrontendBuild] = useState<string | null>(null);
+  const [connectionBanner, setConnectionBanner] = useState<{
+    connected: boolean;
+    maintenance: boolean;
+    showReconnected: boolean;
+  }>({
+    connected: true,
+    maintenance: false,
+    showReconnected: false,
+  });
   const workspaceStatusRef = useRef<string>('restoring');
   const autoReloadedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    let reconnectHideTimer: number | null = null;
+    const onConnectionState = (event: Event) => {
+      const detail = (event as CustomEvent<DrawbridgeConnectionState>).detail;
+      if (!detail) return;
+      if (reconnectHideTimer !== null) {
+        window.clearTimeout(reconnectHideTimer);
+        reconnectHideTimer = null;
+      }
+      setConnectionBanner({
+        connected: Boolean(detail.connected),
+        maintenance: Boolean(detail.maintenance),
+        showReconnected: Boolean(detail.connected && detail.reconnected),
+      });
+      if (detail.connected && detail.reconnected) {
+        reconnectHideTimer = window.setTimeout(() => {
+          reconnectHideTimer = null;
+          setConnectionBanner((prev) => (prev.showReconnected ? { ...prev, showReconnected: false } : prev));
+        }, 4500);
+      }
+    };
+    window.addEventListener(DRAWBRIDGE_CONNECTION_EVENT, onConnectionState);
+    return () => {
+      if (reconnectHideTimer !== null) window.clearTimeout(reconnectHideTimer);
+      window.removeEventListener(DRAWBRIDGE_CONNECTION_EVENT, onConnectionState);
+    };
+  }, []);
 
   const handleWorkspaceStatusChange = useCallback((nextStatus: string) => {
     workspaceStatusRef.current = nextStatus;
@@ -5585,6 +5662,87 @@ function App() {
           <UserRound size={15} /> {user.display_name}
         </button>
       </div>
+      {!connectionBanner.connected && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 9,
+            padding: '7px 16px',
+            background: '#2a1d0b',
+            borderBottom: '1px solid #92400e',
+            color: '#fde68a',
+            fontSize: 12,
+            fontWeight: 500,
+            flexShrink: 0,
+          }}
+        >
+          <WifiOff size={14} color="#fbbf24" style={{ flexShrink: 0 }} />
+          <span>與伺服器連線中斷，正在自動重新連線…（已完成作業與模型資料均安全保留）</span>
+        </div>
+      )}
+      {connectionBanner.connected && connectionBanner.showReconnected && (
+        <div
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            padding: '7px 16px',
+            background: '#0f291e',
+            borderBottom: '1px solid #166534',
+            color: '#86efac',
+            fontSize: 12,
+            fontWeight: 500,
+            flexShrink: 0,
+          }}
+        >
+          <Wifi size={14} color="#4ade80" style={{ flexShrink: 0 }} />
+          <span>已重新連線至伺服器</span>
+          <button
+            type="button"
+            aria-label="關閉連線通知"
+            onClick={() => setConnectionBanner((prev) => ({ ...prev, showReconnected: false }))}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 2,
+              background: 'transparent',
+              border: '1px solid #166534',
+              borderRadius: 3,
+              color: '#86efac',
+              cursor: 'pointer',
+            }}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
+      {connectionBanner.connected && connectionBanner.maintenance && (
+        <div
+          role="alert"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 9,
+            padding: '7px 16px',
+            background: '#2a1d0b',
+            borderBottom: '1px solid #92400e',
+            color: '#fde68a',
+            fontSize: 12,
+            fontWeight: 500,
+            flexShrink: 0,
+          }}
+        >
+          <AlertTriangle size={14} color="#fbbf24" style={{ flexShrink: 0 }} />
+          <span>系統目前處於維護模式，暫停派送新作業，請稍候再試。</span>
+        </div>
+      )}
       {outdatedFrontendBuild && (
         <div
           role="alert"

@@ -15,7 +15,7 @@ from typing import Dict, Any, List, Optional, Literal
 from datetime import datetime, timezone
 from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata as importlib_metadata
-from fastapi import FastAPI, UploadFile, File, Form, Body, HTTPException, Header, Request, Depends
+from fastapi import FastAPI, UploadFile, File, Form, Body, HTTPException, Header, Query, Request, Depends
 from fastapi.responses import Response, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -3737,6 +3737,112 @@ def _get_frontend_build_id() -> str:
     return digest
 
 
+_metrics_sampler_lock = threading.Lock()
+_metrics_sampler_started = False
+
+
+def _metrics_sample_interval_seconds() -> int:
+    raw = str(os.environ.get("CAD_METRICS_SAMPLE_INTERVAL_SEC", "60") or "60").strip()
+    try:
+        return max(10, int(raw))
+    except ValueError:
+        return 60
+
+
+def _collect_live_metrics_snapshot() -> Dict[str, Any]:
+    """Collect a non-blocking live snapshot of active users, CAD jobs, and host resources."""
+    summary = presence_service.snapshot().get("summary") or {}
+    with jobs_lock:
+        analysis = [dict(job) for job in jobs.values() if job.get("status") in ACTIVE_JOB_STATUSES]
+    with annotation_state_lock:
+        annotations = [dict(job) for job in annotation_jobs.values() if job.get("status") in ANNOTATION_ACTIVE_STATUSES]
+    v3_active = get_v3_active_jobs_snapshot()
+    active = analysis + annotations + v3_active
+    executing = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") != "queued"}
+    queued = {job["owner_user_id"] for job in active if job.get("owner_user_id") and job.get("status") == "queued"}
+    running_jobs_count = sum(1 for job in active if job.get("status") != "queued")
+    queued_jobs_count = sum(1 for job in active if job.get("status") == "queued")
+
+    cpu_percent: Optional[float] = None
+    memory_percent: Optional[float] = None
+    disk_free_gb: Optional[float] = None
+    maintenance_mode = False
+    try:
+        runtime_snap = runtime_control_service.snapshot()
+        maintenance_mode = bool(runtime_snap.get("maintenance_mode"))
+        resources = runtime_snap.get("resources") if isinstance(runtime_snap.get("resources"), dict) else {}
+        if resources.get("cpu_percent") is not None:
+            cpu_percent = round(float(resources["cpu_percent"]), 2)
+        if resources.get("memory_percent") is not None:
+            memory_percent = round(float(resources["memory_percent"]), 2)
+        disk_free_bytes = resources.get("disk_free_bytes")
+        if disk_free_bytes is None:
+            disk_free_bytes = runtime_snap.get("disk_free_bytes")
+        if disk_free_bytes is not None:
+            disk_free_gb = round(float(disk_free_bytes) / (1024 ** 3), 2)
+    except Exception:
+        maintenance_mode = bool(getattr(runtime_control_service, "maintenance_mode", False))
+
+    return {
+        "sampled_at": _utc_iso(),
+        "online_users": int(summary.get("online", 0) or 0),
+        "idle_users": int(summary.get("idle", 0) or 0),
+        "active_cad_users": len(executing),
+        "queued_cad_users": len(queued),
+        "running_jobs": int(running_jobs_count),
+        "queued_jobs": int(queued_jobs_count),
+        "cpu_percent": cpu_percent,
+        "memory_percent": memory_percent,
+        "disk_free_gb": disk_free_gb,
+        "maintenance_mode": maintenance_mode,
+    }
+
+
+def _ensure_system_metrics_sampler_started() -> None:
+    global _metrics_sampler_started
+    if str(os.environ.get("CAD_DISABLE_METRICS_SAMPLER", "")).strip().lower() in {"1", "true", "yes"}:
+        return
+    with _metrics_sampler_lock:
+        if _metrics_sampler_started:
+            return
+        _metrics_sampler_started = True
+
+    def _loop() -> None:
+        import time as _time
+
+        # Prime host CPU tick delta before initial 3s sample
+        try:
+            runtime_control_service.snapshot()
+        except Exception:
+            pass
+        _time.sleep(3.0)
+        sample_count = 0
+        while True:
+            try:
+                snap = _collect_live_metrics_snapshot()
+                identity_store.record_system_metrics_snapshot(
+                    online_users=snap["online_users"],
+                    idle_users=snap["idle_users"],
+                    active_cad_users=snap["active_cad_users"],
+                    queued_cad_users=snap["queued_cad_users"],
+                    running_jobs=snap["running_jobs"],
+                    queued_jobs=snap["queued_jobs"],
+                    cpu_percent=snap["cpu_percent"],
+                    memory_percent=snap["memory_percent"],
+                    disk_free_gb=snap["disk_free_gb"],
+                    maintenance_mode=snap["maintenance_mode"],
+                )
+                sample_count += 1
+                if sample_count == 1 or sample_count % 60 == 0:
+                    identity_store.run_log_retention_cleanup()
+            except Exception:
+                pass
+            _time.sleep(_metrics_sample_interval_seconds())
+
+    t = threading.Thread(target=_loop, name="system-metrics-sampler", daemon=True)
+    t.start()
+
+
 @app.on_event("startup")
 async def _raise_anyio_thread_limiter():
     """Prevent 80+ concurrent engineers from starving FastAPI's default 40-thread pool."""
@@ -3746,6 +3852,10 @@ async def _raise_anyio_thread_limiter():
         target = max(int(os.environ.get("CAD_ANYIO_THREAD_TOKENS", "128")), 64)
         if limiter.total_tokens < target:
             limiter.total_tokens = target
+    except Exception:
+        pass
+    try:
+        _ensure_system_metrics_sampler_started()
     except Exception:
         pass
 
@@ -3806,6 +3916,26 @@ def _interrupt_active_jobs_for_forced_restart() -> None:
             message="工作已由管理員強制重新啟動後端而中斷。",
             completed_at=completed_at,
         )
+
+
+@app.get("/api/admin/monitoring/history")
+def admin_monitoring_history(
+    range: str = Query("24h"),
+    admin: CurrentUser = Depends(require_admin),
+):
+    range_key = str(range or "24h").strip().lower()
+    if range_key not in {"24h", "7d", "30d"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid range parameter; expected one of: 24h, 7d, 30d",
+        )
+    history = identity_store.get_system_monitoring_history(range_key=range_key)
+    return {
+        "status": "ok",
+        **history,
+        "live": _collect_live_metrics_snapshot(),
+        "sampler_interval_seconds": _metrics_sample_interval_seconds(),
+    }
 
 
 @app.get("/api/admin/runtime")
@@ -4760,57 +4890,156 @@ def _remove_model_output_directory(target: str, *, timeout_seconds: int = 30) ->
     )
 
 
-def _run_model_reanalysis_generation(job_id: str, source: str, staging: str) -> None:
-    """Run OpenCASCADE generation in a child so all native handles die before promotion."""
+def _run_isolated_batch_generate(
+    job_id: str,
+    source: str,
+    target_dir: str,
+    *,
+    assembly_name: str = "組合件",
+    timeout_seconds: int = MODEL_REANALYSIS_TIMEOUT_SECONDS,
+    label: str = "Model upload batch",
+) -> None:
+    """Run ``batch_generate`` (OpenCASCADE + svglib + pypdfium2) in an isolated child OS process.
+
+    Prevents native C/C++ thread-safety crashes (e.g. concurrent ``pypdfium2`` SIGTRAP / -5)
+    or OOMs in one upload from ever crashing the main FastAPI server or impacting other users,
+    while polling ``progress_path`` every 0.35s for live UI progress updates.
+    """
     state_dir = os.path.dirname(_reanalysis_status_path(job_id))
     result_path = os.path.join(state_dir, f"{job_id}.worker-result.json")
     progress_path = os.path.join(state_dir, f"{job_id}.worker-progress.json")
     log_path = os.path.join(state_dir, f"{job_id}.worker.log")
     os.makedirs(state_dir, exist_ok=True)
-    with open(log_path, "w", encoding="utf-8") as log_file:
+    for stale in (result_path, progress_path):
         try:
-            completed = subprocess.run(
-                [
-                    sys.executable,
-                    MODEL_REANALYSIS_WORKER,
-                    "--source", source,
-                    "--staging", staging,
-                    "--progress", progress_path,
-                    "--result", result_path,
-                ],
-                cwd=REPO_ROOT,
-                stdout=log_file,
-                stderr=subprocess.STDOUT,
-                check=False,
-                timeout=MODEL_REANALYSIS_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError(
-                f"Model reanalysis exceeded {MODEL_REANALYSIS_TIMEOUT_SECONDS} seconds; log: {log_path}"
-            ) from exc
+            if os.path.exists(stale):
+                os.remove(stale)
+        except OSError:
+            pass
+
+    cmd = [
+        sys.executable,
+        MODEL_REANALYSIS_WORKER,
+        "--source", source,
+        "--staging", target_dir,
+        "--progress", progress_path,
+        "--result", result_path,
+        "--assembly-name", assembly_name,
+    ]
+    import time as _time
+
+    last_progress_sig = None
+    deadline = _time.monotonic() + max(30, int(timeout_seconds))
+    with open(log_path, "w", encoding="utf-8") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=REPO_ROOT,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+        )
+        while proc.poll() is None:
+            if _time.monotonic() > deadline:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=3.0)
+                    except Exception:
+                        pass
+                raise RuntimeError(
+                    "STEP 初始解析超過上限時間，系統已自動終止並釋放算力（不影響其他使用者），請檢查檔案大小或稍後重試。"
+                )
+            try:
+                if os.path.isfile(progress_path):
+                    with open(progress_path, "r", encoding="utf-8") as pf:
+                        prog = json.load(pf)
+                    sig = (prog.get("total"), prog.get("current"), prog.get("message"))
+                    if sig != last_progress_sig:
+                        last_progress_sig = sig
+                        _set_job_state(
+                            job_id,
+                            total=prog.get("total", 0),
+                            current=prog.get("current", 0),
+                            message=prog.get("message", "處理模型中..."),
+                        )
+            except (OSError, json.JSONDecodeError):
+                pass
+            _time.sleep(0.35)
+        rc = proc.returncode
+
+    def _is_native_crash_exit(code: int) -> bool:
+        return (
+            code < 0
+            or code >= 128
+            or code in (133, 134, 139, -5, -6, -11, 3221225477, -1073741819, 3221225725, -1073741571)
+        )
+
+    def _read_concise_worker_tail() -> str:
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="ignore") as lf:
+                lines = [ln.strip() for ln in lf.read().splitlines() if ln.strip()]
+            return lines[-1][:180] if lines else ""
+        except OSError:
+            return ""
+
+    payload: Optional[Dict[str, Any]] = None
     try:
         with open(result_path, "r", encoding="utf-8") as result_file:
-            payload = json.load(result_file)
+            parsed = json.load(result_file)
+            if isinstance(parsed, dict):
+                payload = parsed
     except (OSError, json.JSONDecodeError) as exc:
+        if _is_native_crash_exit(rc):
+            raise RuntimeError(
+                "此 STEP 模型在初始幾何解析時發生底層異常中斷，系統已自動隔離保護伺服器"
+                "（不影響其他使用者與排隊任務），請檢查 STEP 檔案完整性或重試。"
+                f" (worker terminated unexpectedly) [exit={rc}]"
+            ) from exc
+        tail = _read_concise_worker_tail()
+        detail_suffix = f"：{tail}" if tail else ""
         raise RuntimeError(
-            f"Model reanalysis worker returned no valid result (exit={completed.returncode}); log: {log_path}"
+            "STEP 初始解析背景行程異常中止，系統已自動隔離保護伺服器（不影響其他使用者與排隊任務），"
+            f"請檢查 STEP 檔案或稍後重試{detail_suffix} (worker terminated unexpectedly) [exit={rc}]"
         ) from exc
-    if completed.returncode != 0 or payload.get("status") != "ok":
+
+    if rc != 0 or payload is None or payload.get("status") != "ok":
+        if _is_native_crash_exit(rc):
+            raise RuntimeError(
+                "此 STEP 模型在初始幾何解析時發生底層異常中斷，系統已自動隔離保護伺服器"
+                "（不影響其他使用者與排隊任務），請檢查 STEP 檔案完整性或重試。"
+                f" (worker terminated unexpectedly) [exit={rc}]"
+            )
+        err_type = str((payload or {}).get("error_type") or "ERROR").strip()
+        err_detail = str((payload or {}).get("error") or _read_concise_worker_tail() or "未知錯誤").strip()
         raise RuntimeError(
-            f"Model reanalysis worker failed ({payload.get('error_type') or 'UNKNOWN'}): "
-            f"{payload.get('error') or 'no detail'}; log: {log_path}"
+            f"STEP 初始解析失敗（{err_type}）：{err_detail}（系統已自動隔離保護，不影響其他使用者，請檢查檔案或稍後重試。）"
         )
     try:
-        with open(progress_path, "r", encoding="utf-8") as progress_file:
-            progress = json.load(progress_file)
-        _set_job_state(
-            job_id,
-            total=progress.get("total", 0),
-            current=progress.get("current", 0),
-            message=progress.get("message", "模型解析完成，準備安全切換。"),
-        )
+        if os.path.isfile(progress_path):
+            with open(progress_path, "r", encoding="utf-8") as progress_file:
+                progress = json.load(progress_file)
+            _set_job_state(
+                job_id,
+                total=progress.get("total", 0),
+                current=progress.get("current", 0),
+                message=progress.get("message", "模型解析完成，準備整理索引與權限。"),
+            )
     except (OSError, json.JSONDecodeError):
         pass
+
+
+def _run_model_reanalysis_generation(job_id: str, source: str, staging: str) -> None:
+    """Run OpenCASCADE generation in a child so all native handles die before promotion."""
+    _run_isolated_batch_generate(
+        job_id,
+        source,
+        staging,
+        assembly_name="重新解析組立",
+        timeout_seconds=MODEL_REANALYSIS_TIMEOUT_SECONDS,
+        label="Model reanalysis",
+    )
 
 
 def run_model_reanalysis_job(job_id: str, file_path: str):
@@ -4913,7 +5142,23 @@ def run_job(job_id: str, file_path: str):
             }
         }
         
-        batch_generate(file_path, output_dir, assembly_info, progress_cb=progress_callback)
+        use_isolated_upload = str(os.environ.get("CAD_UPLOAD_SUBPROCESS_ISOLATION", "1")).strip().lower() not in {
+            "0",
+            "false",
+            "no",
+            "off",
+        }
+        if use_isolated_upload:
+            _run_isolated_batch_generate(
+                job_id,
+                file_path,
+                output_dir,
+                assembly_name="組合件",
+                timeout_seconds=MODEL_REANALYSIS_TIMEOUT_SECONDS,
+                label="Model upload batch",
+            )
+        else:
+            batch_generate(file_path, output_dir, assembly_info, progress_cb=progress_callback)
         _set_job_state(job_id, status="finalizing", message="工程圖已產生，正在整理索引與權限...")
         
         # Read assembly tree to return as result

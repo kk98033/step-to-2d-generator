@@ -164,6 +164,22 @@ def project_custom_basis_view(
             except Exception:
                 pass
 
+    # Universal 3D-BBox HLR outlier guard for auxiliary / ISO / custom views
+    custom_outliers_dropped = 0
+    try:
+        from .v3_renderer import _filter_hlr_edges_by_3d_bbox, _project_shape_bbox_2d
+
+        _env_c = _project_shape_bbox_2d(shape, ur, vu, org)
+        vis_edges, _d_cv = _filter_hlr_edges_by_3d_bbox(
+            vis_edges, shape, ur, vu, org, bbox_2d=_env_c, return_dropped=True
+        )
+        hid_edges, _d_ch = _filter_hlr_edges_by_3d_bbox(
+            hid_edges, shape, ur, vu, org, bbox_2d=_env_c, return_dropped=True
+        )
+        custom_outliers_dropped = int(_d_cv) + int(_d_ch)
+    except Exception:
+        pass
+
     # Multi-solid per-solid layer coloring (only on modest shapes where per-solid HLR is instant)
     if (
         n_faces <= prefer_poly_above_faces
@@ -186,6 +202,7 @@ def project_custom_basis_view(
         "hidden": hid_edges,
         "bbox": (x0, y0, x1, y1),
         "size": (max(x1 - x0, 0.01), max(y1 - y0, 0.01)),
+        "hlr_outliers_dropped": custom_outliers_dropped,
         "basis": {
             "vdir": list(vd),
             "uright": list(ur),
@@ -206,6 +223,21 @@ def _tag_custom_edges_by_solid(
     from OCC.Core.HLRAlgo import HLRAlgo_Projector
     from OCC.Core.HLRBRep import HLRBRep_Algo, HLRBRep_HLRToShape
 
+    try:
+        from .v3_renderer import _filter_hlr_edges_by_3d_bbox
+    except Exception:
+        _filter_hlr_edges_by_3d_bbox = None  # type: ignore[assignment]
+
+    try:
+        _loc = ax2.Location()
+        _xd = ax2.XDirection()
+        _yd = ax2.YDirection()
+        _org_s = (float(_loc.X()), float(_loc.Y()), float(_loc.Z()))
+        _ur_s = (float(_xd.X()), float(_xd.Y()), float(_xd.Z()))
+        _vu_s = (float(_yd.X()), float(_yd.Y()), float(_yd.Z()))
+    except Exception:
+        _org_s = _ur_s = _vu_s = None
+
     cell_sz = 3.0
     tol_match = 0.65
     sec_indices: list[tuple[int, dict[tuple[int, int], list[tuple[float, float]]]]] = []
@@ -218,6 +250,8 @@ def _tag_custom_edges_by_solid(
             hlr_s.Hide()
             hs_s = HLRBRep_HLRToShape(hlr_s)
             se = vp.extract_edges(hs_s.VCompound())
+            if se and _filter_hlr_edges_by_3d_bbox is not None and _ur_s is not None and _vu_s is not None and _org_s is not None:
+                se = _filter_hlr_edges_by_3d_bbox(se, solids[s_idx], _ur_s, _vu_s, _org_s)
         except Exception:
             continue
         pt_grid: dict[tuple[int, int], list[tuple[float, float]]] = {}
@@ -235,6 +269,8 @@ def _tag_custom_edges_by_solid(
                 step = max(1, len(raw) // 6)
                 pts = [(float(p[0]), float(p[1])) for p in raw[::step]]
             for px, py in pts:
+                if not (math.isfinite(px) and math.isfinite(py)):
+                    continue
                 gx, gy = int(math.floor(px / cell_sz)), int(math.floor(py / cell_sz))
                 for ox_g in (-1, 0, 1):
                     for oy_g in (-1, 0, 1):

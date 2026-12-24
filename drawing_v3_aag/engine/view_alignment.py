@@ -1112,6 +1112,59 @@ def _compute_hlr_view_silhouette(
         hlr.Hide()
         hlr_shapes = HLRBRep_HLRToShape(hlr)
 
+        # Universal 3D-BBox HLR outlier guard for silhouette alignment probe
+        xd_a, yd_a = ax2.XDirection(), ax2.YDirection()
+        u_ax_v = (float(xd_a.X()), float(xd_a.Y()), float(xd_a.Z()))
+        v_ax_v = (float(yd_a.X()), float(yd_a.Y()), float(yd_a.Z()))
+        env_2d: tuple[float, float, float, float] | None = None
+        try:
+            from .v3_renderer import _project_shape_bbox_2d
+
+            env_2d = _project_shape_bbox_2d(shape, u_ax_v, v_ax_v, origin)
+        except Exception:
+            try:
+                from OCC.Core.Bnd import Bnd_Box
+                from OCC.Core.BRepBndLib import brepbndlib
+
+                box_a = Bnd_Box()
+                try:
+                    brepbndlib.AddOptimal(shape, box_a, False, False)
+                except Exception:
+                    brepbndlib.Add(shape, box_a)
+                if not box_a.IsVoid():
+                    bx0, by0, bz0, bx1, by1, bz1 = box_a.Get()
+                    if all(math.isfinite(v) for v in (bx0, by0, bz0, bx1, by1, bz1)):
+                        ox_a, oy_a, oz_a = float(origin[0]), float(origin[1]), float(origin[2])
+                        us_a: list[float] = []
+                        vs_a: list[float] = []
+                        for cx_a in (bx0, bx1):
+                            for cy_a in (by0, by1):
+                                for cz_a in (bz0, bz1):
+                                    dx_a, dy_a, dz_a = cx_a - ox_a, cy_a - oy_a, cz_a - oz_a
+                                    us_a.append(dx_a * u_ax_v[0] + dy_a * u_ax_v[1] + dz_a * u_ax_v[2])
+                                    vs_a.append(dx_a * v_ax_v[0] + dy_a * v_ax_v[1] + dz_a * v_ax_v[2])
+                        env_2d = (min(us_a), min(vs_a), max(us_a), max(vs_a))
+            except Exception:
+                env_2d = None
+
+        if env_2d is not None and all(math.isfinite(v) for v in env_2d):
+            span_a = max(env_2d[2] - env_2d[0], env_2d[3] - env_2d[1], 1.0)
+            pad_a = max(8.0, 0.08 * span_a)
+            u_lo_a, u_hi_a = env_2d[0] - pad_a, env_2d[2] + pad_a
+            v_lo_a, v_hi_a = env_2d[1] - pad_a, env_2d[3] + pad_a
+            has_env_a = True
+        else:
+            u_lo_a = v_lo_a = -float("inf")
+            u_hi_a = v_hi_a = float("inf")
+            has_env_a = False
+
+        def _pt_in_env(px_v: float, py_v: float) -> bool:
+            if not (math.isfinite(px_v) and math.isfinite(py_v)):
+                return False
+            if not has_env_a:
+                return True
+            return (u_lo_a <= px_v <= u_hi_a) and (v_lo_a <= py_v <= v_hi_a)
+
         vis_edges: list[dict[str, Any]] = []
         all_x: list[float] = []
         all_y: list[float] = []
@@ -1136,6 +1189,8 @@ def _compute_hlr_view_silhouette(
                     if ctype == GeomAbs_Line:
                         p0, p1 = curv.Value(u0), curv.Value(u1)
                         x0, y0, x1, y1 = float(p0.X()), float(p0.Y()), float(p1.X()), float(p1.Y())
+                        if not (_pt_in_env(x0, y0) and _pt_in_env(x1, y1)):
+                            continue
                         length = math.hypot(x1 - x0, y1 - y0)
                         if length < 1e-4:
                             continue
@@ -1145,17 +1200,25 @@ def _compute_hlr_view_silhouette(
                     elif ctype == GeomAbs_Circle:
                         circ = curv.Circle()
                         r = float(circ.Radius())
-                        if r < 1e-4:
+                        if not math.isfinite(r) or r < 1e-4:
                             continue
                         span_deg = min(360.0, math.degrees(abs(u1 - u0)))
                         is_full = span_deg >= 355.0
                         n_s = 16 if is_full else max(3, min(12, int(math.ceil(max(span_deg, 15.0) / 25.0))))
                         pts = []
+                        pts_ok = True
                         for k in range(n_s + 1):
                             pt = curv.Value(u0 + (u1 - u0) * (k / n_s))
-                            pts.append((float(pt.X()), float(pt.Y())))
-                            all_x.append(float(pt.X()))
-                            all_y.append(float(pt.Y()))
+                            px_c, py_c = float(pt.X()), float(pt.Y())
+                            if not _pt_in_env(px_c, py_c):
+                                pts_ok = False
+                                break
+                            pts.append((px_c, py_c))
+                        if not pts_ok or not pts:
+                            continue
+                        for px_c, py_c in pts:
+                            all_x.append(px_c)
+                            all_y.append(py_c)
                         vis_edges.append({
                             "kind": "CIRCLE" if is_full else "ARC",
                             "pts": pts,
@@ -1166,14 +1229,22 @@ def _compute_hlr_view_silhouette(
                     else:
                         n_s = 8
                         pts = []
+                        pts_ok = True
                         for k in range(n_s + 1):
                             pt = curv.Value(u0 + (u1 - u0) * (k / n_s))
-                            pts.append((float(pt.X()), float(pt.Y())))
-                            all_x.append(float(pt.X()))
-                            all_y.append(float(pt.Y()))
-                        length = sum(math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) for k in range(n_s))
-                        if length < 1e-4:
+                            px_s, py_s = float(pt.X()), float(pt.Y())
+                            if not _pt_in_env(px_s, py_s):
+                                pts_ok = False
+                                break
+                            pts.append((px_s, py_s))
+                        if not pts_ok or len(pts) < 2:
                             continue
+                        length = sum(math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) for k in range(n_s))
+                        if not math.isfinite(length) or length < 1e-4:
+                            continue
+                        for px_s, py_s in pts:
+                            all_x.append(px_s)
+                            all_y.append(py_s)
                         vis_edges.append({"kind": "CURVE", "pts": pts, "length": length})
                 except Exception:
                     continue

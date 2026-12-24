@@ -22,7 +22,7 @@ def _write_json(path: Path, payload: dict) -> None:
     os.replace(temporary, path)
 
 
-def generate(source: Path, staging: Path, progress: Path) -> dict:
+def generate(source: Path, staging: Path, progress: Path, *, assembly_name: str = "重新解析組立") -> dict:
     source = source.resolve()
     staging = staging.resolve()
     if not source.is_file() or source.suffix.lower() not in {".stp", ".step"}:
@@ -32,7 +32,7 @@ def generate(source: Path, staging: Path, progress: Path) -> dict:
 
     assembly_info = {
         "_assembly": {
-            "name": "重新解析組立",
+            "name": assembly_name or "組合件",
             "drawing_no": source.stem,
             "revision": "R00",
             "material": "---",
@@ -57,9 +57,10 @@ def main() -> int:
     parser.add_argument("--staging", type=Path, required=True)
     parser.add_argument("--progress", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--assembly-name", type=str, default="重新解析組立")
     args = parser.parse_args()
     try:
-        payload = generate(args.source, args.staging, args.progress)
+        payload = generate(args.source, args.staging, args.progress, assembly_name=args.assembly_name)
         exit_code = 0
     except Exception as exc:
         payload = {"status": "error", "error_type": type(exc).__name__, "error": str(exc)}

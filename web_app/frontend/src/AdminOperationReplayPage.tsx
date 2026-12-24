@@ -6,7 +6,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import * as THREE from 'three';
 import {
   AlertCircle, ArrowLeft, Box, CheckCircle2, Download, ExternalLink, FileText,
-  Image as ImageIcon, Loader2, Play, RefreshCw, Search, Settings2,
+  Image as ImageIcon, Info, Loader2, Play, RefreshCw, Search, Settings2,
 } from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
 
@@ -277,14 +277,33 @@ export default function AdminOperationReplayPage() {
             {data.failure && <div style={{ ...panelStyle, borderColor: '#7f1d1d', marginTop: 16 }}><h3 style={{ marginTop: 0, color: '#fca5a5' }}><AlertCircle size={16} style={{ verticalAlign: -3, marginRight: 7 }} />原始錯誤</h3><strong>{data.failure.error_type}</strong><div style={{ marginTop: 7, color: '#fecaca' }}>{data.failure.full_error || data.failure.public_error}</div><pre style={preStyle}>{data.failure.traceback}</pre></div>}
           </div>
           <div style={{ minWidth: 0 }}>
-            <div style={panelStyle}><div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}><div><strong>隔離重跑{isV3Engine ? '（V5.8 子行程）' : ''}</strong><div style={subStyle}>使用目前版本；不覆蓋、不學習</div></div><button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? '建立中' : '建立重現副本'}</button></div>
+            <div style={panelStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center' }}>
+                <div>
+                  <strong>隔離重跑{isV3Engine ? '（V5.8 子行程）' : ''}</strong>
+                  <div style={subStyle}>使用目前版本；不覆蓋、不學習</div>
+                </div>
+                <button disabled={!data.replay_available || startingReplay || (job && !replayTerminal)} onClick={startReplay} style={{ ...buttonStyle, opacity: !data.replay_available || startingReplay ? .45 : 1 }}><Play size={15} />{startingReplay ? '建立中' : '建立重現副本'}</button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 10, padding: '8px 10px', background: '#101010', border: '1px solid #2b2b2b', color: '#a3a3a3', fontSize: 12, lineHeight: 1.55 }}>
+                <Info size={14} color="#60a5fa" style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>僅檢視本頁參考圖、成品與參數完全不佔用算力；點擊「建立重現副本」會排入標準 2D 出圖佇列與隔離子行程（與一般工程師共用併發上限，不覆蓋原檔且不寫入學習庫）。</span>
+              </div>
               {!data.replay_available && <div style={{ color: '#fca5a5', fontSize: 12, marginTop: 10 }}>完整輸入或原始模型已不存在，僅能檢視紀錄。</div>}
               {job && <div style={{ marginTop: 14, borderTop: '1px solid #333', paddingTop: 12 }}>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', border: '1px solid #333', marginBottom: 10 }}>
                   <div style={{ padding: 9, borderRight: '1px solid #333' }}><div style={subStyle}>原始工作</div><strong style={{ color: data.status === 'error' ? '#fca5a5' : '#86efac' }}>{data.status}</strong></div>
-                  <div style={{ padding: 9 }}><div style={subStyle}>目前版本重跑</div><strong style={{ color: job.status === 'error' ? '#fca5a5' : job.status === 'completed' ? '#86efac' : '#e5e5e5' }}>{job.status}</strong></div>
+                  <div style={{ padding: 9 }}><div style={subStyle}>目前版本重跑</div><strong style={{ color: job.status === 'error' ? '#fca5a5' : job.status === 'completed' ? '#86efac' : '#e5e5e5' }}>{job.status}{job.status === 'queued' && Number(job.queue_position) > 0 ? ` · 佇列第 ${job.queue_position} 位` : ''}</strong></div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>{['queued','processing','finalizing'].includes(job.status) ? <Loader2 size={15} className="animate-spin" /> : job.status === 'completed' ? <CheckCircle2 size={15} color="#86efac" /> : <AlertCircle size={15} color="#fca5a5" />}<strong>{job.message || job.error || job.status}</strong></div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                  {['queued','processing','finalizing'].includes(job.status) ? <Loader2 size={15} className="animate-spin" /> : job.status === 'completed' ? <CheckCircle2 size={15} color="#86efac" /> : <AlertCircle size={15} color="#fca5a5" />}
+                  <strong>{job.message || job.error || job.status}</strong>
+                  {job.status === 'queued' && Number(job.queue_position) > 0 && (
+                    <span style={{ padding: '2px 7px', borderRadius: 4, background: '#2a1d0b', border: '1px solid #92400e', color: '#fde68a', fontSize: 11, fontWeight: 600 }}>
+                      佇列第 {job.queue_position} 位
+                    </span>
+                  )}
+                </div>
                 {replayTerminal && (job.operation_id || job.result?.operation_id || job.job_id) && <a href={`/admin/operations/${encodeURIComponent(job.result?.operation_id || job.operation_id || job.job_id)}`} style={{ ...buttonStyle, display: 'inline-flex', marginTop: 10, textDecoration: 'none' }}><RefreshCw size={14} />開啟重跑稽核紀錄</a>}
               </div>}
             </div>

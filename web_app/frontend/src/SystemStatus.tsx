@@ -4,6 +4,23 @@ import { RefreshCw } from 'lucide-react';
 import './systemTheme.css';
 import { V3_JOB_ACTIVITY_EVENT } from './v3AagApi';
 
+export const DRAWBRIDGE_CONNECTION_EVENT = 'drawbridge:connection-state';
+
+export type DrawbridgeConnectionState = {
+  connected: boolean;
+  maintenance: boolean;
+  reconnected: boolean;
+};
+
+function dispatchConnectionState(detail: DrawbridgeConnectionState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent<DrawbridgeConnectionState>(DRAWBRIDGE_CONNECTION_EVENT, { detail }));
+  } catch {
+    // Non-fatal browser event dispatch guard
+  }
+}
+
 type Status = {
   connected: boolean;
   maintenance: boolean;
@@ -43,6 +60,9 @@ export default function SystemStatus({
   const [outdatedBuildId, setOutdatedBuildId] = useState<string | null>(null);
   const initialBuildIdRef = useRef<string | null>(null);
   const onOutdatedRef = useRef(onFrontendBuildOutdated);
+  const wasDisconnectedRef = useRef<boolean>(false);
+  const lastConnectedRef = useRef<boolean | null>(null);
+  const lastMaintenanceRef = useRef<boolean | null>(null);
   onOutdatedRef.current = onFrontendBuildOutdated;
 
   useEffect(() => {
@@ -53,6 +73,20 @@ export default function SystemStatus({
     let consecutiveFailures = 0;
     let activityTimer: number | null = null;
     const controller = new AbortController();
+
+    const markDisconnected = () => {
+      setCurrent(value => ({ ...value, connected: false }));
+      if (lastConnectedRef.current !== false) {
+        wasDisconnectedRef.current = true;
+        lastConnectedRef.current = false;
+        dispatchConnectionState({
+          connected: false,
+          maintenance: lastMaintenanceRef.current ?? false,
+          reconnected: false,
+        });
+      }
+    };
+
     const load = async () => {
       if (document.hidden || disposed) return;
       if (pending) {
@@ -61,9 +95,10 @@ export default function SystemStatus({
       }
       pending = true;
       try {
-        const { data } = await axios.get(`${API_BASE}/api/system/status`, { timeout: 15000, signal: controller.signal });
+        const { data } = await axios.get(`${API_BASE}/api/system/status`, { timeout: 10000, signal: controller.signal });
         if (!disposed) {
           consecutiveFailures = 0;
+          const nextMaintenance = Boolean(data.maintenance_mode);
           const buildId =
             typeof data.frontend_build_id === 'string' && data.frontend_build_id.trim()
               ? data.frontend_build_id.trim()
@@ -78,7 +113,7 @@ export default function SystemStatus({
           }
           setCurrent({
             connected: true,
-            maintenance: Boolean(data.maintenance_mode),
+            maintenance: nextMaintenance,
             online: typeof data.online === 'number' ? data.online : null,
             idle: typeof data.idle === 'number' ? data.idle : null,
             executing: typeof data.executing_users === 'number' ? data.executing_users : null,
@@ -88,12 +123,28 @@ export default function SystemStatus({
             v3ActiveJobs: typeof data.v3_active_jobs_count === 'number' ? data.v3_active_jobs_count : null,
             frontendBuildId: buildId,
           });
+          const reconnected = wasDisconnectedRef.current;
+          const connectedRecovered = lastConnectedRef.current === false;
+          const maintenanceChanged =
+            lastMaintenanceRef.current === null
+              ? nextMaintenance
+              : lastMaintenanceRef.current !== nextMaintenance;
+          wasDisconnectedRef.current = false;
+          lastConnectedRef.current = true;
+          lastMaintenanceRef.current = nextMaintenance;
+          if (reconnected || connectedRecovered || maintenanceChanged) {
+            dispatchConnectionState({
+              connected: true,
+              maintenance: nextMaintenance,
+              reconnected,
+            });
+          }
         }
       } catch (err) {
         if (!disposed && !axios.isCancel(err)) {
           consecutiveFailures += 1;
           if (consecutiveFailures >= 2) {
-            setCurrent(value => ({ ...value, connected: false }));
+            markDisconnected();
           }
         }
       } finally {
@@ -104,6 +155,15 @@ export default function SystemStatus({
         }
       }
     };
+    const onOffline = () => {
+      if (disposed) return;
+      consecutiveFailures = Math.max(consecutiveFailures, 2);
+      markDisconnected();
+    };
+    const onOnline = () => {
+      if (disposed) return;
+      void load();
+    };
     const onActivity = () => {
       if (disposed || document.hidden) return;
       if (activityTimer !== null) window.clearTimeout(activityTimer);
@@ -112,9 +172,15 @@ export default function SystemStatus({
         void load();
       }, 150);
     };
-    void load();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      onOffline();
+    } else {
+      void load();
+    }
     const timer = window.setInterval(load, 10000);
     document.addEventListener('visibilitychange', load);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
     window.addEventListener(V3_JOB_ACTIVITY_EVENT, onActivity);
     return () => {
       disposed = true;
@@ -122,6 +188,8 @@ export default function SystemStatus({
       controller.abort();
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', load);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
       window.removeEventListener(V3_JOB_ACTIVITY_EVENT, onActivity);
     };
   }, [snapshot]);

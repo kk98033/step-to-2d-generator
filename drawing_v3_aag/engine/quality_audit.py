@@ -558,6 +558,8 @@ def _extract_linear_dim_track_info(
 
 
 def format_standard_scale(scale: float) -> str:
+    if not (math.isfinite(scale) and scale > 0.0):
+        return "INVALID"
     if scale >= 1.0:
         if abs(scale - round(scale)) < 1e-4:
             return f"{int(round(scale))}:1"
@@ -569,6 +571,8 @@ def format_standard_scale(scale: float) -> str:
 
 
 def is_standard_scale(scale: float) -> bool:
+    if not (math.isfinite(scale) and scale > 0.0):
+        return False
     if any(math.isclose(scale, s, rel_tol=1e-4, abs_tol=1e-5) for s in STANDARD_SCALES):
         return True
     # V5.5 Continuous Auto-Scale Maximizer: accept clean 0.05-step engineering ratios
@@ -590,6 +594,8 @@ def audit_v3_dxf(
     expect_circles: bool = False,
     strict_physics: bool = False,
     unhatched_shaft_bboxes: list[tuple[float, float, float, float]] | None = None,
+    part_3d_extent: tuple[float, float, float] | None = None,
+    hlr_outliers_dropped: int = 0,
 ) -> dict[str, Any]:
     doc = ezdxf.readfile(str(dxf_path))
     auditor = doc.audit()
@@ -635,7 +641,17 @@ def audit_v3_dxf(
                 micro_speckle_count += 1
     micro_speckle_ratio = round(micro_speckle_count / max(vis_linear_total, 1), 4)
 
-    eff_scale = float(paper_scale) if (paper_scale and paper_scale > 0.0) else 1.0
+    raw_scale_valid = True
+    if paper_scale is not None:
+        try:
+            _ps_val = float(paper_scale)
+            raw_scale_valid = math.isfinite(_ps_val) and _ps_val > 0.0
+            eff_scale = _ps_val if raw_scale_valid else 1.0
+        except Exception:
+            raw_scale_valid = False
+            eff_scale = 1.0
+    else:
+        eff_scale = 1.0
     inv_s = 1.0 / max(eff_scale, 0.05)
 
     def _infer_view_for_box(b: tuple[float, float, float, float]) -> str:
@@ -1687,13 +1703,73 @@ def audit_v3_dxf(
     units_mm = doc.units == ezdxf.units.MM
     physics_ok = (not strict_physics) or (len(floating_dimensions) == 0 and len(duplicate_envelope_warnings) == 0)
 
-    # V5 Round-2 Scale-Collapse Gate: paper_scale < 0.10 (1:10) for parts < 450 mm is a layout collapse!
+    # V5 Round-2 Scale-Collapse Gate + Layer-3 Scale/BBox Sanity Check
+    scale_bbox_anomalies: list[dict[str, Any]] = []
+    if not raw_scale_valid or not (math.isfinite(eff_scale) and eff_scale > 0.0):
+        scale_bbox_anomalies.append({
+            "kind": "invalid_paper_scale",
+            "paper_scale": paper_scale,
+        })
+
+    finite_view_bboxes: dict[str, tuple[float, float, float, float]] = {}
+    for vn_k, pb_k in (view_part_bboxes or {}).items():
+        try:
+            coords_k = tuple(float(c) for c in pb_k)
+            if len(coords_k) == 4 and all(math.isfinite(c) for c in coords_k):
+                finite_view_bboxes[str(vn_k)] = coords_k  # type: ignore[assignment]
+            else:
+                scale_bbox_anomalies.append({
+                    "kind": "non_finite_view_bbox",
+                    "view": str(vn_k),
+                })
+        except Exception:
+            scale_bbox_anomalies.append({
+                "kind": "non_finite_view_bbox",
+                "view": str(vn_k),
+            })
+
+    if part_3d_extent is not None:
+        try:
+            ext_vals = [abs(float(x)) for x in part_3d_extent]
+            if len(ext_vals) == 3 and all(math.isfinite(x) for x in ext_vals):
+                d_max = max(ext_vals)
+                d_diag = math.hypot(*ext_vals)
+                if d_diag > 1.0:
+                    max_allowed_2d = max(2.2 * d_diag + 40.0, 2.5 * d_max + 40.0)
+                    for vn_k, pb_k in finite_view_bboxes.items():
+                        vw_k = abs(pb_k[2] - pb_k[0])
+                        vh_k = abs(pb_k[3] - pb_k[1])
+                        if vw_k > max_allowed_2d or vh_k > max_allowed_2d:
+                            scale_bbox_anomalies.append({
+                                "kind": "view_bbox_explosion",
+                                "view": vn_k,
+                                "width_mm": round(vw_k, 2),
+                                "height_mm": round(vh_k, 2),
+                                "limit_mm": round(max_allowed_2d, 2),
+                                "part_3d_max_mm": round(d_max, 2),
+                            })
+                    if paper_scale is not None and raw_scale_valid:
+                        paper_span_mm = eff_scale * d_max
+                        if (eff_scale < 0.05 and d_max < 600.0) or (
+                            eff_scale < 0.10 and d_max >= 20.0 and paper_span_mm < 12.0
+                        ):
+                            scale_bbox_anomalies.append({
+                                "kind": "catastrophic_scale_collapse",
+                                "paper_scale": round(eff_scale, 6),
+                                "part_3d_max_mm": round(d_max, 2),
+                                "paper_span_mm": round(paper_span_mm, 2),
+                            })
+        except Exception:
+            pass
+
+    scale_bbox_sanity_ok = len(scale_bbox_anomalies) == 0
+
     max_part_dim_audit = max(
-        (max(pb[2] - pb[0], pb[3] - pb[1]) for pb in (view_part_bboxes or {}).values()),
+        (max(pb[2] - pb[0], pb[3] - pb[1]) for pb in finite_view_bboxes.values()),
         default=0.0,
     )
     scale_collapse_detected = bool(
-        paper_scale is not None and float(paper_scale) < 0.10 and 0.0 < max_part_dim_audit < 450.0
+        paper_scale is not None and raw_scale_valid and float(paper_scale) < 0.10 and 0.0 < max_part_dim_audit < 450.0
     )
 
     gate_results = {
@@ -1704,7 +1780,7 @@ def audit_v3_dxf(
         "gate_05_no_floating_text_or_long_shoulder": bool(len(floating_texts) == 0 and max_shoulder_len_mm <= 20.0),
         "gate_06_cpk_outside_body": cpk_on_body_count == 0,
         "gate_07_non_empty_sections": empty_section_views == 0,
-        "gate_08_no_viewport_clipping": viewport_clipped_count == 0,
+        "gate_08_no_viewport_clipping": bool(viewport_clipped_count == 0 and scale_bbox_sanity_ok),
         "gate_09_detail_b_and_cad_standards": bool(
             detail_b_floating_count == 0
             and (not scale_collapse_detected)
@@ -1726,7 +1802,7 @@ def audit_v3_dxf(
     geometry_snapshot = {
         "paper_scale": eff_scale,
         "view_bboxes": {
-            str(k): [round(float(x), 3) for x in v]
+            str(k): [round(float(x), 3) if math.isfinite(float(x)) else None for x in v]
             for k, v in (view_part_bboxes or {}).items()
         },
         "annotation_boxes": [
@@ -1816,9 +1892,12 @@ def audit_v3_dxf(
         "hatched_solid_shaft_count": hatched_solid_shaft_count,
         "duplicate_envelope_warnings": duplicate_envelope_warnings,
         "paper_scale": paper_scale,
-        "paper_scale_label": format_standard_scale(paper_scale) if paper_scale else None,
+        "paper_scale_label": format_standard_scale(paper_scale) if (paper_scale is not None and raw_scale_valid) else None,
         "is_standard_scale": std_scale_ok,
         "scale_collapse_detected": scale_collapse_detected,
+        "scale_bbox_sanity_ok": scale_bbox_sanity_ok,
+        "scale_bbox_anomalies": scale_bbox_anomalies,
+        "hlr_outliers_dropped": int(hlr_outliers_dropped),
         "floating_cpk_count": len(floating_cpk_balloons),
         "centerline_count": len(center_ents),
         "centerline_ok": centerline_ok,

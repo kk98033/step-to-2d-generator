@@ -206,6 +206,11 @@
       "type": "handled_by"
     },
     {
+      "from": "api_2cf1ffa0b3",
+      "to": "backend:account_api:admin_get_log_retention",
+      "type": "handled_by"
+    },
+    {
       "from": "api_2e2cbcef0f",
       "to": "backend:case_library_api:update_collection",
       "type": "handled_by"
@@ -368,6 +373,11 @@
     {
       "from": "api_4d28c8191c",
       "to": "backend:v3_aag_api:analyse_part_v3",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_4d96bc0c68",
+      "to": "backend:server:admin_monitoring_history",
       "type": "handled_by"
     },
     {
@@ -633,6 +643,11 @@
     {
       "from": "api_8fb03bb6c4",
       "to": "backend:account_api:delete_artifact",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_9085690cd9",
+      "to": "backend:account_api:admin_set_log_retention",
       "type": "handled_by"
     },
     {
@@ -998,6 +1013,11 @@
     {
       "from": "api_df7354a3b7",
       "to": "backend:v3_kb_admin_api:admin_rescan_submission",
+      "type": "handled_by"
+    },
+    {
+      "from": "api_e073a87465",
+      "to": "backend:account_api:admin_run_log_retention_cleanup",
       "type": "handled_by"
     },
     {
@@ -1391,8 +1411,23 @@
       "type": "dispatches"
     },
     {
+      "from": "backend:server:_collect_live_metrics_snapshot",
+      "to": "backend:server:_utc_iso",
+      "type": "calls"
+    },
+    {
       "from": "backend:server:_ensure_model_thumbnail",
       "to": "backend:server:_render_stl_isometric_thumbnail",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:_ensure_system_metrics_sampler_started",
+      "to": "backend:server:_collect_live_metrics_snapshot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:_ensure_system_metrics_sampler_started",
+      "to": "backend:server:_metrics_sample_interval_seconds",
       "type": "calls"
     },
     {
@@ -1501,6 +1536,11 @@
       "type": "calls"
     },
     {
+      "from": "backend:server:_raise_anyio_thread_limiter",
+      "to": "backend:server:_ensure_system_metrics_sampler_started",
+      "type": "calls"
+    },
+    {
       "from": "backend:server:_read_diff_meta",
       "to": "backend:server:_diff_meta_path",
       "type": "calls"
@@ -1596,13 +1636,18 @@
       "type": "dispatches"
     },
     {
-      "from": "backend:server:_run_model_reanalysis_generation",
+      "from": "backend:server:_run_isolated_batch_generate",
       "to": "backend:server:_reanalysis_status_path",
       "type": "calls"
     },
     {
-      "from": "backend:server:_run_model_reanalysis_generation",
+      "from": "backend:server:_run_isolated_batch_generate",
       "to": "backend:server:_set_job_state",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:_run_model_reanalysis_generation",
+      "to": "backend:server:_run_isolated_batch_generate",
       "type": "calls"
     },
     {
@@ -1753,6 +1798,16 @@
     {
       "from": "backend:server:_write_diff_meta",
       "to": "backend:server:_diff_meta_path",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:admin_monitoring_history",
+      "to": "backend:server:_collect_live_metrics_snapshot",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:admin_monitoring_history",
+      "to": "backend:server:_metrics_sample_interval_seconds",
       "type": "calls"
     },
     {
@@ -2403,6 +2458,11 @@
     {
       "from": "backend:server:run_job",
       "to": "backend:server:_ensure_model_thumbnail",
+      "type": "calls"
+    },
+    {
+      "from": "backend:server:run_job",
+      "to": "backend:server:_run_isolated_batch_generate",
       "type": "calls"
     },
     {
@@ -3937,6 +3997,11 @@
     },
     {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:load",
+      "to": "api_2cf1ffa0b3",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:load",
       "to": "api_320c83515b",
       "type": "calls_api"
     },
@@ -4011,6 +4076,11 @@
       "type": "calls_api"
     },
     {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:runLogRetentionCleanupNow",
+      "to": "api_e073a87465",
+      "type": "calls_api"
+    },
+    {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:saveBackupSettings",
       "to": "api_5c660b5ffd",
       "type": "calls_api"
@@ -4023,6 +4093,11 @@
     {
       "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:saveDomain",
       "to": "api_76b96cbc08",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/AdminAccountPage.tsx:saveLogRetention",
+      "to": "api_9085690cd9",
       "type": "calls_api"
     },
     {
@@ -4271,11 +4346,6 @@
       "type": "calls_api"
     },
     {
-      "from": "frontend:web_app/frontend/src/App.tsx:App",
-      "to": "api_4b1ecf7daa",
-      "type": "calls_api"
-    },
-    {
       "from": "frontend:web_app/frontend/src/App.tsx:fetchResults",
       "to": "api_a84a05d136",
       "type": "calls_api"
@@ -4368,6 +4438,11 @@
     {
       "from": "frontend:web_app/frontend/src/App.tsx:logout",
       "to": "api_ca646904ec",
+      "type": "calls_api"
+    },
+    {
+      "from": "frontend:web_app/frontend/src/App.tsx:onConnectionState",
+      "to": "api_4b1ecf7daa",
       "type": "calls_api"
     },
     {
@@ -4735,7 +4810,7 @@
       "raw_url": "${API_BASE}/api/admin/backups",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 96,
+        "line": 108,
         "symbol": "loadBackups"
       }
     },
@@ -4746,7 +4821,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 107,
+        "line": 119,
         "symbol": "load"
       }
     },
@@ -4757,7 +4832,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 108,
+        "line": 120,
         "symbol": "load"
       }
     },
@@ -4768,7 +4843,7 @@
       "raw_url": "${API_BASE}/api/admin/trash",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 109,
+        "line": 121,
         "symbol": "load"
       }
     },
@@ -4779,7 +4854,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 110,
+        "line": 122,
         "symbol": "load"
       }
     },
@@ -4790,7 +4865,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 111,
+        "line": 123,
         "symbol": "load"
       }
     },
@@ -4801,7 +4876,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 112,
+        "line": 124,
         "symbol": "load"
       }
     },
@@ -4812,7 +4887,18 @@
       "raw_url": "${API_BASE}/api/admin/backups",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 132,
+        "line": 144,
+        "symbol": "load"
+      }
+    },
+    {
+      "id": "frontend_a982b9342d",
+      "method": "GET",
+      "path": "/api/admin/settings/log-retention",
+      "raw_url": "${API_BASE}/api/admin/settings/log-retention",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 145,
         "symbol": "load"
       }
     },
@@ -4823,7 +4909,7 @@
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 136,
+        "line": 162,
         "symbol": "load"
       }
     },
@@ -4834,7 +4920,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 146,
+        "line": 172,
         "symbol": "loadLogs"
       }
     },
@@ -4845,7 +4931,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 147,
+        "line": 173,
         "symbol": "loadLogs"
       }
     },
@@ -4856,7 +4942,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs/${operationId}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 203,
+        "line": 229,
         "symbol": "openOperationLog"
       }
     },
@@ -4867,7 +4953,7 @@
       "raw_url": "${API_BASE}/api/admin/users",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 212,
+        "line": 238,
         "symbol": "createAccount"
       }
     },
@@ -4878,7 +4964,7 @@
       "raw_url": "${API_BASE}/api/admin/users/import",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 225,
+        "line": 251,
         "symbol": "importAccounts"
       }
     },
@@ -4889,7 +4975,7 @@
       "raw_url": "${API_BASE}/api/admin/users/import/resolve-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 247,
+        "line": 273,
         "symbol": "resolveImportDomains"
       }
     },
@@ -4900,7 +4986,7 @@
       "raw_url": "${API_BASE}/api/admin/users/export-initial-passwords",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 281,
+        "line": 307,
         "symbol": "exportInitialPasswords"
       }
     },
@@ -4911,7 +4997,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}/reset-password",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 325,
+        "line": 351,
         "symbol": "resetPassword"
       }
     },
@@ -4922,7 +5008,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 336,
+        "line": 362,
         "symbol": "toggleUser"
       }
     },
@@ -4933,7 +5019,7 @@
       "raw_url": "${API_BASE}/api/admin/users/${target.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 345,
+        "line": 371,
         "symbol": "deleteUser"
       }
     },
@@ -4944,7 +5030,7 @@
       "raw_url": "${API_BASE}/api/admin/users/bulk-delete",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 364,
+        "line": 390,
         "symbol": "deleteSelectedUsers"
       }
     },
@@ -4955,7 +5041,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 374,
+        "line": 400,
         "symbol": "createTag"
       }
     },
@@ -4966,7 +5052,7 @@
       "raw_url": "${API_BASE}/api/admin/recommendation-tags/${tag.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 385,
+        "line": 411,
         "symbol": "toggleTag"
       }
     },
@@ -4977,7 +5063,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}/restore",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 393,
+        "line": 419,
         "symbol": "restoreTrash"
       }
     },
@@ -4988,7 +5074,7 @@
       "raw_url": "${API_BASE}/api/admin/trash/${item.id}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 398,
+        "line": 424,
         "symbol": "purgeTrash"
       }
     },
@@ -4999,8 +5085,30 @@
       "raw_url": "${API_BASE}/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 403,
+        "line": 429,
         "symbol": "saveRetention"
+      }
+    },
+    {
+      "id": "frontend_0ff3e7e647",
+      "method": "PUT",
+      "path": "/api/admin/settings/log-retention",
+      "raw_url": "${API_BASE}/api/admin/settings/log-retention",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 438,
+        "symbol": "saveLogRetention"
+      }
+    },
+    {
+      "id": "frontend_f5d5063182",
+      "method": "POST",
+      "path": "/api/admin/settings/log-retention/cleanup",
+      "raw_url": "${API_BASE}/api/admin/settings/log-retention/cleanup",
+      "source": {
+        "file": "web_app/frontend/src/AdminAccountPage.tsx",
+        "line": 454,
+        "symbol": "runLogRetentionCleanupNow"
       }
     },
     {
@@ -5010,7 +5118,7 @@
       "raw_url": "${API_BASE}/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 410,
+        "line": 471,
         "symbol": "saveCadConcurrency"
       }
     },
@@ -5021,7 +5129,7 @@
       "raw_url": "${API_BASE}/api/admin/backups/settings",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 430,
+        "line": 491,
         "symbol": "saveBackupSettings"
       }
     },
@@ -5032,7 +5140,7 @@
       "raw_url": "${API_BASE}/api/admin/backups/run",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 444,
+        "line": 505,
         "symbol": "triggerManualBackup"
       }
     },
@@ -5043,7 +5151,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 457,
+        "line": 518,
         "symbol": "addDomain"
       }
     },
@@ -5054,7 +5162,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 464,
+        "line": 525,
         "symbol": "saveDomain"
       }
     },
@@ -5065,7 +5173,7 @@
       "raw_url": "${API_BASE}/api/admin/company-email-domains/${encodeURIComponent(domain)}",
       "source": {
         "file": "web_app/frontend/src/AdminAccountPage.tsx",
-        "line": 470,
+        "line": 531,
         "symbol": "deleteDomain"
       }
     },
@@ -5571,7 +5679,7 @@
       "raw_url": "${API_BASE}/api/admin/workforce",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 77,
+        "line": 955,
         "symbol": "loadWorkforce"
       }
     },
@@ -5582,7 +5690,7 @@
       "raw_url": "${API_BASE}/api/admin/operation-logs?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 82,
+        "line": 960,
         "symbol": "loadLogs"
       }
     },
@@ -5593,7 +5701,7 @@
       "raw_url": "${API_BASE}/api/admin/audit-events?limit=300",
       "source": {
         "file": "web_app/frontend/src/AdminWorkforceDashboard.tsx",
-        "line": 83,
+        "line": 961,
         "symbol": "loadLogs"
       }
     },
@@ -5604,7 +5712,7 @@
       "raw_url": "${API_BASE}/api/annotation/history/${encodeURIComponent(modelId)}/${encodeURIComponent(selectedPart)}?engine=${candidateEngine}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 992,
+        "line": 1008,
         "symbol": "restoreDrawingDraft"
       }
     },
@@ -5615,7 +5723,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1010,
+        "line": 1026,
         "symbol": "restore"
       }
     },
@@ -5626,7 +5734,7 @@
       "raw_url": "${API_BASE}/api/annotation/jobs/${annotationJobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1035,
+        "line": 1051,
         "symbol": "poll"
       }
     },
@@ -5637,7 +5745,7 @@
       "raw_url": "${API_BASE}/api/case-library/collections",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1077,
+        "line": 1093,
         "symbol": "refreshCaseCollections"
       }
     },
@@ -5648,7 +5756,7 @@
       "raw_url": "${API_BASE}/api/jobs/active",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1125,
+        "line": 1141,
         "symbol": "restore"
       }
     },
@@ -5659,7 +5767,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(saved.modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1141,
+        "line": 1157,
         "symbol": "restore"
       }
     },
@@ -5670,7 +5778,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1178,
+        "line": 1194,
         "symbol": "restore"
       }
     },
@@ -5681,7 +5789,7 @@
       "raw_url": "${API_BASE}/api/tolerance/stats",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1189,
+        "line": 1205,
         "symbol": "restore"
       }
     },
@@ -5692,7 +5800,7 @@
       "raw_url": "${API_BASE}/api/recommendation-tags",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1197,
+        "line": 1213,
         "symbol": "restore"
       }
     },
@@ -5703,7 +5811,7 @@
       "raw_url": "${API_BASE}/api/features/${modelId}/${selectedPart}${forceRefresh ? '?refresh=true' : ''}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1262,
+        "line": 1278,
         "symbol": "restore"
       }
     },
@@ -5714,7 +5822,7 @@
       "raw_url": "${API_BASE}/api/annotation/candidate-rules/${modelId}/${selectedPart}?engine=${candidateEngine}${refreshParam}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1337,
+        "line": 1353,
         "symbol": "restore"
       }
     },
@@ -5725,7 +5833,7 @@
       "raw_url": "${API_BASE}/api/models/${modelId}/reanalyze",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1448,
+        "line": 1464,
         "symbol": "reanalyzeWholeModel"
       }
     },
@@ -5736,7 +5844,7 @@
       "raw_url": "${API_BASE}/api/health",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1652,
+        "line": 1668,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -5747,7 +5855,7 @@
       "raw_url": "${API_BASE}/api/tolerance/experimental/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1672,
+        "line": 1688,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -5758,7 +5866,7 @@
       "raw_url": "${API_BASE}/api/tolerance/recommend",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1673,
+        "line": 1689,
         "symbol": "handleAiRecommendTolerances"
       }
     },
@@ -5769,7 +5877,7 @@
       "raw_url": "${API_BASE}/api/tolerance/save-case",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1764,
+        "line": 1780,
         "symbol": "handleSaveAsHistoricalCase"
       }
     },
@@ -5780,7 +5888,7 @@
       "raw_url": "${API_BASE}/api/annotation/apply-template",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1797,
+        "line": 1813,
         "symbol": "handleApplyTemplate"
       }
     },
@@ -5791,7 +5899,7 @@
       "raw_url": "${API_BASE}/api/annotation/render",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1879,
+        "line": 1895,
         "symbol": "handleRenderCustomDrawing"
       }
     },
@@ -5802,7 +5910,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1964,
+        "line": 1980,
         "symbol": "handleSaveNewTemplate"
       }
     },
@@ -5813,7 +5921,7 @@
       "raw_url": "${API_BASE}/api/annotation/templates/${templateId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 1989,
+        "line": 2005,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -5824,7 +5932,7 @@
       "raw_url": "${API_BASE}/api/models",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2035,
+        "line": 2051,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -5835,7 +5943,7 @@
       "raw_url": "${API_BASE}/api/examples",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2039,
+        "line": 2055,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -5846,7 +5954,7 @@
       "raw_url": "${API_BASE}/api/processed/fan-20260625",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2042,
+        "line": 2058,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -5857,7 +5965,7 @@
       "raw_url": "${API_BASE}/api/status/${jobId}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2058,
+        "line": 2078,
         "symbol": "handleDeleteTemplate"
       }
     },
@@ -5868,7 +5976,7 @@
       "raw_url": "${API_BASE}/api/results/${id}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2103,
+        "line": 2136,
         "symbol": "fetchResults"
       }
     },
@@ -5879,7 +5987,7 @@
       "raw_url": "${API_BASE}/api/model/${encodeURIComponent(modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2145,
+        "line": 2178,
         "symbol": "loadExistingModel"
       }
     },
@@ -5890,7 +5998,7 @@
       "raw_url": "${API_BASE}/api/upload",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2191,
+        "line": 2224,
         "symbol": "handleUpload"
       }
     },
@@ -5901,7 +6009,7 @@
       "raw_url": "${API_BASE}/api/models",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2227,
+        "line": 2260,
         "symbol": "refreshModelsList"
       }
     },
@@ -5912,7 +6020,7 @@
       "raw_url": "${API_BASE}/api/models/${encodeURIComponent(modelId)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2243,
+        "line": 2276,
         "symbol": "handleConfirmRenameModel"
       }
     },
@@ -5923,7 +6031,7 @@
       "raw_url": "${API_BASE}/api/models/${encodeURIComponent(model.id)}/db-impact",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2269,
+        "line": 2302,
         "symbol": "openDeleteModelDialog"
       }
     },
@@ -5934,7 +6042,7 @@
       "raw_url": "${API_BASE}/api/models/${encodeURIComponent(model.id)}",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2296,
+        "line": 2329,
         "symbol": "handleConfirmDeleteModel"
       }
     },
@@ -5945,19 +6053,19 @@
       "raw_url": "${API_BASE}/api/compare",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 2318,
+        "line": 2351,
         "symbol": "handleDiffUpload"
       }
     },
     {
-      "id": "frontend_32f4ed5967",
+      "id": "frontend_95fd12a32d",
       "method": "GET",
       "path": "/api/auth/me",
       "raw_url": "${API_BASE}/api/auth/me",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 5462,
-        "symbol": "App"
+        "line": 5539,
+        "symbol": "onConnectionState"
       }
     },
     {
@@ -5967,7 +6075,7 @@
       "raw_url": "${API_BASE}/api/auth/logout",
       "source": {
         "file": "web_app/frontend/src/App.tsx",
-        "line": 5495,
+        "line": 5572,
         "symbol": "logout"
       }
     },
@@ -6209,7 +6317,7 @@
       "raw_url": "${API_BASE}/api/system/status",
       "source": {
         "file": "web_app/frontend/src/SystemStatus.tsx",
-        "line": 64,
+        "line": 98,
         "symbol": "load"
       }
     },
@@ -6220,7 +6328,7 @@
       "raw_url": "/api/v3/customers/${encodeURIComponent(customerId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 788,
+        "line": 800,
         "symbol": "deleteV3Customer"
       }
     },
@@ -6231,7 +6339,7 @@
       "raw_url": "/api/v3/personal-cases/${encodeURIComponent(caseId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 801,
+        "line": 813,
         "symbol": "deleteV3PersonalCase"
       }
     },
@@ -6242,7 +6350,7 @@
       "raw_url": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 940,
+        "line": 952,
         "symbol": "saveV3DemonstrationRule"
       }
     },
@@ -6253,7 +6361,7 @@
       "raw_url": "/api/v3/reference/save",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1346,
+        "line": 1444,
         "symbol": "saveV3ToReferenceDb"
       }
     },
@@ -6264,7 +6372,7 @@
       "raw_url": "/api/v3/reference/snapshots",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1355,
+        "line": 1453,
         "symbol": "listV3ReferenceSnapshots"
       }
     },
@@ -6275,7 +6383,7 @@
       "raw_url": "/api/v3/reference/snapshots/${encodeURIComponent(snapshotId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1360,
+        "line": 1458,
         "symbol": "deleteV3ReferenceSnapshot"
       }
     },
@@ -6286,7 +6394,7 @@
       "raw_url": "/api/v3/reference/reset-habits",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1365,
+        "line": 1463,
         "symbol": "resetV3PersonalHabits"
       }
     },
@@ -6297,7 +6405,7 @@
       "raw_url": "/api/v3/render-history",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1374,
+        "line": 1472,
         "symbol": "listV3RenderHistory"
       }
     },
@@ -6308,7 +6416,7 @@
       "raw_url": "/api/v3/render-history/latest/${encodeURIComponent(modelId)}/${encodeURIComponent(partId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1395,
+        "line": 1493,
         "symbol": "getLatestV3RenderHistory"
       }
     },
@@ -6319,7 +6427,7 @@
       "raw_url": "/api/v3/render-history/${encodeURIComponent(historyId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1403,
+        "line": 1501,
         "symbol": "getV3RenderHistoryDetail"
       }
     },
@@ -6330,7 +6438,7 @@
       "raw_url": "/api/v3/render-history/${encodeURIComponent(historyId)}",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1408,
+        "line": 1506,
         "symbol": "deleteV3RenderHistory"
       }
     },
@@ -6341,7 +6449,7 @@
       "raw_url": "/api/v3/render-history/batch-delete",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1415,
+        "line": 1513,
         "symbol": "batchDeleteV3RenderHistory"
       }
     },
@@ -6352,7 +6460,7 @@
       "raw_url": "/api/v3/telemetry/e2e",
       "source": {
         "file": "web_app/frontend/src/v3AagApi.ts",
-        "line": 1844,
+        "line": 1942,
         "symbol": "reportV3E2ETelemetry"
       }
     }
@@ -6366,7 +6474,7 @@
       "path": "/admin",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6377,7 +6485,7 @@
       "path": "/admin/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6388,7 +6496,7 @@
       "path": "/admin/accounts",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6399,7 +6507,7 @@
       "path": "/admin/accounts/import",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6410,7 +6518,7 @@
       "path": "/admin/accounts/passwords",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6421,7 +6529,7 @@
       "path": "/admin/api-graph",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6686,
+        "line": 6931,
         "symbol": "admin_api_graph_page"
       }
     },
@@ -6432,7 +6540,7 @@
       "path": "/admin/knowledge-base",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6698,
+        "line": 6943,
         "symbol": "admin_knowledge_base_page"
       }
     },
@@ -6443,7 +6551,7 @@
       "path": "/admin/logs",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6454,7 +6562,7 @@
       "path": "/admin/operations/{operation_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6702,
+        "line": 6947,
         "symbol": "admin_operation_replay_page"
       }
     },
@@ -6465,7 +6573,7 @@
       "path": "/admin/presence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6476,7 +6584,7 @@
       "path": "/admin/service-control",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6487,7 +6595,7 @@
       "path": "/admin/settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6498,7 +6606,7 @@
       "path": "/admin/stress-test",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6690,
+        "line": 6935,
         "symbol": "admin_stress_test_page"
       }
     },
@@ -6509,7 +6617,7 @@
       "path": "/admin/system",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6694,
+        "line": 6939,
         "symbol": "admin_system_page"
       }
     },
@@ -6520,7 +6628,7 @@
       "path": "/admin/tags",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6531,7 +6639,7 @@
       "path": "/admin/trash",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6678,
+        "line": 6923,
         "symbol": "admin_accounts_page"
       }
     },
@@ -6542,7 +6650,7 @@
       "path": "/api/admin/audit-events",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 995,
+        "line": 1000,
         "symbol": "admin_audit_events"
       }
     },
@@ -6553,7 +6661,7 @@
       "path": "/api/admin/backups",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1138,
+        "line": 1167,
         "symbol": "admin_get_backups"
       }
     },
@@ -6564,7 +6672,7 @@
       "path": "/api/admin/backups/download/{tier}/{snapshot_id}/{filename}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1181,
+        "line": 1210,
         "symbol": "admin_download_backup_file"
       }
     },
@@ -6575,7 +6683,7 @@
       "path": "/api/admin/backups/run",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1162,
+        "line": 1191,
         "symbol": "admin_run_backup_now"
       }
     },
@@ -6586,7 +6694,7 @@
       "path": "/api/admin/backups/settings",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1145,
+        "line": 1174,
         "symbol": "admin_update_backup_settings"
       }
     },
@@ -6597,7 +6705,7 @@
       "path": "/api/admin/company-cases/tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1235,
+        "line": 1264,
         "symbol": "admin_list_company_case_tags"
       }
     },
@@ -6608,7 +6716,7 @@
       "path": "/api/admin/company-cases/{case_id}/tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1240,
+        "line": 1269,
         "symbol": "admin_assign_company_case_tags"
       }
     },
@@ -6619,7 +6727,7 @@
       "path": "/api/admin/company-email-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 949,
+        "line": 954,
         "symbol": "admin_list_company_email_domains"
       }
     },
@@ -6630,7 +6738,7 @@
       "path": "/api/admin/company-email-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 954,
+        "line": 959,
         "symbol": "admin_create_company_email_domain"
       }
     },
@@ -6641,7 +6749,7 @@
       "path": "/api/admin/company-email-domains/{domain}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 981,
+        "line": 986,
         "symbol": "admin_delete_company_email_domain"
       }
     },
@@ -6652,8 +6760,19 @@
       "path": "/api/admin/company-email-domains/{domain}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 966,
+        "line": 971,
         "symbol": "admin_update_company_email_domain"
+      }
+    },
+    {
+      "handler": "admin_monitoring_history",
+      "id": "api_4d96bc0c68",
+      "method": "GET",
+      "path": "/api/admin/monitoring/history",
+      "source": {
+        "file": "web_app/backend/server.py",
+        "line": 3922,
+        "symbol": "admin_monitoring_history"
       }
     },
     {
@@ -6663,7 +6782,7 @@
       "path": "/api/admin/operation-logs",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1039,
+        "line": 1044,
         "symbol": "admin_operation_logs"
       }
     },
@@ -6674,7 +6793,7 @@
       "path": "/api/admin/operation-logs/{operation_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1052,
+        "line": 1057,
         "symbol": "admin_operation_log_detail"
       }
     },
@@ -6685,7 +6804,7 @@
       "path": "/api/admin/operation-logs/{operation_id}/replay",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4208,
+        "line": 4338,
         "symbol": "replay_annotation_operation"
       }
     },
@@ -6696,7 +6815,7 @@
       "path": "/api/admin/operation-logs/{operation_id}/reproduction",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1063,
+        "line": 1068,
         "symbol": "admin_operation_reproduction"
       }
     },
@@ -6707,7 +6826,7 @@
       "path": "/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1205,
+        "line": 1234,
         "symbol": "admin_list_recommendation_tags"
       }
     },
@@ -6718,7 +6837,7 @@
       "path": "/api/admin/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1210,
+        "line": 1239,
         "symbol": "admin_create_recommendation_tag"
       }
     },
@@ -6729,7 +6848,7 @@
       "path": "/api/admin/recommendation-tags/{tag_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1222,
+        "line": 1251,
         "symbol": "admin_update_recommendation_tag"
       }
     },
@@ -6740,7 +6859,7 @@
       "path": "/api/admin/runtime",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3812,
+        "line": 3942,
         "symbol": "admin_runtime_status"
       }
     },
@@ -6751,7 +6870,7 @@
       "path": "/api/admin/runtime/maintenance",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3985,
+        "line": 4115,
         "symbol": "admin_set_runtime_maintenance"
       }
     },
@@ -6762,7 +6881,7 @@
       "path": "/api/admin/runtime/restart",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4004,
+        "line": 4134,
         "symbol": "admin_restart_runtime"
       }
     },
@@ -6773,7 +6892,7 @@
       "path": "/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1117,
+        "line": 1146,
         "symbol": "admin_get_cad_concurrency"
       }
     },
@@ -6784,8 +6903,41 @@
       "path": "/api/admin/settings/cad-concurrency",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1122,
+        "line": 1151,
         "symbol": "admin_set_cad_concurrency"
+      }
+    },
+    {
+      "handler": "admin_get_log_retention",
+      "id": "api_2cf1ffa0b3",
+      "method": "GET",
+      "path": "/api/admin/settings/log-retention",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1122,
+        "symbol": "admin_get_log_retention"
+      }
+    },
+    {
+      "handler": "admin_set_log_retention",
+      "id": "api_9085690cd9",
+      "method": "PUT",
+      "path": "/api/admin/settings/log-retention",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1127,
+        "symbol": "admin_set_log_retention"
+      }
+    },
+    {
+      "handler": "admin_run_log_retention_cleanup",
+      "id": "api_e073a87465",
+      "method": "POST",
+      "path": "/api/admin/settings/log-retention/cleanup",
+      "source": {
+        "file": "web_app/backend/account_api.py",
+        "line": 1140,
+        "symbol": "admin_run_log_retention_cleanup"
       }
     },
     {
@@ -6795,7 +6947,7 @@
       "path": "/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1104,
+        "line": 1109,
         "symbol": "admin_get_trash_retention"
       }
     },
@@ -6806,7 +6958,7 @@
       "path": "/api/admin/settings/trash-retention",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1109,
+        "line": 1114,
         "symbol": "admin_set_trash_retention"
       }
     },
@@ -6817,7 +6969,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4088,
+        "line": 4218,
         "symbol": "admin_list_stress_tests"
       }
     },
@@ -6828,7 +6980,7 @@
       "path": "/api/admin/stress-tests",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4093,
+        "line": 4223,
         "symbol": "admin_start_stress_test"
       }
     },
@@ -6839,7 +6991,7 @@
       "path": "/api/admin/stress-tests/auto-safe",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4045,
+        "line": 4175,
         "symbol": "admin_start_auto_safe_stress_test"
       }
     },
@@ -6850,7 +7002,7 @@
       "path": "/api/admin/stress-tests/config",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4030,
+        "line": 4160,
         "symbol": "admin_stress_test_config"
       }
     },
@@ -6861,7 +7013,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4139,
+        "line": 4269,
         "symbol": "admin_delete_stress_test"
       }
     },
@@ -6872,7 +7024,7 @@
       "path": "/api/admin/stress-tests/{run_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4131,
+        "line": 4261,
         "symbol": "admin_get_stress_test"
       }
     },
@@ -6883,7 +7035,7 @@
       "path": "/api/admin/stress-tests/{run_id}/apply-recommendation",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4158,
+        "line": 4288,
         "symbol": "admin_apply_stress_recommendation"
       }
     },
@@ -6894,7 +7046,7 @@
       "path": "/api/admin/stress-tests/{run_id}/restore-settings",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4191,
+        "line": 4321,
         "symbol": "admin_restore_stress_settings"
       }
     },
@@ -6905,7 +7057,7 @@
       "path": "/api/admin/stress-tests/{run_id}/stop",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4150,
+        "line": 4280,
         "symbol": "admin_stop_stress_test"
       }
     },
@@ -6916,7 +7068,7 @@
       "path": "/api/admin/system-api-graph",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1027,
+        "line": 1032,
         "symbol": "admin_system_api_graph"
       }
     },
@@ -6927,7 +7079,7 @@
       "path": "/api/admin/telemetry/export.csv",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1009,
+        "line": 1014,
         "symbol": "admin_telemetry_export_csv"
       }
     },
@@ -6938,7 +7090,7 @@
       "path": "/api/admin/telemetry/summary",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1000,
+        "line": 1005,
         "symbol": "admin_telemetry_summary"
       }
     },
@@ -6949,7 +7101,7 @@
       "path": "/api/admin/trash",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1074,
+        "line": 1079,
         "symbol": "admin_list_trash"
       }
     },
@@ -6960,7 +7112,7 @@
       "path": "/api/admin/trash/purge-expired",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1200,
+        "line": 1229,
         "symbol": "admin_purge_expired_trash"
       }
     },
@@ -6971,7 +7123,7 @@
       "path": "/api/admin/trash/{trash_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1097,
+        "line": 1102,
         "symbol": "admin_purge_trash"
       }
     },
@@ -6982,7 +7134,7 @@
       "path": "/api/admin/trash/{trash_id}/restore",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1086,
+        "line": 1091,
         "symbol": "admin_restore_trash"
       }
     },
@@ -6993,7 +7145,7 @@
       "path": "/api/admin/users",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 574,
+        "line": 579,
         "symbol": "admin_list_users"
       }
     },
@@ -7004,7 +7156,7 @@
       "path": "/api/admin/users",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 579,
+        "line": 584,
         "symbol": "admin_create_user"
       }
     },
@@ -7015,7 +7167,7 @@
       "path": "/api/admin/users/bulk-delete",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 603,
+        "line": 608,
         "symbol": "admin_bulk_delete_users"
       }
     },
@@ -7026,7 +7178,7 @@
       "path": "/api/admin/users/export-initial-passwords",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 873,
+        "line": 878,
         "symbol": "admin_export_initial_passwords"
       }
     },
@@ -7037,7 +7189,7 @@
       "path": "/api/admin/users/import",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 722,
+        "line": 727,
         "symbol": "admin_import_users"
       }
     },
@@ -7048,7 +7200,7 @@
       "path": "/api/admin/users/import-template",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 832,
+        "line": 837,
         "symbol": "admin_download_user_import_template"
       }
     },
@@ -7059,7 +7211,7 @@
       "path": "/api/admin/users/import/resolve-domains",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 770,
+        "line": 775,
         "symbol": "admin_resolve_import_domains"
       }
     },
@@ -7070,7 +7222,7 @@
       "path": "/api/admin/users/{user_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 591,
+        "line": 596,
         "symbol": "admin_delete_user"
       }
     },
@@ -7081,7 +7233,7 @@
       "path": "/api/admin/users/{user_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 619,
+        "line": 624,
         "symbol": "admin_update_user"
       }
     },
@@ -7092,7 +7244,7 @@
       "path": "/api/admin/users/{user_id}/reset-password",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 638,
+        "line": 643,
         "symbol": "admin_reset_password"
       }
     },
@@ -7290,7 +7442,7 @@
       "path": "/api/admin/workforce",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3841,
+        "line": 3971,
         "symbol": "admin_workforce_dashboard"
       }
     },
@@ -7312,7 +7464,7 @@
       "path": "/api/annotation/candidate-rules/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4386,
+        "line": 4516,
         "symbol": "get_candidate_annotation_rules"
       }
     },
@@ -7400,7 +7552,7 @@
       "path": "/api/auth/config",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 416,
+        "line": 421,
         "symbol": "auth_config"
       }
     },
@@ -7411,7 +7563,7 @@
       "path": "/api/auth/login",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 369,
+        "line": 374,
         "symbol": "login"
       }
     },
@@ -7422,7 +7574,7 @@
       "path": "/api/auth/logout",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 425,
+        "line": 430,
         "symbol": "logout"
       }
     },
@@ -7433,7 +7585,7 @@
       "path": "/api/auth/me",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 435,
+        "line": 440,
         "symbol": "me"
       }
     },
@@ -7444,7 +7596,7 @@
       "path": "/api/auth/password",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 457,
+        "line": 462,
         "symbol": "change_password"
       }
     },
@@ -7631,7 +7783,7 @@
       "path": "/api/compare",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5383,
+        "line": 5628,
         "symbol": "compare_files"
       }
     },
@@ -7642,7 +7794,7 @@
       "path": "/api/drawings/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6294,
+        "line": 6539,
         "symbol": "get_drawing_package"
       }
     },
@@ -7653,7 +7805,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6337,
+        "line": 6582,
         "symbol": "get_part_annotations"
       }
     },
@@ -7664,7 +7816,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/annotations",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6361,
+        "line": 6606,
         "symbol": "save_part_annotations"
       }
     },
@@ -7675,7 +7827,7 @@
       "path": "/api/drawings/{model_id}/parts/{part_id}/features",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6304,
+        "line": 6549,
         "symbol": "get_drawing_part_features"
       }
     },
@@ -7686,7 +7838,7 @@
       "path": "/api/engineer/artifacts",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 510,
+        "line": 515,
         "symbol": "list_artifacts"
       }
     },
@@ -7697,7 +7849,7 @@
       "path": "/api/engineer/artifacts/{artifact_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 518,
+        "line": 523,
         "symbol": "delete_artifact"
       }
     },
@@ -7708,7 +7860,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 497,
+        "line": 502,
         "symbol": "reset_preferences"
       }
     },
@@ -7719,7 +7871,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 480,
+        "line": 485,
         "symbol": "get_preferences"
       }
     },
@@ -7730,7 +7882,7 @@
       "path": "/api/engineer/preferences",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 485,
+        "line": 490,
         "symbol": "put_preferences"
       }
     },
@@ -7741,7 +7893,7 @@
       "path": "/api/engineer/tolerance-cases",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 536,
+        "line": 541,
         "symbol": "clear_personal_tolerance_cases"
       }
     },
@@ -7752,7 +7904,7 @@
       "path": "/api/engineer/tolerance-cases",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 531,
+        "line": 536,
         "symbol": "list_personal_tolerance_cases"
       }
     },
@@ -7763,7 +7915,7 @@
       "path": "/api/engineer/tolerance-cases/{case_record_id}",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 542,
+        "line": 547,
         "symbol": "delete_personal_tolerance_case"
       }
     },
@@ -7774,7 +7926,7 @@
       "path": "/api/engineer/trash",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 552,
+        "line": 557,
         "symbol": "list_engineer_trash"
       }
     },
@@ -7785,7 +7937,7 @@
       "path": "/api/engineer/trash/{trash_id}/restore",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 561,
+        "line": 566,
         "symbol": "restore_engineer_trash"
       }
     },
@@ -7796,7 +7948,7 @@
       "path": "/api/examples",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6517,
+        "line": 6762,
         "symbol": "list_examples"
       }
     },
@@ -7807,7 +7959,7 @@
       "path": "/api/features/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4407,
+        "line": 4537,
         "symbol": "get_part_features"
       }
     },
@@ -7818,7 +7970,7 @@
       "path": "/api/health",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6563,
+        "line": 6808,
         "symbol": "health_check"
       }
     },
@@ -7829,7 +7981,7 @@
       "path": "/api/integrations/email/credential-notifications",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1253,
+        "line": 1282,
         "symbol": "integration_list_credential_notifications"
       }
     },
@@ -7840,7 +7992,7 @@
       "path": "/api/integrations/email/credential-notifications/{notification_id}/ack",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 1264,
+        "line": 1293,
         "symbol": "integration_ack_credential_notification"
       }
     },
@@ -7851,7 +8003,7 @@
       "path": "/api/jobs/active",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5131,
+        "line": 5376,
         "symbol": "get_active_job"
       }
     },
@@ -7862,7 +8014,7 @@
       "path": "/api/jobs/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5140,
+        "line": 5385,
         "symbol": "get_job_status"
       }
     },
@@ -7917,7 +8069,7 @@
       "path": "/api/model-diff",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5383,
+        "line": 5628,
         "symbol": "compare_files"
       }
     },
@@ -7928,7 +8080,7 @@
       "path": "/api/model-diff/{diff_id}/export/{fmt}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5830,
+        "line": 6075,
         "symbol": "export_model_diff_report"
       }
     },
@@ -7939,7 +8091,7 @@
       "path": "/api/model-diff/{diff_id}/recompute",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5701,
+        "line": 5946,
         "symbol": "recompute_model_diff"
       }
     },
@@ -7950,7 +8102,7 @@
       "path": "/api/model/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6268,
+        "line": 6513,
         "symbol": "get_model"
       }
     },
@@ -7961,7 +8113,7 @@
       "path": "/api/models",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6082,
+        "line": 6327,
         "symbol": "list_models"
       }
     },
@@ -7972,7 +8124,7 @@
       "path": "/api/models/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6195,
+        "line": 6440,
         "symbol": "delete_model_endpoint"
       }
     },
@@ -7983,7 +8135,7 @@
       "path": "/api/models/{model_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6140,
+        "line": 6385,
         "symbol": "rename_model_endpoint"
       }
     },
@@ -7994,7 +8146,7 @@
       "path": "/api/models/{model_id}/db-impact",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6165,
+        "line": 6410,
         "symbol": "get_model_db_impact"
       }
     },
@@ -8005,7 +8157,7 @@
       "path": "/api/models/{model_id}/reanalyze",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5060,
+        "line": 5305,
         "symbol": "reanalyze_model"
       }
     },
@@ -8016,7 +8168,7 @@
       "path": "/api/models/{model_id}/thumbnail",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6120,
+        "line": 6365,
         "symbol": "get_model_thumbnail"
       }
     },
@@ -8027,7 +8179,7 @@
       "path": "/api/presence/heartbeat",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 440,
+        "line": 445,
         "symbol": "presence_heartbeat"
       }
     },
@@ -8038,7 +8190,7 @@
       "path": "/api/processed/fan-20260625",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6543,
+        "line": 6788,
         "symbol": "list_processed_fan_20260625"
       }
     },
@@ -8049,7 +8201,7 @@
       "path": "/api/recommendation-tags",
       "source": {
         "file": "web_app/backend/account_api.py",
-        "line": 505,
+        "line": 510,
         "symbol": "list_recommendation_tags"
       }
     },
@@ -8060,7 +8212,7 @@
       "path": "/api/results/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5145,
+        "line": 5390,
         "symbol": "get_results"
       }
     },
@@ -8071,7 +8223,7 @@
       "path": "/api/status/{job_id}",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 5116,
+        "line": 5361,
         "symbol": "get_status"
       }
     },
@@ -8082,7 +8234,7 @@
       "path": "/api/system/status",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 3754,
+        "line": 3864,
         "symbol": "system_status"
       }
     },
@@ -8302,7 +8454,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6591,
+        "line": 6836,
         "symbol": "get_tolerances"
       }
     },
@@ -8313,7 +8465,7 @@
       "path": "/api/tolerances",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6597,
+        "line": 6842,
         "symbol": "update_tolerances"
       }
     },
@@ -8324,7 +8476,7 @@
       "path": "/api/upload",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 4953,
+        "line": 5198,
         "symbol": "upload_file"
       }
     },
@@ -8335,7 +8487,7 @@
       "path": "/api/v3/analyse",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2191,
+        "line": 2206,
         "symbol": "analyse_part_v3"
       }
     },
@@ -8346,7 +8498,7 @@
       "path": "/api/v3/analyse/jobs",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1767,
+        "line": 1782,
         "symbol": "submit_v3_analyse_job"
       }
     },
@@ -8357,7 +8509,7 @@
       "path": "/api/v3/analysis/jobs/active",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2168,
+        "line": 2183,
         "symbol": "get_active_v3_analysis_job"
       }
     },
@@ -8368,7 +8520,7 @@
       "path": "/api/v3/analysis/jobs/{job_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2177,
+        "line": 2192,
         "symbol": "get_v3_analysis_job_status"
       }
     },
@@ -8379,7 +8531,7 @@
       "path": "/api/v3/apply-company-drawing",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2364,
+        "line": 2379,
         "symbol": "apply_company_drawing_v3"
       }
     },
@@ -8390,7 +8542,7 @@
       "path": "/api/v3/apply-company-drawing/jobs",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1971,
+        "line": 1986,
         "symbol": "submit_v3_apply_company_job"
       }
     },
@@ -8401,7 +8553,7 @@
       "path": "/api/v3/customers",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1190,
+        "line": 1205,
         "symbol": "list_engineer_customers"
       }
     },
@@ -8412,7 +8564,7 @@
       "path": "/api/v3/customers",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1196,
+        "line": 1211,
         "symbol": "create_engineer_customer"
       }
     },
@@ -8423,7 +8575,7 @@
       "path": "/api/v3/customers/{customer_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1214,
+        "line": 1229,
         "symbol": "delete_engineer_customer"
       }
     },
@@ -8434,7 +8586,7 @@
       "path": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1259,
+        "line": 1274,
         "symbol": "list_demo_rules"
       }
     },
@@ -8445,7 +8597,7 @@
       "path": "/api/v3/demonstration-rules",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1273,
+        "line": 1288,
         "symbol": "save_demo_rule"
       }
     },
@@ -8456,7 +8608,7 @@
       "path": "/api/v3/engines",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 887,
+        "line": 902,
         "symbol": "list_available_engines"
       }
     },
@@ -8467,7 +8619,7 @@
       "path": "/api/v3/jobs/active",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3845,
+        "line": 3868,
         "symbol": "list_active_v3_jobs"
       }
     },
@@ -8478,7 +8630,7 @@
       "path": "/api/v3/measure-faces",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2312,
+        "line": 2327,
         "symbol": "measure_faces_v3"
       }
     },
@@ -8489,7 +8641,7 @@
       "path": "/api/v3/mesh/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2291,
+        "line": 2306,
         "symbol": "get_face_mesh_v3"
       }
     },
@@ -8500,7 +8652,7 @@
       "path": "/api/v3/personal-cases",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1232,
+        "line": 1247,
         "symbol": "list_personal_cases"
       }
     },
@@ -8511,7 +8663,7 @@
       "path": "/api/v3/personal-cases/{case_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1246,
+        "line": 1261,
         "symbol": "delete_personal_case"
       }
     },
@@ -8522,7 +8674,7 @@
       "path": "/api/v3/profile",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 961,
+        "line": 976,
         "symbol": "get_engineer_profile"
       }
     },
@@ -8533,7 +8685,7 @@
       "path": "/api/v3/profile",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 967,
+        "line": 982,
         "symbol": "update_engineer_profile"
       }
     },
@@ -8544,7 +8696,7 @@
       "path": "/api/v3/recommend-tolerances",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 2327,
+        "line": 2342,
         "symbol": "recommend_tolerances_v3"
       }
     },
@@ -8555,7 +8707,7 @@
       "path": "/api/v3/reference-drawing/{drawing_ref}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3707,
+        "line": 3730,
         "symbol": "preview_reference_drawing_v3"
       }
     },
@@ -8566,7 +8718,7 @@
       "path": "/api/v3/reference/reset-habits",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1182,
+        "line": 1197,
         "symbol": "reset_personal_habits_endpoint"
       }
     },
@@ -8577,7 +8729,7 @@
       "path": "/api/v3/reference/save",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1008,
+        "line": 1023,
         "symbol": "save_to_reference_db"
       }
     },
@@ -8588,7 +8740,7 @@
       "path": "/api/v3/reference/snapshots",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 987,
+        "line": 1002,
         "symbol": "list_reference_snapshots"
       }
     },
@@ -8599,7 +8751,7 @@
       "path": "/api/v3/reference/snapshots/{snapshot_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 1165,
+        "line": 1180,
         "symbol": "delete_reference_snapshot"
       }
     },
@@ -8610,7 +8762,7 @@
       "path": "/api/v3/render",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3394,
+        "line": 3413,
         "symbol": "render_drawing_v3"
       }
     },
@@ -8621,7 +8773,7 @@
       "path": "/api/v3/render-history",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3523,
+        "line": 3546,
         "symbol": "list_v3_render_history"
       }
     },
@@ -8632,7 +8784,7 @@
       "path": "/api/v3/render-history/batch-delete",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3611,
+        "line": 3634,
         "symbol": "batch_delete_v3_render_history"
       }
     },
@@ -8643,7 +8795,7 @@
       "path": "/api/v3/render-history/latest/{model_id}/{part_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3541,
+        "line": 3564,
         "symbol": "get_latest_v3_render_for_part"
       }
     },
@@ -8654,7 +8806,7 @@
       "path": "/api/v3/render-history/{history_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3597,
+        "line": 3620,
         "symbol": "delete_v3_render_history_item"
       }
     },
@@ -8665,7 +8817,7 @@
       "path": "/api/v3/render-history/{history_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3585,
+        "line": 3608,
         "symbol": "get_v3_render_history_detail"
       }
     },
@@ -8676,7 +8828,7 @@
       "path": "/api/v3/render/jobs",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3247,
+        "line": 3264,
         "symbol": "submit_v3_render_job"
       }
     },
@@ -8687,7 +8839,7 @@
       "path": "/api/v3/render/jobs/active",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3371,
+        "line": 3390,
         "symbol": "get_active_v3_render_job"
       }
     },
@@ -8698,7 +8850,7 @@
       "path": "/api/v3/render/jobs/{job_id}",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3380,
+        "line": 3399,
         "symbol": "get_v3_render_job_status"
       }
     },
@@ -8709,7 +8861,7 @@
       "path": "/api/v3/stats",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 934,
+        "line": 949,
         "symbol": "get_v3_stats"
       }
     },
@@ -8720,7 +8872,7 @@
       "path": "/api/v3/telemetry/e2e",
       "source": {
         "file": "web_app/backend/v3_aag_api.py",
-        "line": 3765,
+        "line": 3788,
         "symbol": "report_v3_e2e_telemetry"
       }
     },
@@ -8852,7 +9004,7 @@
       "path": "/convergence",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6650,
+        "line": 6895,
         "symbol": "v5_convergence_monitor_page"
       }
     },
@@ -8863,7 +9015,7 @@
       "path": "/convergence/",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6650,
+        "line": 6895,
         "symbol": "v5_convergence_monitor_page"
       }
     },
@@ -8874,7 +9026,7 @@
       "path": "/tolerance-audit-v2.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6634,
+        "line": 6879,
         "symbol": "tolerance_audit_v2_page"
       }
     },
@@ -8885,7 +9037,7 @@
       "path": "/tolerance-inspector.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6616,
+        "line": 6861,
         "symbol": "tolerance_inspector_page"
       }
     },
@@ -8896,15 +9048,15 @@
       "path": "/v5-convergence-monitor.html",
       "source": {
         "file": "web_app/backend/server.py",
-        "line": 6650,
+        "line": 6895,
         "symbol": "v5_convergence_monitor_page"
       }
     }
   ],
   "schema_version": 1,
   "summary": {
-    "backend_routes": 231,
-    "frontend_http_calls": 159,
+    "backend_routes": 235,
+    "frontend_http_calls": 162,
     "unresolved_frontend_calls": 0,
     "worker_actions": 11
   },

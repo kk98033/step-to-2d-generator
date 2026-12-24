@@ -149,10 +149,22 @@ export interface V3RenderJobStatus {
 
 export const V3_RENDER_QUEUE_EVENT = 'v3-render-queue-update';
 
+let v3QueueEventSeq = 0;
+
 export function emitV3RenderQueueStatus(job: V3RenderJobStatus | null): void {
+  v3QueueEventSeq += 1;
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(V3_RENDER_QUEUE_EVENT, { detail: job }));
   }
+}
+
+function scheduleClearCompletedQueueStatus(delayMs: number): void {
+  const capturedSeq = v3QueueEventSeq;
+  setTimeout(() => {
+    if (v3QueueEventSeq === capturedSeq) {
+      emitV3RenderQueueStatus(null);
+    }
+  }, delayMs);
 }
 
 export interface V3EngineInfo {
@@ -1025,6 +1037,153 @@ export async function renderV3Drawing(
   });
 }
 
+const V3_POLL_MAX_TRANSIENT_RETRIES = 12;
+const V3_POLL_TRANSIENT_BACKOFF_MS = 1500;
+const V3_POLL_NETWORK_RETRY_EXHAUSTED_MSG = '與伺服器連線中斷超過重試上限，請確認網路狀態後重新整理或重試。';
+const V3_POLL_RESTART_404_MSG = '伺服器剛重新啟動或工作逾時清除，本次作業已中斷；原始模型資料未遺失，請點擊重新執行。';
+const V3_POLL_MAINTENANCE_MSG = '系統目前進入維護模式，暫停新作業派送，請稍候再試。';
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new axios.CanceledError('Request aborted'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new axios.CanceledError('Request aborted'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function isMaintenanceModeError(err: any): boolean {
+  return err?.response?.status === 503 && err?.response?.data?.detail?.code === 'CAD_MAINTENANCE_MODE';
+}
+
+function isTransientPollError(err: any): boolean {
+  const status = err?.response?.status;
+  return (
+    !err?.response ||
+    err?.code === 'ERR_NETWORK' ||
+    err?.code === 'ECONNABORTED' ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  );
+}
+
+async function pollV3JobWithResilience<TResult, TJob extends Omit<V3RenderJobStatus, 'result'> & { result?: TResult }>(
+  initialJob: TJob,
+  config: {
+    getPollUrl: (jobId: string) => string;
+    pollIntervalMs: number;
+    defaultErrorMessage: string;
+    initialCompleteClearDelayMs: number | null;
+    completeClearDelayMs: number | null;
+    skipInitialNotifyIfCacheHit?: boolean;
+    hasResult: (job: TJob) => boolean;
+    signal?: AbortSignal;
+    onJobUpdate?: (job: V3RenderJobStatus) => void;
+  },
+): Promise<TResult> {
+  const { signal } = config;
+  const notify = (j: TJob | null) => {
+    const asStatus = j as unknown as V3RenderJobStatus | null;
+    if (asStatus) config.onJobUpdate?.(asStatus);
+    emitV3RenderQueueStatus(asStatus);
+  };
+
+  const failWithFriendlyError = (currentJob: TJob, message: string): never => {
+    notify({
+      ...currentJob,
+      status: 'error',
+      error: message,
+      message,
+    });
+    throw new Error(message);
+  };
+
+  return withV3JobActivity(async () => {
+    let job: TJob = initialJob;
+    if (!(config.skipInitialNotifyIfCacheHit && job.cache_hit)) {
+      notify(job);
+    }
+    if (job.status === 'completed' && config.hasResult(job)) {
+      if (config.initialCompleteClearDelayMs !== null && !(config.skipInitialNotifyIfCacheHit && job.cache_hit)) {
+        scheduleClearCompletedQueueStatus(config.initialCompleteClearDelayMs);
+      }
+      return job.result as TResult;
+    }
+    if (job.status === 'error') {
+      throw new Error(job.error || job.message || config.defaultErrorMessage);
+    }
+
+    let transientFailures = 0;
+    let nextDelayMs = config.pollIntervalMs;
+
+    while (true) {
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+      await sleepWithAbort(nextDelayMs, signal);
+      if (signal?.aborted) {
+        throw new axios.CanceledError('Request aborted');
+      }
+
+      try {
+        const poll = await axios.get<TJob>(config.getPollUrl(job.job_id), { signal });
+        transientFailures = 0;
+        nextDelayMs = config.pollIntervalMs;
+        job = poll.data;
+        notify(job);
+      } catch (err: any) {
+        if (isRequestAborted(err) || signal?.aborted) {
+          throw err;
+        }
+        if (isMaintenanceModeError(err)) {
+          failWithFriendlyError(job, V3_POLL_MAINTENANCE_MSG);
+        }
+        if (err?.response?.status === 404) {
+          failWithFriendlyError(job, V3_POLL_RESTART_404_MSG);
+        }
+        if (isTransientPollError(err)) {
+          transientFailures += 1;
+          if (transientFailures > V3_POLL_MAX_TRANSIENT_RETRIES) {
+            failWithFriendlyError(job, V3_POLL_NETWORK_RETRY_EXHAUSTED_MSG);
+          }
+          notify({
+            ...job,
+            message: `與伺服器連線暫時中斷，正在自動重新連線（第 ${transientFailures}/${V3_POLL_MAX_TRANSIENT_RETRIES} 次）…`,
+          });
+          nextDelayMs = V3_POLL_TRANSIENT_BACKOFF_MS;
+          continue;
+        }
+        const detail = err?.response?.data?.detail;
+        const fallbackMsg =
+          (typeof detail === 'string' && detail) ||
+          (typeof detail?.message === 'string' && detail.message) ||
+          err?.message ||
+          config.defaultErrorMessage;
+        failWithFriendlyError(job, fallbackMsg);
+      }
+
+      if (job.status === 'completed' && config.hasResult(job)) {
+        if (config.completeClearDelayMs !== null) {
+          scheduleClearCompletedQueueStatus(config.completeClearDelayMs);
+        }
+        return job.result as TResult;
+      }
+      if (job.status === 'error') {
+        throw new Error(job.error || job.message || config.defaultErrorMessage);
+      }
+    }
+  });
+}
+
 export async function pollV3RenderJobById(
   initialJob: V3RenderJobStatus,
   options?: {
@@ -1032,48 +1191,15 @@ export async function pollV3RenderJobById(
     onJobUpdate?: (job: V3RenderJobStatus) => void;
   },
 ): Promise<V3RenderResult> {
-  const signal = options?.signal;
-  const notify = (job: V3RenderJobStatus | null) => {
-    if (job) options?.onJobUpdate?.(job);
-    emitV3RenderQueueStatus(job);
-  };
-
-  return withV3JobActivity(async () => {
-    let job = initialJob;
-    notify(job);
-    if (job.status === 'completed' && job.result) {
-      setTimeout(() => emitV3RenderQueueStatus(null), 2600);
-      return job.result;
-    }
-    if (job.status === 'error') {
-      const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 4500;
-      setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
-      throw new Error(job.error || job.message || 'V5.8 出圖失敗');
-    }
-
-    while (true) {
-      if (signal?.aborted) {
-        throw new axios.CanceledError('Request aborted');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 750));
-      if (signal?.aborted) {
-        throw new axios.CanceledError('Request aborted');
-      }
-      const poll = await axios.get<V3RenderJobStatus>(`/api/v3/render/jobs/${encodeURIComponent(job.job_id)}`, {
-        signal,
-      });
-      job = poll.data;
-      notify(job);
-      if (job.status === 'completed' && job.result) {
-        setTimeout(() => emitV3RenderQueueStatus(null), 3200);
-        return job.result;
-      }
-      if (job.status === 'error') {
-        const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 5000;
-        setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
-        throw new Error(job.error || job.message || 'V5.8 出圖失敗');
-      }
-    }
+  return pollV3JobWithResilience<V3RenderResult, V3RenderJobStatus>(initialJob, {
+    getPollUrl: (jobId) => `/api/v3/render/jobs/${encodeURIComponent(jobId)}`,
+    pollIntervalMs: 750,
+    defaultErrorMessage: 'V5.8 出圖失敗',
+    initialCompleteClearDelayMs: 2600,
+    completeClearDelayMs: 3200,
+    hasResult: (job) => Boolean(job.result),
+    signal: options?.signal,
+    onJobUpdate: options?.onJobUpdate,
   });
 }
 
@@ -1095,6 +1221,9 @@ export async function renderV3DrawingQueued(
     const res = await axios.post<V3RenderJobStatus>('/api/v3/render/jobs', payload, { signal });
     job = res.data;
   } catch (err: any) {
+    if (isMaintenanceModeError(err)) {
+      throw new Error(V3_POLL_MAINTENANCE_MSG);
+    }
     if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
       const existingJob = err.response.data.detail.job as V3RenderJobStatus;
       notify(existingJob);
@@ -1136,57 +1265,20 @@ export async function pollV3AnalysisJobById<T>(
     keepQueueBadgeOnComplete?: boolean;
   },
 ): Promise<T> {
-  const signal = options?.signal;
-  const notify = (j: (Omit<V3RenderJobStatus, 'result'> & { result?: unknown }) | null) => {
-    const asStatus = j as V3RenderJobStatus | null;
-    if (asStatus) options?.onJobUpdate?.(asStatus);
-    emitV3RenderQueueStatus(asStatus);
-  };
-
-  return withV3JobActivity(async () => {
-    let job: Omit<V3RenderJobStatus, 'result'> & { result?: unknown } = initialJob;
-    if (!job.cache_hit) {
-      notify(job);
-    }
-    if (job.status === 'completed' && job.result !== undefined) {
-      if (!options?.keepQueueBadgeOnComplete && !job.cache_hit) {
-        setTimeout(() => emitV3RenderQueueStatus(null), 1200);
-      }
-      return job.result as T;
-    }
-    if (job.status === 'error') {
-      const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 3500;
-      setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
-      throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
-    }
-
-    while (true) {
-      if (signal?.aborted) {
-        throw new axios.CanceledError('Request aborted');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 450));
-      if (signal?.aborted) {
-        throw new axios.CanceledError('Request aborted');
-      }
-      const poll = await axios.get<Omit<V3RenderJobStatus, 'result'> & { result?: T }>(
-        `/api/v3/analysis/jobs/${encodeURIComponent(job.job_id)}`,
-        { signal },
-      );
-      job = poll.data;
-      notify(job);
-      if (job.status === 'completed' && job.result !== undefined) {
-        if (!options?.keepQueueBadgeOnComplete) {
-          setTimeout(() => emitV3RenderQueueStatus(null), 1200);
-        }
-        return job.result as T;
-      }
-      if (job.status === 'error') {
-        const keepMs = (job as any).watchdog_released || (job as any).cancelled ? 10000 : 4000;
-        setTimeout(() => emitV3RenderQueueStatus(null), keepMs);
-        throw new Error(job.error || job.message || '3D 分析或圖庫比對失敗');
-      }
-    }
-  });
+  return pollV3JobWithResilience<T, Omit<V3RenderJobStatus, 'result'> & { result?: T }>(
+    initialJob as Omit<V3RenderJobStatus, 'result'> & { result?: T },
+    {
+      getPollUrl: (jobId) => `/api/v3/analysis/jobs/${encodeURIComponent(jobId)}`,
+      pollIntervalMs: 450,
+      defaultErrorMessage: '3D 分析或圖庫比對失敗',
+      initialCompleteClearDelayMs: options?.keepQueueBadgeOnComplete ? null : 1200,
+      completeClearDelayMs: options?.keepQueueBadgeOnComplete ? null : 1200,
+      skipInitialNotifyIfCacheHit: true,
+      hasResult: (job) => job.result !== undefined,
+      signal: options?.signal,
+      onJobUpdate: options?.onJobUpdate,
+    },
+  );
 }
 
 export async function analyseV3PartQueued(
@@ -1215,6 +1307,9 @@ export async function analyseV3PartQueued(
     );
     job = res.data;
   } catch (err: any) {
+    if (isMaintenanceModeError(err)) {
+      throw new Error(V3_POLL_MAINTENANCE_MSG);
+    }
     if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
       const existingJob = err.response.data.detail.job as V3RenderJobStatus;
       options?.onJobUpdate?.(existingJob);
@@ -1264,6 +1359,9 @@ export async function applyV3CompanyDrawingQueued(
     );
     job = res.data;
   } catch (err: any) {
+    if (isMaintenanceModeError(err)) {
+      throw new Error(V3_POLL_MAINTENANCE_MSG);
+    }
     if (err?.response?.status === 409 && err?.response?.data?.detail?.job) {
       const existingJob = err.response.data.detail.job as V3RenderJobStatus;
       options?.onJobUpdate?.(existingJob);

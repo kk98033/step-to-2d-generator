@@ -28,6 +28,7 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Integer,
     MetaData,
@@ -38,6 +39,7 @@ from sqlalchemy import (
     and_,
     create_engine,
     delete,
+    func,
     insert,
     or_,
     select,
@@ -94,6 +96,26 @@ def canonical_company_email(
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _ensure_utc(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    elif isinstance(value, datetime):
+        dt = value
+    else:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _json(value: Any) -> str:
@@ -398,6 +420,23 @@ credential_notifications = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+system_metrics_snapshots = Table(
+    "system_metrics_snapshots",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("sampled_at", DateTime(timezone=True), index=True, nullable=False),
+    Column("online_users", Integer, nullable=False, default=0),
+    Column("idle_users", Integer, nullable=False, default=0),
+    Column("active_cad_users", Integer, nullable=False, default=0),
+    Column("queued_cad_users", Integer, nullable=False, default=0),
+    Column("running_jobs", Integer, nullable=False, default=0),
+    Column("queued_jobs", Integer, nullable=False, default=0),
+    Column("cpu_percent", Float, nullable=True),
+    Column("memory_percent", Float, nullable=True),
+    Column("disk_free_gb", Float, nullable=True),
+    Column("maintenance_mode", Boolean, nullable=False, default=False),
+)
+
 
 from web_app.backend.case_library_schema import define_case_library_tables
 case_library_tables = define_case_library_tables(metadata)
@@ -428,6 +467,7 @@ class IdentityStore:
                 f"{self.database_url}|{os.environ.get('CAD_ADMIN_PASSWORD', 'ForceconAdmin!2026')}|credential-envelope".encode("utf-8")
             ).digest()
             self._credential_cipher = Fernet(urlsafe_b64encode(derived))
+        self.metadata = metadata
         metadata.create_all(self.engine)
         self._migrate_owned_models_columns()
         self._bootstrap_company_email_domains()
@@ -1665,6 +1705,76 @@ class IdentityStore:
             })
         return normalized
 
+    def log_retention_policy(self) -> Dict[str, int]:
+        default_metrics = max(
+            7, min(365, int(os.environ.get("CAD_METRICS_RETENTION_DAYS", "30") or 30))
+        )
+        default_audit = max(
+            7, min(1825, int(os.environ.get("CAD_AUDIT_RETENTION_DAYS", "90") or 90))
+        )
+        with self.engine.connect() as conn:
+            raw = conn.execute(
+                select(system_settings.c.value_json).where(
+                    system_settings.c.key == "log_retention_policy"
+                )
+            ).scalar_one_or_none()
+        parsed = _load_json(raw, {})
+        if not isinstance(parsed, dict):
+            parsed = {}
+        try:
+            metrics_days = max(7, min(365, int(parsed.get("metrics_retention_days", default_metrics))))
+        except (TypeError, ValueError):
+            metrics_days = default_metrics
+        try:
+            audit_days = max(7, min(1825, int(parsed.get("audit_retention_days", default_audit))))
+        except (TypeError, ValueError):
+            audit_days = default_audit
+        return {
+            "metrics_retention_days": metrics_days,
+            "audit_retention_days": audit_days,
+        }
+
+    def set_log_retention_policy(
+        self,
+        *,
+        metrics_retention_days: int,
+        audit_retention_days: int,
+        actor_user_id: str,
+    ) -> Dict[str, int]:
+        policy = {
+            "metrics_retention_days": max(7, min(365, int(metrics_retention_days))),
+            "audit_retention_days": max(7, min(1825, int(audit_retention_days))),
+        }
+        now = _utcnow()
+        with self.engine.begin() as conn:
+            existing = conn.execute(
+                select(system_settings.c.key).where(
+                    system_settings.c.key == "log_retention_policy"
+                )
+            ).first()
+            values = {
+                "value_json": _json(policy),
+                "updated_by_user_id": actor_user_id,
+                "updated_at": now,
+            }
+            if existing:
+                conn.execute(
+                    update(system_settings)
+                    .where(system_settings.c.key == "log_retention_policy")
+                    .values(**values)
+                )
+            else:
+                conn.execute(insert(system_settings).values(key="log_retention_policy", **values))
+            self._audit_conn(
+                conn,
+                actor_user_id,
+                "LOG_RETENTION_UPDATED",
+                "SYSTEM",
+                None,
+                policy,
+            )
+        return policy
+
     def cad_concurrency_limits(self) -> Dict[str, Any]:
         """Return limits bounded by stress-test verified capacity (defaults strictly to 1/1 when untested)."""
         stress_info: Optional[Dict[str, Any]] = None
@@ -2303,3 +2413,657 @@ class IdentityStore:
             details_json=_json(safe_details(details)),
             created_at=_utcnow(),
         ))
+
+    def record_system_metrics_snapshot(
+        self,
+        *,
+        online_users: int,
+        idle_users: int,
+        active_cad_users: int,
+        queued_cad_users: int,
+        running_jobs: int,
+        queued_jobs: int,
+        cpu_percent: Optional[float] = None,
+        memory_percent: Optional[float] = None,
+        disk_free_gb: Optional[float] = None,
+        maintenance_mode: bool = False,
+        sampled_at: Optional[datetime] = None,
+    ) -> None:
+        ts = _ensure_utc(sampled_at) or _utcnow()
+
+        def _clean_float(val: Optional[float]) -> Optional[float]:
+            if val is None:
+                return None
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return None
+            if f != f or f in (float("inf"), float("-inf")):
+                return None
+            return round(f, 2)
+
+        with self.engine.begin() as conn:
+            conn.execute(
+                insert(system_metrics_snapshots).values(
+                    sampled_at=ts,
+                    online_users=max(0, int(online_users or 0)),
+                    idle_users=max(0, int(idle_users or 0)),
+                    active_cad_users=max(0, int(active_cad_users or 0)),
+                    queued_cad_users=max(0, int(queued_cad_users or 0)),
+                    running_jobs=max(0, int(running_jobs or 0)),
+                    queued_jobs=max(0, int(queued_jobs or 0)),
+                    cpu_percent=_clean_float(cpu_percent),
+                    memory_percent=_clean_float(memory_percent),
+                    disk_free_gb=_clean_float(disk_free_gb),
+                    maintenance_mode=bool(maintenance_mode),
+                )
+            )
+
+    def prune_system_metrics_snapshots(self, *, retention_days: int = 30) -> int:
+        days = max(1, int(retention_days))
+        cutoff = _utcnow() - timedelta(days=days)
+        with self.engine.begin() as conn:
+            res = conn.execute(
+                delete(system_metrics_snapshots).where(
+                    system_metrics_snapshots.c.sampled_at < cutoff
+                )
+            )
+            return int(res.rowcount or 0)
+
+    def prune_audit_events(self, *, retention_days: int = 90) -> int:
+        days = max(1, int(retention_days))
+        cutoff = _utcnow() - timedelta(days=days)
+        with self.engine.begin() as conn:
+            res = conn.execute(
+                delete(audit_events).where(audit_events.c.created_at < cutoff)
+            )
+            return int(res.rowcount or 0)
+
+    def log_storage_stats(self) -> Dict[str, Any]:
+        policy = self.log_retention_policy()
+        with self.engine.connect() as conn:
+            m_row = conn.execute(
+                select(
+                    func.count(system_metrics_snapshots.c.id).label("cnt"),
+                    func.min(system_metrics_snapshots.c.sampled_at).label("oldest"),
+                    func.max(system_metrics_snapshots.c.sampled_at).label("newest"),
+                )
+            ).first()
+            a_row = conn.execute(
+                select(
+                    func.count(audit_events.c.id).label("cnt"),
+                    func.min(audit_events.c.created_at).label("oldest"),
+                    func.max(audit_events.c.created_at).label("newest"),
+                )
+            ).first()
+
+        def _fmt_ts(val: Any) -> Optional[str]:
+            if val is None:
+                return None
+            if isinstance(val, datetime):
+                dt = val if val.tzinfo else val.replace(tzinfo=UTC)
+                return dt.astimezone(UTC).isoformat()
+            return str(val)
+
+        db_size_bytes: Optional[int] = None
+        try:
+            db_path = getattr(self.engine.url, "database", None)
+            if db_path and db_path != ":memory:" and os.path.isfile(db_path):
+                total = os.path.getsize(db_path)
+                for suffix in ("-wal", "-shm"):
+                    if os.path.isfile(db_path + suffix):
+                        total += os.path.getsize(db_path + suffix)
+                db_size_bytes = int(total)
+        except OSError:
+            db_size_bytes = None
+
+        return {
+            **policy,
+            "metrics_snapshot_count": int(m_row._mapping["cnt"] or 0) if m_row else 0,
+            "metrics_oldest_at": _fmt_ts(m_row._mapping["oldest"]) if m_row else None,
+            "metrics_newest_at": _fmt_ts(m_row._mapping["newest"]) if m_row else None,
+            "audit_event_count": int(a_row._mapping["cnt"] or 0) if a_row else 0,
+            "audit_oldest_at": _fmt_ts(a_row._mapping["oldest"]) if a_row else None,
+            "audit_newest_at": _fmt_ts(a_row._mapping["newest"]) if a_row else None,
+            "db_size_bytes": db_size_bytes,
+            "db_size_mb": round(db_size_bytes / (1024 * 1024), 2) if db_size_bytes is not None else None,
+            "auto_cleanup_interval_minutes": 60,
+        }
+
+    def run_log_retention_cleanup(
+        self,
+        *,
+        actor_user_id: Optional[str] = None,
+        metrics_retention_days: Optional[int] = None,
+        audit_retention_days: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        policy = self.log_retention_policy()
+        m_days = (
+            max(7, min(365, int(metrics_retention_days)))
+            if metrics_retention_days is not None
+            else policy["metrics_retention_days"]
+        )
+        a_days = (
+            max(7, min(1825, int(audit_retention_days)))
+            if audit_retention_days is not None
+            else policy["audit_retention_days"]
+        )
+        metrics_deleted = self.prune_system_metrics_snapshots(retention_days=m_days)
+        audit_deleted = self.prune_audit_events(retention_days=a_days)
+        # Reclaim WAL pages gently without blocking concurrent readers/writers
+        if (metrics_deleted > 0 or audit_deleted > 0) and self.engine.dialect.name == "sqlite":
+            try:
+                with self.engine.connect() as conn:
+                    conn.exec_driver_sql("PRAGMA wal_checkpoint(PASSIVE)")
+                    conn.exec_driver_sql("PRAGMA optimize")
+            except Exception:
+                pass
+        if actor_user_id:
+            with self.engine.begin() as conn:
+                self._audit_conn(
+                    conn,
+                    actor_user_id,
+                    "LOG_RETENTION_PRUNED",
+                    "SYSTEM",
+                    None,
+                    {
+                        "metrics_retention_days": m_days,
+                        "audit_retention_days": a_days,
+                        "metrics_deleted": metrics_deleted,
+                        "audit_deleted": audit_deleted,
+                    },
+                )
+        return {
+            "metrics_deleted": metrics_deleted,
+            "audit_deleted": audit_deleted,
+            "policy": {
+                "metrics_retention_days": m_days,
+                "audit_retention_days": a_days,
+            },
+            "storage": self.log_storage_stats(),
+        }
+
+    def get_system_monitoring_history(
+        self,
+        *,
+        range_key: str = "24h",
+        tz_offset_hours: int = 8,
+    ) -> Dict[str, Any]:
+        range_specs: Dict[str, tuple[timedelta, int]] = {
+            "24h": (timedelta(days=1), 5 * 60),
+            "7d": (timedelta(days=7), 30 * 60),
+            "30d": (timedelta(days=30), 2 * 3600),
+        }
+        norm_range = str(range_key or "24h").strip().lower()
+        if norm_range not in range_specs:
+            norm_range = "24h"
+        duration, bucket_sec = range_specs[norm_range]
+
+        now = _utcnow()
+        cutoff = now - duration
+        local_tz = timezone(timedelta(hours=int(tz_offset_hours)))
+        now_local = now.astimezone(local_tz)
+        cutoff_local = cutoff.astimezone(local_tz)
+
+        # 1. Load & aggregate 24/7 system_metrics_snapshots
+        snap_stmt = (
+            select(system_metrics_snapshots)
+            .where(system_metrics_snapshots.c.sampled_at >= cutoff)
+            .order_by(system_metrics_snapshots.c.sampled_at.asc())
+        )
+        with self.engine.connect() as conn:
+            snap_rows = conn.execute(snap_stmt).all()
+
+        buckets: Dict[int, Dict[str, Any]] = {}
+        hourly_snap: List[Dict[str, Any]] = [
+            {
+                "online_sum": 0,
+                "sample_count": 0,
+                "max_online_users": 0,
+                "max_active_cad_users": 0,
+                "cad_ops": 0,
+            }
+            for _ in range(24)
+        ]
+
+        peak_online_users = 0
+        peak_online_at: Optional[str] = None
+        peak_active_cad_users = 0
+        peak_active_cad_at: Optional[str] = None
+        peak_queued_cad_users = 0
+        peak_queued_cad_at: Optional[str] = None
+        peak_running_jobs = 0
+        peak_running_jobs_at: Optional[str] = None
+        peak_cpu_percent: Optional[float] = None
+        peak_cpu_at: Optional[str] = None
+        peak_memory_percent: Optional[float] = None
+        peak_memory_at: Optional[str] = None
+        oldest_sample_at: Optional[str] = None
+        newest_sample_at: Optional[str] = None
+        sample_count = 0
+
+        for row in snap_rows:
+            m = row._mapping
+            ts = _ensure_utc(m["sampled_at"])
+            if ts is None or ts < cutoff:
+                continue
+            ts_iso = ts.isoformat()
+            sample_count += 1
+            if oldest_sample_at is None:
+                oldest_sample_at = ts_iso
+            newest_sample_at = ts_iso
+
+            online_u = max(0, int(m["online_users"] or 0))
+            idle_u = max(0, int(m["idle_users"] or 0))
+            active_cad_u = max(0, int(m["active_cad_users"] or 0))
+            queued_cad_u = max(0, int(m["queued_cad_users"] or 0))
+            running_j = max(0, int(m["running_jobs"] or 0))
+            queued_j = max(0, int(m["queued_jobs"] or 0))
+            cpu_p = float(m["cpu_percent"]) if m["cpu_percent"] is not None else None
+            mem_p = float(m["memory_percent"]) if m["memory_percent"] is not None else None
+            disk_gb = float(m["disk_free_gb"]) if m["disk_free_gb"] is not None else None
+            maint = bool(m["maintenance_mode"])
+
+            if online_u > peak_online_users:
+                peak_online_users = online_u
+                peak_online_at = ts_iso
+            if active_cad_u > peak_active_cad_users:
+                peak_active_cad_users = active_cad_u
+                peak_active_cad_at = ts_iso
+            if queued_cad_u > peak_queued_cad_users:
+                peak_queued_cad_users = queued_cad_u
+                peak_queued_cad_at = ts_iso
+            if running_j > peak_running_jobs:
+                peak_running_jobs = running_j
+                peak_running_jobs_at = ts_iso
+            if cpu_p is not None and (peak_cpu_percent is None or cpu_p > peak_cpu_percent):
+                peak_cpu_percent = round(cpu_p, 2)
+                peak_cpu_at = ts_iso
+            if mem_p is not None and (peak_memory_percent is None or mem_p > peak_memory_percent):
+                peak_memory_percent = round(mem_p, 2)
+                peak_memory_at = ts_iso
+
+            local_hour = ts.astimezone(local_tz).hour
+            hs = hourly_snap[local_hour]
+            hs["online_sum"] += online_u
+            hs["sample_count"] += 1
+            if online_u > hs["max_online_users"]:
+                hs["max_online_users"] = online_u
+            if active_cad_u > hs["max_active_cad_users"]:
+                hs["max_active_cad_users"] = active_cad_u
+
+            bucket_epoch = int(ts.timestamp() // bucket_sec) * bucket_sec
+            b = buckets.get(bucket_epoch)
+            if b is None:
+                b = {
+                    "online_vals": [],
+                    "idle_vals": [],
+                    "active_cad_max": 0,
+                    "queued_cad_max": 0,
+                    "running_jobs_max": 0,
+                    "queued_jobs_max": 0,
+                    "cpu_vals": [],
+                    "mem_vals": [],
+                    "disk_vals": [],
+                    "maintenance_active": False,
+                }
+                buckets[bucket_epoch] = b
+            b["online_vals"].append(online_u)
+            b["idle_vals"].append(idle_u)
+            if active_cad_u > b["active_cad_max"]:
+                b["active_cad_max"] = active_cad_u
+            if queued_cad_u > b["queued_cad_max"]:
+                b["queued_cad_max"] = queued_cad_u
+            if running_j > b["running_jobs_max"]:
+                b["running_jobs_max"] = running_j
+            if queued_j > b["queued_jobs_max"]:
+                b["queued_jobs_max"] = queued_j
+            if cpu_p is not None:
+                b["cpu_vals"].append(cpu_p)
+            if mem_p is not None:
+                b["mem_vals"].append(mem_p)
+            if disk_gb is not None:
+                b["disk_vals"].append(disk_gb)
+            if maint:
+                b["maintenance_active"] = True
+
+        series: List[Dict[str, Any]] = []
+        for bucket_epoch in sorted(buckets):
+            b = buckets[bucket_epoch]
+            n = len(b["online_vals"])
+            series.append({
+                "at": datetime.fromtimestamp(bucket_epoch, tz=UTC).isoformat(),
+                "sample_count": n,
+                "online_max": max(b["online_vals"]),
+                "online_avg": round(sum(b["online_vals"]) / n, 2),
+                "idle_avg": round(sum(b["idle_vals"]) / n, 2),
+                "active_cad_max": b["active_cad_max"],
+                "queued_cad_max": b["queued_cad_max"],
+                "running_jobs_max": b["running_jobs_max"],
+                "queued_jobs_max": b["queued_jobs_max"],
+                "cpu_avg": round(sum(b["cpu_vals"]) / len(b["cpu_vals"]), 2) if b["cpu_vals"] else None,
+                "cpu_max": round(max(b["cpu_vals"]), 2) if b["cpu_vals"] else None,
+                "memory_avg": round(sum(b["mem_vals"]) / len(b["mem_vals"]), 2) if b["mem_vals"] else None,
+                "memory_max": round(max(b["mem_vals"]), 2) if b["mem_vals"] else None,
+                "disk_free_gb_min": round(min(b["disk_vals"]), 2) if b["disk_vals"] else None,
+                "maintenance_active": b["maintenance_active"],
+            })
+
+        peaks = {
+            "peak_online_users": peak_online_users,
+            "peak_online_at": peak_online_at,
+            "peak_active_cad_users": peak_active_cad_users,
+            "peak_active_cad_at": peak_active_cad_at,
+            "peak_queued_cad_users": peak_queued_cad_users,
+            "peak_queued_cad_at": peak_queued_cad_at,
+            "peak_running_jobs": peak_running_jobs,
+            "peak_running_jobs_at": peak_running_jobs_at,
+            "peak_cpu_percent": peak_cpu_percent,
+            "peak_cpu_at": peak_cpu_at,
+            "peak_memory_percent": peak_memory_percent,
+            "peak_memory_at": peak_memory_at,
+            "sample_count": sample_count,
+            "oldest_sample_at": oldest_sample_at,
+            "newest_sample_at": newest_sample_at,
+        }
+
+        # 2. Aggregate historical CAD & user activity directly from audit_events
+        audit_stmt = (
+            select(
+                audit_events.c.actor_user_id,
+                audit_events.c.action,
+                audit_events.c.details_json,
+                audit_events.c.created_at,
+                users.c.display_name.label("actor_display_name"),
+                users.c.email.label("actor_email"),
+            )
+            .select_from(
+                audit_events.outerjoin(users, audit_events.c.actor_user_id == users.c.id)
+            )
+            .where(audit_events.c.created_at >= cutoff)
+            .order_by(audit_events.c.created_at.asc())
+            .limit(100_000)
+        )
+        with self.engine.connect() as conn:
+            audit_rows = conn.execute(audit_stmt).all()
+
+        # Pre-seed continuous calendar date buckets in local timezone
+        daily_map: Dict[str, Dict[str, Any]] = {}
+        cur_date = cutoff_local.date()
+        end_date = now_local.date()
+        while cur_date <= end_date:
+            key = cur_date.isoformat()
+            daily_map[key] = {
+                "date": key,
+                "renders": 0,
+                "analyses": 0,
+                "uploads": 0,
+                "errors": 0,
+                "_users": set(),
+            }
+            cur_date += timedelta(days=1)
+
+        parsed_events: List[Dict[str, Any]] = []
+        days_with_render_telemetry: set[str] = set()
+        days_with_analyse_telemetry: set[str] = set()
+
+        for row in audit_rows:
+            m = row._mapping
+            created_utc = _ensure_utc(m["created_at"])
+            if created_utc is None or created_utc < cutoff:
+                continue
+            local_dt = created_utc.astimezone(local_tz)
+            day_key = local_dt.date().isoformat()
+            action = str(m["action"] or "").strip()
+            details = _load_json(m["details_json"], {})
+            if not isinstance(details, dict):
+                details = {}
+
+            if action in {"V3_RENDER_COMPLETED", "V3_RENDER_FAILED"}:
+                days_with_render_telemetry.add(day_key)
+            if action in {"V3_ANALYSE_COMPLETED", "V3_ANALYSE_FAILED"}:
+                days_with_analyse_telemetry.add(day_key)
+
+            parsed_events.append({
+                "actor_user_id": str(m["actor_user_id"] or "").strip() or None,
+                "actor_display_name": str(m["actor_display_name"] or "").strip(),
+                "actor_email": str(m["actor_email"] or "").strip(),
+                "action": action,
+                "details": details,
+                "day_key": day_key,
+                "local_hour": local_dt.hour,
+            })
+
+        other_cad_success_actions = {
+            "V3_APPLY_COMPANY_COMPLETED",
+            "V3_REFERENCE_SAVED",
+            "V3_SAVE_REFERENCE_DB",
+            "V3_TOLERANCE_RECOMMENDED",
+            "V3_FACES_MEASURED",
+            "MODEL_DIFF_COMPARED",
+            "model_diff.complete",
+            "BOM_EXPORTED",
+            "ANNOTATION_ARTIFACT_CREATED",
+        }
+        explicit_cad_error_actions = {
+            "V3_RENDER_FAILED",
+            "V3_ANALYSE_FAILED",
+            "V3_APPLY_COMPANY_FAILED",
+        }
+        ignored_auth_error_actions = {
+            "AUTH_REJECTED",
+            "ACCESS_DENIED",
+            "LOGIN_FAILED",
+            "LOGOUT_FAILED",
+            "PASSWORD_CHANGE_FAILED",
+        }
+
+        active_users_all: set[str] = set()
+        total_v3_renders = 0
+        total_v3_analyses = 0
+        total_uploads = 0
+        total_other_cad_success = 0
+        total_errors = 0
+        watchdog_releases = 0
+        user_stats: Dict[str, Dict[str, Any]] = {}
+
+        def _ensure_user_stat(ev: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+            uid = ev["actor_user_id"]
+            if not uid:
+                return None
+            stat = user_stats.get(uid)
+            if stat is None:
+                req = ev["details"].get("request") if isinstance(ev["details"].get("request"), dict) else {}
+                email = ev["actor_email"] or str(req.get("actor_email") or "").strip()
+                display_name = (
+                    ev["actor_display_name"]
+                    or str(req.get("actor_display_name") or "").strip()
+                    or email
+                    or uid
+                )
+                stat = {
+                    "user_id": uid,
+                    "display_name": display_name,
+                    "email": email,
+                    "cad_ops": 0,
+                    "renders": 0,
+                    "errors": 0,
+                }
+                user_stats[uid] = stat
+            return stat
+
+        for ev in parsed_events:
+            action = ev["action"]
+            details = ev["details"]
+            day_key = ev["day_key"]
+            local_hour = ev["local_hour"]
+            uid = ev["actor_user_id"]
+
+            if day_key not in daily_map:
+                daily_map[day_key] = {
+                    "date": day_key,
+                    "renders": 0,
+                    "analyses": 0,
+                    "uploads": 0,
+                    "errors": 0,
+                    "_users": set(),
+                }
+            drec = daily_map[day_key]
+
+            if uid and action != "SESSION_EXPIRED":
+                active_users_all.add(uid)
+                drec["_users"].add(uid)
+
+            status_code = details.get("status_code")
+            raw_status = str(details.get("status") or "").strip().lower()
+            raw_result = str(details.get("result") or "").strip().upper()
+            is_http_5xx = isinstance(status_code, (int, float)) and int(status_code) >= 500
+            is_http_4xx_plus = isinstance(status_code, (int, float)) and int(status_code) >= 400
+            is_watchdog = action == "CAD_JOB_WATCHDOG_RELEASED" or bool(details.get("watchdog_released"))
+
+            if is_watchdog:
+                watchdog_releases += 1
+                if action == "CAD_JOB_WATCHDOG_RELEASED":
+                    # Watchdog sweeps are counted distinctly (and usually paired with V3_*_FAILED)
+                    continue
+
+            if action == "V3_E2E_TIMING":
+                # Client-side echo of server operations; do not double-count ops
+                continue
+
+            is_error = False
+            if action in explicit_cad_error_actions:
+                is_error = True
+            elif action == "MODEL_UPLOAD" and (is_http_4xx_plus or raw_result == "FAILURE" or raw_status in {"failed", "error", "timeout"}):
+                is_error = True
+            elif action not in ignored_auth_error_actions and (
+                is_http_5xx
+                or raw_result == "FAILURE"
+                or raw_status in {"failed", "error", "timeout"}
+            ):
+                is_error = True
+
+            if is_error:
+                total_errors += 1
+                drec["errors"] += 1
+                hourly_snap[local_hour]["cad_ops"] += 1
+                ustat = _ensure_user_stat(ev)
+                if ustat is not None:
+                    ustat["errors"] += 1
+                    ustat["cad_ops"] += 1
+                continue
+
+            # Classify successful CAD actions without double-counting SUBMITTED + COMPLETED
+            if action == "V3_RENDER_COMPLETED" or (
+                action == "V3_RENDER_SUBMITTED" and day_key not in days_with_render_telemetry
+            ):
+                total_v3_renders += 1
+                drec["renders"] += 1
+                hourly_snap[local_hour]["cad_ops"] += 1
+                ustat = _ensure_user_stat(ev)
+                if ustat is not None:
+                    ustat["renders"] += 1
+                    ustat["cad_ops"] += 1
+            elif action == "V3_ANALYSE_COMPLETED" or (
+                action == "V3_ANALYSIS_SUBMITTED" and day_key not in days_with_analyse_telemetry
+            ):
+                total_v3_analyses += 1
+                drec["analyses"] += 1
+                hourly_snap[local_hour]["cad_ops"] += 1
+                ustat = _ensure_user_stat(ev)
+                if ustat is not None:
+                    ustat["cad_ops"] += 1
+            elif action == "MODEL_UPLOAD":
+                total_uploads += 1
+                drec["uploads"] += 1
+                hourly_snap[local_hour]["cad_ops"] += 1
+                ustat = _ensure_user_stat(ev)
+                if ustat is not None:
+                    ustat["cad_ops"] += 1
+            elif action in other_cad_success_actions:
+                total_other_cad_success += 1
+                hourly_snap[local_hour]["cad_ops"] += 1
+                ustat = _ensure_user_stat(ev)
+                if ustat is not None:
+                    ustat["cad_ops"] += 1
+
+        # Build 24-hour profile & busiest_hour
+        hourly_profile: List[Dict[str, Any]] = []
+        best_hour_idx: Optional[int] = None
+        best_hour_score = (0, 0, 0, 0.0)
+        for h in range(24):
+            hs = hourly_snap[h]
+            sc = hs["sample_count"]
+            avg_on = round(hs["online_sum"] / sc, 2) if sc else 0.0
+            entry = {
+                "hour": h,
+                "label": f"{h:02d}:00",
+                "online_max": hs["max_online_users"],
+                "online_avg": avg_on,
+                "active_cad_max": hs["max_active_cad_users"],
+                "avg_online_users": avg_on,
+                "max_online_users": hs["max_online_users"],
+                "max_active_cad_users": hs["max_active_cad_users"],
+                "cad_ops": hs["cad_ops"],
+                "sample_count": sc,
+            }
+            hourly_profile.append(entry)
+            score = (hs["cad_ops"], hs["max_active_cad_users"], hs["max_online_users"], avg_on)
+            if score > best_hour_score:
+                best_hour_score = score
+                best_hour_idx = h
+
+        busiest_hour = (
+            f"{best_hour_idx:02d}:00-{best_hour_idx + 1:02d}:00"
+            if best_hour_idx is not None
+            else None
+        )
+
+        success_ops = total_v3_renders + total_v3_analyses + total_uploads + total_other_cad_success
+        total_ops = success_ops + total_errors
+        success_rate_pct = round(100.0 * success_ops / total_ops, 2) if total_ops > 0 else 100.0
+
+        usage_summary = {
+            "unique_active_users": len(active_users_all),
+            "total_v3_renders": total_v3_renders,
+            "total_v3_analyses": total_v3_analyses,
+            "total_uploads": total_uploads,
+            "total_errors": total_errors,
+            "watchdog_releases": watchdog_releases,
+            "success_rate_pct": success_rate_pct,
+        }
+
+        daily_usage = [
+            {
+                "date": drec["date"],
+                "renders": drec["renders"],
+                "analyses": drec["analyses"],
+                "uploads": drec["uploads"],
+                "errors": drec["errors"],
+                "unique_users": len(drec["_users"]),
+            }
+            for _, drec in sorted(daily_map.items())
+        ]
+
+        top_users = sorted(
+            (
+                u for u in user_stats.values()
+                if u["cad_ops"] > 0 or u["renders"] > 0 or u["errors"] > 0
+            ),
+            key=lambda u: (-u["cad_ops"], -u["renders"], -u["errors"], u["email"], u["user_id"]),
+        )[:8]
+
+        return {
+            "range": norm_range,
+            "bucket_seconds": bucket_sec,
+            "tz_offset_hours": int(tz_offset_hours),
+            "generated_at": now.isoformat(),
+            "cutoff_at": cutoff.isoformat(),
+            "series": series,
+            "peaks": peaks,
+            "hourly_profile": hourly_profile,
+            "busiest_hour": busiest_hour,
+            "usage_summary": usage_summary,
+            "daily_usage": daily_usage,
+            "top_users": top_users,
+        }

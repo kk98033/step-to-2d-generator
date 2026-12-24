@@ -335,6 +335,11 @@ class RetentionRequest(BaseModel):
     days: int = Field(ge=1, le=3650)
 
 
+class LogRetentionRequest(BaseModel):
+    metrics_retention_days: int = Field(ge=7, le=365)
+    audit_retention_days: int = Field(ge=7, le=1825)
+
+
 class CadConcurrencyRequest(BaseModel):
     analysis_max_concurrency: int = Field(ge=1, le=32)
     annotation_max_concurrency: int = Field(ge=1, le=32)
@@ -1111,6 +1116,30 @@ def admin_set_trash_retention(
     admin: CurrentUser = Depends(require_admin),
 ):
     return {"status": "ok", "days": store.set_trash_retention_days(payload.days, admin.id)}
+
+
+@router.get("/admin/settings/log-retention")
+def admin_get_log_retention(admin: CurrentUser = Depends(require_admin)):
+    return {"status": "ok", **store.log_storage_stats()}
+
+
+@router.put("/admin/settings/log-retention")
+def admin_set_log_retention(
+    payload: LogRetentionRequest,
+    admin: CurrentUser = Depends(require_admin),
+):
+    store.set_log_retention_policy(
+        metrics_retention_days=payload.metrics_retention_days,
+        audit_retention_days=payload.audit_retention_days,
+        actor_user_id=admin.id,
+    )
+    return {"status": "ok", **store.log_storage_stats()}
+
+
+@router.post("/admin/settings/log-retention/cleanup")
+def admin_run_log_retention_cleanup(admin: CurrentUser = Depends(require_admin)):
+    result = store.run_log_retention_cleanup(actor_user_id=admin.id)
+    return {"status": "ok", **result}
 
 
 @router.get("/admin/settings/cad-concurrency")

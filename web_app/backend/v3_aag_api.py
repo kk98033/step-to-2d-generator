@@ -220,6 +220,8 @@ def _build_v3_telemetry_details(
     intent_count: Optional[int] = None,
     dimension_count: Optional[int] = None,
     view_count: Optional[int] = None,
+    hlr_outliers_dropped: Optional[int] = None,
+    scale_bbox_sanity_ok: Optional[bool] = None,
     reference_source_mode: Optional[str] = None,
     matched_drawing: Optional[str] = None,
     operation_id: Optional[str] = None,
@@ -262,6 +264,10 @@ def _build_v3_telemetry_details(
         details["dimension_count"] = _sanitize_int(dimension_count)
     if view_count is not None:
         details["view_count"] = _sanitize_int(view_count)
+    if hlr_outliers_dropped is not None:
+        details["hlr_outliers_dropped"] = _sanitize_int(hlr_outliers_dropped)
+    if scale_bbox_sanity_ok is not None:
+        details["scale_bbox_sanity_ok"] = bool(scale_bbox_sanity_ok)
     if err_clean:
         details["error_or_abort_reason"] = err_clean
     if request_meta:
@@ -326,6 +332,13 @@ def _extract_render_telemetry_meta(
     dim_count = _sanitize_int(aud.get("dimension_count"))
     if dim_count is None:
         dim_count = len(selections)
+    raw_hlr_dropped = aud.get("hlr_outliers_dropped")
+    if isinstance(raw_hlr_dropped, dict):
+        hlr_outliers_dropped: Optional[int] = sum(_sanitize_int(v) or 0 for v in raw_hlr_dropped.values())
+    else:
+        hlr_outliers_dropped = _sanitize_int(raw_hlr_dropped) if raw_hlr_dropped is not None else None
+    raw_scale_ok = aud.get("scale_bbox_sanity_ok")
+    scale_bbox_sanity_ok: Optional[bool] = bool(raw_scale_ok) if isinstance(raw_scale_ok, bool) else None
     return {
         "render_id": (payload or {}).get("render_id"),
         "operation_id": (payload or {}).get("operation_id"),
@@ -333,6 +346,8 @@ def _extract_render_telemetry_meta(
         "dimension_count": dim_count,
         "view_count": len(views) if isinstance(views, (list, tuple)) else None,
         "matched_drawing": params.get("reference_drawing_file"),
+        "hlr_outliers_dropped": hlr_outliers_dropped,
+        "scale_bbox_sanity_ok": scale_bbox_sanity_ok,
     }
 
 
@@ -3060,6 +3075,8 @@ def _run_async_v3_render_job(
                 intent_count=meta.get("intent_count"),
                 dimension_count=meta.get("dimension_count"),
                 view_count=meta.get("view_count"),
+                hlr_outliers_dropped=meta.get("hlr_outliers_dropped"),
+                scale_bbox_sanity_ok=meta.get("scale_bbox_sanity_ok"),
                 reference_source_mode=ref_source_mode,
                 matched_drawing=meta.get("matched_drawing"),
                 operation_id=meta.get("operation_id") or job_id,
@@ -3286,6 +3303,8 @@ def submit_v3_render_job(
                 intent_count=meta.get("intent_count"),
                 dimension_count=meta.get("dimension_count"),
                 view_count=meta.get("view_count"),
+                hlr_outliers_dropped=meta.get("hlr_outliers_dropped"),
+                scale_bbox_sanity_ok=meta.get("scale_bbox_sanity_ok"),
                 reference_source_mode=profile_mode,
                 matched_drawing=meta.get("matched_drawing"),
                 operation_id=meta.get("operation_id") or cache_job_id,
@@ -3428,6 +3447,8 @@ def render_drawing_v3(
                 intent_count=meta.get("intent_count"),
                 dimension_count=meta.get("dimension_count"),
                 view_count=meta.get("view_count"),
+                hlr_outliers_dropped=meta.get("hlr_outliers_dropped"),
+                scale_bbox_sanity_ok=meta.get("scale_bbox_sanity_ok"),
                 reference_source_mode=profile_mode,
                 matched_drawing=meta.get("matched_drawing"),
                 operation_id=meta.get("operation_id") or f"cache-{uuid.uuid4().hex[:8]}",
@@ -3509,6 +3530,8 @@ def render_drawing_v3(
             intent_count=meta.get("intent_count"),
             dimension_count=meta.get("dimension_count"),
             view_count=meta.get("view_count"),
+            hlr_outliers_dropped=meta.get("hlr_outliers_dropped"),
+            scale_bbox_sanity_ok=meta.get("scale_bbox_sanity_ok"),
             reference_source_mode=profile_mode,
             matched_drawing=meta.get("matched_drawing"),
             operation_id=meta.get("operation_id") or op_id,

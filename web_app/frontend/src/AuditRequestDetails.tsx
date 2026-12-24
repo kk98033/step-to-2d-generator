@@ -43,6 +43,8 @@ export const auditActionLabels: Record<string, string> = {
   CAD_JOB_WATCHDOG_RELEASED: '系統定時巡檢自動釋放逾時任務',
   DB_BACKUP_SETTINGS_UPDATED: '更新資料庫自動備份排程設定',
   DB_BACKUP_MANUAL_TRIGGERED: '管理員手動觸發資料庫原子備份',
+  LOG_RETENTION_UPDATED: '更新監控與系統 Log 保留天數',
+  LOG_RETENTION_PRUNED: '手動執行過期監控與系統 Log 清理',
   API_OPERATION: '系統操作', FILE_DOWNLOAD: '下載檔案',
 };
 

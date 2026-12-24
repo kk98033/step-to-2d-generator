@@ -24,6 +24,18 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
   const [logLoading, setLogLoading] = useState(false);
   const [logStatus, setLogStatus] = useState<'all' | 'completed' | 'error'>('all');
   const [retentionDays, setRetentionDays] = useState(30);
+  const [logRetention, setLogRetention] = useState({
+    metrics_retention_days: 30,
+    audit_retention_days: 90,
+    metrics_snapshot_count: 0,
+    metrics_oldest_at: null as string | null,
+    audit_event_count: 0,
+    audit_oldest_at: null as string | null,
+    db_size_mb: null as number | null,
+    auto_cleanup_interval_minutes: 60,
+  });
+  const [logRetentionSaving, setLogRetentionSaving] = useState(false);
+  const [logRetentionCleaning, setLogRetentionCleaning] = useState(false);
   const [cadConcurrency, setCadConcurrency] = useState({
     analysis_max_concurrency: 1,
     annotation_max_concurrency: 1,
@@ -130,6 +142,20 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
     setDomains(options);
     setAccount(value => ({ ...value, email_domain: options.includes(value.email_domain) ? value.email_domain : (options[0] || '') }));
     axios.get(`${API_BASE}/api/admin/backups`).then(res => applyBackupOverview(res.data)).catch(() => {});
+    axios.get(`${API_BASE}/api/admin/settings/log-retention`).then(res => {
+      if (res.data) {
+        setLogRetention({
+          metrics_retention_days: Number(res.data.metrics_retention_days ?? 30),
+          audit_retention_days: Number(res.data.audit_retention_days ?? 90),
+          metrics_snapshot_count: Number(res.data.metrics_snapshot_count ?? 0),
+          metrics_oldest_at: res.data.metrics_oldest_at || null,
+          audit_event_count: Number(res.data.audit_event_count ?? 0),
+          audit_oldest_at: res.data.audit_oldest_at || null,
+          db_size_mb: res.data.db_size_mb != null ? Number(res.data.db_size_mb) : null,
+          auto_cleanup_interval_minutes: Number(res.data.auto_cleanup_interval_minutes ?? 60),
+        });
+      }
+    }).catch(() => {});
   };
 
   useEffect(() => {
@@ -402,6 +428,41 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
     if (!window.confirm(`確定將回收桶保留期限改為 ${retentionDays} 天？`)) return;
     try { await axios.put(`${API_BASE}/api/admin/settings/trash-retention`, { days: retentionDays }); report('回收桶保留期限已更新'); }
     catch (reason) { fail(reason, '設定更新失敗'); }
+  };
+  const saveLogRetention = async () => {
+    const mDays = Math.max(7, Math.min(365, Number(logRetention.metrics_retention_days) || 30));
+    const aDays = Math.max(7, Math.min(1825, Number(logRetention.audit_retention_days) || 90));
+    if (!window.confirm(`確定更新自動清理保留天數？\n\n・長期監控快照：保留 ${mDays} 天\n・系統稽核 Log：保留 ${aDays} 天\n\n背景巡檢每小時自動刪除過期資料。`)) return;
+    setLogRetentionSaving(true);
+    try {
+      const res = await axios.put(`${API_BASE}/api/admin/settings/log-retention`, {
+        metrics_retention_days: mDays,
+        audit_retention_days: aDays,
+      });
+      setLogRetention(prev => ({ ...prev, ...res.data }));
+      report('監控與系統 Log 保留政策已更新');
+    } catch (reason) {
+      fail(reason, 'Log 保留政策更新失敗');
+    } finally {
+      setLogRetentionSaving(false);
+    }
+  };
+  const runLogRetentionCleanupNow = async () => {
+    if (!window.confirm(`確定立即清理過期紀錄？\n\n將刪除超過 ${logRetention.metrics_retention_days} 天的監控快照，以及超過 ${logRetention.audit_retention_days} 天的系統稽核 Log。此操作不可復原。`)) return;
+    setLogRetentionCleaning(true);
+    try {
+      const res = await axios.post(`${API_BASE}/api/admin/settings/log-retention/cleanup`);
+      if (res.data?.storage) {
+        setLogRetention(prev => ({ ...prev, ...res.data.storage }));
+      }
+      const mDel = Number(res.data?.metrics_deleted ?? 0);
+      const aDel = Number(res.data?.audit_deleted ?? 0);
+      report(`清理完成：刪除 ${mDel} 筆監控快照、${aDel} 筆系統稽核 Log`);
+    } catch (reason) {
+      fail(reason, '立即清理過期 Log 失敗');
+    } finally {
+      setLogRetentionCleaning(false);
+    }
   };
   const saveCadConcurrency = async () => {
     const { analysis_max_concurrency, annotation_max_concurrency } = cadConcurrency;
@@ -774,6 +835,79 @@ export default function AdminAccountPage({ section = 'accounts' }: { section?: A
             <button onClick={saveCadConcurrency} style={{ ...buttonStyle, marginTop: 14 }}><Save size={15} />儲存多人容量</button>
           </div>
           <div style={panelStyle}><h3>公司 Email 網域</h3><form onSubmit={addDomain} style={{ display: 'flex', gap: 9, marginBottom: 16 }}><input required placeholder="company.example" value={newDomain} onChange={event => setNewDomain(event.target.value)} style={fieldStyle} /><button style={buttonStyle}><Plus size={15} />新增網域</button></form>{domains.map(domain => <div key={domain} style={rowStyle}>{editingDomain === domain ? <><input value={editedDomain} onChange={event => setEditedDomain(event.target.value)} style={fieldStyle} /><div style={{ display: 'flex', gap: 8 }}><button onClick={() => saveDomain(domain)} style={buttonStyle}><Save size={15} />儲存</button><button onClick={() => setEditingDomain(null)} style={{ ...buttonStyle, background: '#262626', borderColor: '#555' }}><X size={15} />取消</button></div></> : <><strong>@{domain}</strong><div style={{ display: 'flex', gap: 8 }}><button onClick={() => { setEditingDomain(domain); setEditedDomain(domain); }} style={buttonStyle}><Pencil size={15} />修改</button><button onClick={() => deleteDomain(domain)} style={{ ...buttonStyle, background: '#3f1d1d', borderColor: '#7f1d1d' }}><Trash2 size={15} />刪除</button></div></>}</div>)}</div>
+          <div style={panelStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <HardDrive size={18} color="#2563eb" />
+                <h3 style={{ margin: 0 }}>長期監控與系統 Log 自動清理政策</h3>
+              </div>
+              <span style={{ fontSize: 12, color: '#93c5fd', background: '#111827', border: '1px solid #1d4ed8', padding: '3px 9px' }}>
+                背景每 {logRetention.auto_cleanup_interval_minutes} 分鐘自動清理過期紀錄
+              </span>
+            </div>
+            <p style={{ color: '#999', fontSize: 13, lineHeight: 1.6, marginTop: 0 }}>
+              定期刪除超過保留期限的 24/7 背景監控快照與系統稽核紀錄，防止資料庫長期膨脹；清理後會自動以非鎖定方式回收 SQLite WAL 空間，不中斷工程師出圖。
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10, marginBottom: 14 }}>
+              <div style={{ background: '#101010', border: '1px solid #2b2b2b', padding: 11 }}>
+                <div style={{ fontSize: 11, color: '#888' }}>監控趨勢快照筆數</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#e5e5e5', marginTop: 4 }}>{logRetention.metrics_snapshot_count.toLocaleString()} 筆</div>
+                <div style={{ fontSize: 11, color: '#737373', marginTop: 3 }}>最舊：{logRetention.metrics_oldest_at ? localTime(logRetention.metrics_oldest_at) : '尚無紀錄'}</div>
+              </div>
+              <div style={{ background: '#101010', border: '1px solid #2b2b2b', padding: 11 }}>
+                <div style={{ fontSize: 11, color: '#888' }}>系統稽核 Log 筆數</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#e5e5e5', marginTop: 4 }}>{logRetention.audit_event_count.toLocaleString()} 筆</div>
+                <div style={{ fontSize: 11, color: '#737373', marginTop: 3 }}>最舊：{logRetention.audit_oldest_at ? localTime(logRetention.audit_oldest_at) : '尚無紀錄'}</div>
+              </div>
+              <div style={{ background: '#101010', border: '1px solid #2b2b2b', padding: 11 }}>
+                <div style={{ fontSize: 11, color: '#888' }}>帳號與監控資料庫大小</div>
+                <div style={{ fontSize: 18, fontWeight: 700, color: '#34d399', marginTop: 4 }}>{logRetention.db_size_mb != null ? `${logRetention.db_size_mb.toFixed(2)} MB` : '—'}</div>
+                <div style={{ fontSize: 11, color: '#737373', marginTop: 3 }}>30 天快照封頂約 4–6 MB</div>
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, maxWidth: 620 }}>
+              <label style={{ color: '#aaa', fontSize: 12 }}>
+                監控趨勢快照保留天數（7–365，預設 30）
+                <input
+                  type="number"
+                  min={7}
+                  max={365}
+                  value={logRetention.metrics_retention_days}
+                  onChange={event => setLogRetention({ ...logRetention, metrics_retention_days: Number(event.target.value) })}
+                  style={{ ...fieldStyle, marginTop: 7 }}
+                />
+              </label>
+              <label style={{ color: '#aaa', fontSize: 12 }}>
+                系統稽核 Log 保留天數（7–1825，預設 90）
+                <input
+                  type="number"
+                  min={7}
+                  max={1825}
+                  value={logRetention.audit_retention_days}
+                  onChange={event => setLogRetention({ ...logRetention, audit_retention_days: Number(event.target.value) })}
+                  style={{ ...fieldStyle, marginTop: 7 }}
+                />
+              </label>
+            </div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 14 }}>
+              <button
+                type="button"
+                disabled={logRetentionSaving}
+                onClick={saveLogRetention}
+                style={{ ...buttonStyle, opacity: logRetentionSaving ? 0.6 : 1 }}
+              >
+                <Save size={15} />{logRetentionSaving ? '儲存中...' : '儲存清理政策'}
+              </button>
+              <button
+                type="button"
+                disabled={logRetentionCleaning}
+                onClick={runLogRetentionCleanupNow}
+                style={{ ...buttonStyle, background: '#262626', borderColor: '#525252', opacity: logRetentionCleaning ? 0.6 : 1 }}
+              >
+                <Trash2 size={15} />{logRetentionCleaning ? '清理中...' : '立即清理過期紀錄'}
+              </button>
+            </div>
+          </div>
           <div style={{ ...panelStyle, maxWidth: 520 }}><h3>回收桶</h3><label style={{ display: 'block', color: '#aaa', fontSize: 12, marginBottom: 7 }}>保留天數（1–3650）</label><input type="number" min={1} max={3650} value={retentionDays} onChange={event => setRetentionDays(Number(event.target.value))} style={fieldStyle} /><button onClick={saveRetention} style={{ ...buttonStyle, marginTop: 12 }}><Save size={15} />儲存設定</button></div>
         </section>}
       </main>
@@ -1149,7 +1283,19 @@ function SystemLogPanel({ loading, operationLogs: allOperations, auditEvents: al
           {operationLogs.map((item: any) => {
             const isError = item.status === 'error';
             const StatusIcon = isError ? AlertCircle : item.status === 'completed' ? CheckCircle2 : Clock3;
-            return <button key={item.operation_id} onClick={() => onSelect(item.operation_id)} style={{ ...rowStyle, width: '100%', textAlign: 'left', color: '#e5e5e5', cursor: 'pointer', borderColor: selected?.operation_id === item.operation_id ? '#2563eb' : '#303030' }}>
+            return <div
+              key={item.operation_id}
+              role="button"
+              tabIndex={0}
+              onClick={() => onSelect(item.operation_id)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  onSelect(item.operation_id);
+                }
+              }}
+              style={{ ...rowStyle, width: '100%', boxSizing: 'border-box', textAlign: 'left', color: '#e5e5e5', cursor: 'pointer', borderColor: selected?.operation_id === item.operation_id ? '#2563eb' : '#303030' }}
+            >
               <StatusIcon size={18} color={isError ? '#f87171' : item.status === 'completed' ? '#4ade80' : '#fbbf24'} style={{ flexShrink: 0 }} />
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
@@ -1161,8 +1307,33 @@ function SystemLogPanel({ loading, operationLogs: allOperations, auditEvents: al
                 <div style={subStyle}>{item.engineer?.display_name || item.engineer?.email || '未知操作者'} · {localTime(item.created_at)}{item.reference_drawing_file ? ` · 參考圖 ${item.reference_drawing_file}` : ''}</div>
                 <div style={{ ...subStyle, color: isError ? '#fca5a5' : '#888', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.error || item.message || item.operation_id}</div>
               </div>
-              <span style={{ fontSize: 11, color: '#737373', flexShrink: 0 }}>{item.worker_elapsed_seconds ? `${Number(item.worker_elapsed_seconds).toFixed(2)} s` : item.status}</span>
-            </button>;
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                <span style={{ fontSize: 11, color: '#737373' }}>{item.worker_elapsed_seconds ? `${Number(item.worker_elapsed_seconds).toFixed(2)} s` : item.status}</span>
+                {item.operation_id && (
+                  <a
+                    href={`/admin/operations/${encodeURIComponent(item.operation_id)}`}
+                    onClick={(event) => event.stopPropagation()}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '3px 8px',
+                      borderRadius: 4,
+                      background: '#172554',
+                      border: '1px solid #2563eb',
+                      color: '#93c5fd',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      textDecoration: 'none',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <FileText size={12} />
+                    <span>重現檢視</span>
+                  </a>
+                )}
+              </div>
+            </div>;
           })}
         </div>
       </div>

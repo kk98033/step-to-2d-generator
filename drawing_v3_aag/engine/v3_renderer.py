@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import math
 import re
 import shutil
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+logger = logging.getLogger(__name__)
 
 import ezdxf
 from ezdxf import bbox
@@ -612,6 +615,13 @@ def _tag_orthographic_edges_by_solid(
                 s_edges = vp.extract_edges(vc) + vp.extract_edges(ovc)
             except Exception:
                 s_edges = []
+        if s_edges:
+            try:
+                _vd_s, _ur_s, _vu_s = canonical_view_basis(frame, view_name)
+                _, _, _, _org_s = _frame_axes(frame)
+                s_edges = _filter_hlr_edges_by_3d_bbox(s_edges, sol, _ur_s, _vu_s, _org_s)
+            except Exception:
+                pass
         if not s_edges:
             try:
                 ee = TopExp_Explorer(sol, TopAbs_EDGE)
@@ -728,6 +738,452 @@ def _tag_orthographic_edges_by_solid(
     return tagged
 
 
+def _compute_robust_shape_bbox_3d(
+    shape: Any,
+) -> tuple[float, float, float, float, float, float] | None:
+    """Compute a 3D ``(xmin, ymin, zmin, xmax, ymax, zmax)`` B-Rep envelope with stray-fragment immunity.
+
+    Uses the fast ``brepbndlib.AddOptimal`` path for single-solid shapes and clean assemblies.
+    For multi-solid shapes (>= 2 solids), detects tiny stray floating fragments whose volume is
+    ``< 0.05%`` of total solid volume AND whose center lies ``> 3.0x`` the primary-cluster diagonal
+    away from the primary solid cluster, excluding only those detached outliers so a stray
+    construction fragment can never poison the 3D bounding box (while preserving every legitimate
+    small fastener/pin inside normal assembly proximity).
+    """
+    if shape is None:
+        return None
+    try:
+        from OCC.Core.Bnd import Bnd_Box
+        from OCC.Core.BRepBndLib import brepbndlib
+        from OCC.Core.BRepGProp import brepgprop
+        from OCC.Core.GProp import GProp_GProps
+        from OCC.Core.TopAbs import TopAbs_SOLID
+        from OCC.Core.TopExp import TopExp_Explorer
+        from OCC.Core.TopoDS import topods
+
+        def _solid_bbox(shp: Any, *, optimal: bool = True) -> tuple[float, float, float, float, float, float] | None:
+            bb = Bnd_Box()
+            if optimal:
+                try:
+                    brepbndlib.AddOptimal(shp, bb, False, False)
+                except Exception:
+                    brepbndlib.Add(shp, bb)
+            else:
+                brepbndlib.Add(shp, bb)
+            if bb.IsVoid():
+                return None
+            vals = bb.Get()
+            if not all(math.isfinite(float(v)) for v in vals):
+                return None
+            return (float(vals[0]), float(vals[1]), float(vals[2]), float(vals[3]), float(vals[4]), float(vals[5]))
+
+        solids: list[Any] = []
+        sexp = TopExp_Explorer(shape, TopAbs_SOLID)
+        while sexp.More():
+            solids.append(topods.Solid(sexp.Current()))
+            sexp.Next()
+
+        if len(solids) >= 2:
+            use_opt_scan = len(solids) <= 32
+            recs: list[tuple[Any, float, tuple[float, float, float, float, float, float]]] = []
+            total_vol = 0.0
+            for sol in solids:
+                sbb = _solid_bbox(sol, optimal=use_opt_scan)
+                if sbb is None:
+                    continue
+                vol = 0.0
+                try:
+                    props = GProp_GProps()
+                    brepgprop.VolumeProperties(sol, props)
+                    v_raw = abs(float(props.Mass()))
+                    if math.isfinite(v_raw):
+                        vol = v_raw
+                except Exception:
+                    vol = 0.0
+                recs.append((sol, vol, sbb))
+                total_vol += vol
+
+            if len(recs) >= 2 and total_vol > 0.0:
+                vol_thresh = 0.0005 * total_vol
+                substantial = [r for r in recs if r[1] >= vol_thresh]
+                tiny = [r for r in recs if r[1] < vol_thresh]
+                if substantial and tiny:
+                    px0 = min(r[2][0] for r in substantial)
+                    py0 = min(r[2][1] for r in substantial)
+                    pz0 = min(r[2][2] for r in substantial)
+                    px1 = max(r[2][3] for r in substantial)
+                    py1 = max(r[2][4] for r in substantial)
+                    pz1 = max(r[2][5] for r in substantial)
+                    p_diag = math.sqrt((px1 - px0) ** 2 + (py1 - py0) ** 2 + (pz1 - pz0) ** 2)
+                    dist_thresh = 3.0 * max(p_diag, 1.0)
+
+                    kept_recs = list(substantial)
+                    dropped_stray = 0
+                    for r in tiny:
+                        sx0, sy0, sz0, sx1, sy1, sz1 = r[2]
+                        cx, cy, cz = 0.5 * (sx0 + sx1), 0.5 * (sy0 + sy1), 0.5 * (sz0 + sz1)
+                        dx = max(px0 - cx, 0.0, cx - px1)
+                        dy = max(py0 - cy, 0.0, cy - py1)
+                        dz = max(pz0 - cz, 0.0, cz - pz1)
+                        dist_cluster = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        if dist_cluster > dist_thresh:
+                            dropped_stray += 1
+                        else:
+                            kept_recs.append(r)
+
+                    if dropped_stray > 0 and kept_recs:
+                        logger.warning(
+                            "3D-BBox stray fragment guard excluded %d tiny detached solid(s) "
+                            "(primary_diag=%.2f mm, dist_thresh=%.2f mm).",
+                            dropped_stray,
+                            p_diag,
+                            dist_thresh,
+                        )
+                        if not use_opt_scan:
+                            tight_boxes = [_solid_bbox(r[0], optimal=True) or r[2] for r in kept_recs]
+                        else:
+                            tight_boxes = [r[2] for r in kept_recs]
+                        return (
+                            min(b[0] for b in tight_boxes),
+                            min(b[1] for b in tight_boxes),
+                            min(b[2] for b in tight_boxes),
+                            max(b[3] for b in tight_boxes),
+                            max(b[4] for b in tight_boxes),
+                            max(b[5] for b in tight_boxes),
+                        )
+
+        return _solid_bbox(shape, optimal=True)
+    except Exception:
+        return None
+
+
+def _project_shape_bbox_2d(
+    shape: Any,
+    uright: Sequence[float],
+    vup: Sequence[float],
+    origin: Sequence[float],
+) -> tuple[float, float, float, float] | None:
+    """Project the 8 corners of a robust 3D B-Rep ``Bnd_Box`` onto a 2D view basis ``(uright, vup)``."""
+    try:
+        bb3 = _compute_robust_shape_bbox_3d(shape)
+        if bb3 is None:
+            return None
+        xmin, ymin, zmin, xmax, ymax, zmax = bb3
+        ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
+        ux, uy, uz = float(uright[0]), float(uright[1]), float(uright[2])
+        vx, vy, vz = float(vup[0]), float(vup[1]), float(vup[2])
+        if not all(math.isfinite(val) for val in (ox, oy, oz, ux, uy, uz, vx, vy, vz)):
+            return None
+        us: list[float] = []
+        vs: list[float] = []
+        for cx in (xmin, xmax):
+            for cy in (ymin, ymax):
+                for cz in (zmin, zmax):
+                    dx, dy, dz = cx - ox, cy - oy, cz - oz
+                    us.append(dx * ux + dy * uy + dz * uz)
+                    vs.append(dx * vx + dy * vy + dz * vz)
+        return (min(us), min(vs), max(us), max(vs))
+    except Exception:
+        return None
+
+
+def _filter_hlr_edges_by_3d_bbox(
+    edges: Sequence[dict[str, Any]],
+    shape: Any,
+    uright: Sequence[float],
+    vup: Sequence[float],
+    origin: Sequence[float],
+    *,
+    bbox_2d: tuple[float, float, float, float] | None = None,
+    return_dropped: bool = False,
+) -> Any:
+    """Universal 3D-BBox HLR outlier guard.
+
+    OpenCASCADE's ``HLRBRep_Algo`` can occasionally emit numerically exploding B-Spline
+    curves (e.g. 14,000+ mm spikes on edge-on thin bent surfaces) that blow up a view's
+    bounding box and collapse the entire A3 sheet scale to 1:89. Because no genuine
+    orthographic projection of a 3D solid can geometrically lie outside its own projected
+    3D ``Bnd_Box``, discard any HLR edge whose sampled points fall outside the projected
+    envelope (plus generous safety padding) or contain non-finite coordinates.
+    """
+    if not edges:
+        return ([], 0) if return_dropped else []
+
+    def _pt_finite(pt: Any) -> tuple[float, float] | None:
+        try:
+            x, y = float(pt[0]), float(pt[1])
+            if math.isfinite(x) and math.isfinite(y):
+                return (x, y)
+        except Exception:
+            pass
+        return None
+
+    env = bbox_2d if bbox_2d is not None else _project_shape_bbox_2d(shape, uright, vup, origin)
+    has_env = env is not None and len(env) == 4 and all(math.isfinite(float(v)) for v in env)
+    if has_env:
+        u0, v0, u1, v1 = float(env[0]), float(env[1]), float(env[2]), float(env[3])
+        span = max(u1 - u0, v1 - v0, 1.0)
+        pad = max(8.0, 0.08 * span)
+        u_lo, u_hi = u0 - pad, u1 + pad
+        v_lo, v_hi = v0 - pad, v1 + pad
+    else:
+        span = 0.0
+        pad = 0.0
+        u_lo = v_lo = -float("inf")
+        u_hi = v_hi = float("inf")
+
+    def _pt_ok(pt: Any) -> bool:
+        xy = _pt_finite(pt)
+        if xy is None:
+            return False
+        if not has_env:
+            return True
+        return (u_lo <= xy[0] <= u_hi) and (v_lo <= xy[1] <= v_hi)
+
+    def _radius_finite(e_dict: Mapping[str, Any]) -> tuple[bool, float]:
+        if "radius" not in e_dict or e_dict.get("radius") is None:
+            return (True, 0.0)
+        try:
+            r_val = float(e_dict["radius"])
+            return (math.isfinite(r_val) and r_val >= 0.0, r_val)
+        except Exception:
+            return (False, 0.0)
+
+    kept: list[dict[str, Any]] = []
+    for e in edges:
+        if not isinstance(e, Mapping):
+            continue
+        et = e.get("type")
+        if et == "line":
+            p1, p2 = e.get("p1"), e.get("p2")
+            if p1 is not None and p2 is not None and _pt_ok(p1) and _pt_ok(p2):
+                kept.append(e)
+            continue
+        pts = e.get("points")
+        if et in ("circle", "arc"):
+            r_ok, r_val = _radius_finite(e)
+            if not r_ok:
+                continue
+            center = e.get("center")
+            if center is not None and _pt_finite(center) is None:
+                continue
+            if pts and len(pts) >= 2:
+                # For arcs, center of curvature may lie far outside the part; check actual arc points!
+                if all(_pt_ok(p) for p in pts):
+                    kept.append(e)
+                continue
+            if center is not None and _pt_ok(center) and (not has_env or r_val <= (span * 0.65 + pad)):
+                kept.append(e)
+            continue
+        if pts and len(pts) >= 2:
+            if not all(_pt_ok(p) for p in pts):
+                continue
+            # Also verify any auxiliary coordinate fields on polyline/spline dicts are finite
+            extra_ok = True
+            for k_pt in ("p1", "p2", "center"):
+                if e.get(k_pt) is not None and _pt_finite(e[k_pt]) is None:
+                    extra_ok = False
+                    break
+            if extra_ok:
+                kept.append(e)
+            continue
+
+        # Strict fallback for any unrecognized edge dict: validate every coordinate field
+        # (reject non-finite or out-of-envelope coordinates instead of blindly keeping!)
+        r_ok, _ = _radius_finite(e)
+        if not r_ok:
+            continue
+        unrec_ok = True
+        for k_pt in ("p1", "p2", "center"):
+            if e.get(k_pt) is not None and not _pt_ok(e[k_pt]):
+                unrec_ok = False
+                break
+        if unrec_ok and pts is not None:
+            try:
+                if not all(_pt_ok(p) for p in pts):
+                    unrec_ok = False
+            except Exception:
+                unrec_ok = False
+        if unrec_ok:
+            kept.append(e)
+
+    dropped = len(edges) - len(kept)
+    if return_dropped:
+        return kept, dropped
+    return kept
+
+
+def _compute_edges_bbox_finite(
+    edges: Sequence[dict[str, Any]],
+) -> tuple[float, float, float, float] | None:
+    """Compute a strictly finite 2D bounding box across lines, polylines/splines, and circles/arcs."""
+    xs: list[float] = []
+    ys: list[float] = []
+
+    def _add_pt(pt: Any) -> None:
+        try:
+            x, y = float(pt[0]), float(pt[1])
+            if math.isfinite(x) and math.isfinite(y):
+                xs.append(x)
+                ys.append(y)
+        except Exception:
+            pass
+
+    for e in edges:
+        if not isinstance(e, Mapping):
+            continue
+        et = e.get("type")
+        if et == "line":
+            if e.get("p1") is not None:
+                _add_pt(e["p1"])
+            if e.get("p2") is not None:
+                _add_pt(e["p2"])
+        elif e.get("points"):
+            for p in e["points"]:
+                _add_pt(p)
+        elif et in ("circle", "arc") and e.get("center") is not None:
+            try:
+                cx, cy = float(e["center"][0]), float(e["center"][1])
+                r = max(0.0, float(e.get("radius") or 0.0))
+                if math.isfinite(cx) and math.isfinite(cy) and math.isfinite(r):
+                    xs.extend((cx - r, cx + r))
+                    ys.extend((cy - r, cy + r))
+            except Exception:
+                pass
+    if not xs or not ys:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _enforce_projected_views_3d_envelope(
+    projected: dict[str, dict[str, Any]],
+    shape: Any,
+    frame: Mapping[str, Any],
+) -> int:
+    """Layer-2 pre-layout & pre-surface-zone view BBox sanity guard.
+
+    Inspects every projected orthographic view (and any custom-basis view carrying its
+    own ``basis``) against its true 3D projected B-Rep envelope. Whenever a view's bbox is
+    non-finite or exceeds ``1.45 * max(true_w, true_h, 1.0) + 25.0``, re-filters both
+    ``visible`` and ``hidden`` edges through ``_filter_hlr_edges_by_3d_bbox``, recomputes
+    ``bbox`` and ``size``, logs a warning, and increments ``hlr_outliers_dropped``.
+    """
+    from .view_alignment import CANONICAL_ORTHO_VIEWS
+
+    total_newly_dropped = 0
+    _, _, _, default_origin = _frame_axes(frame)
+
+    for vn, vd in list((projected or {}).items()):
+        if not isinstance(vd, dict):
+            continue
+        vn_l = str(vn).strip().lower()
+        uright: Sequence[float] | None = None
+        vup: Sequence[float] | None = None
+        origin: Sequence[float] = default_origin
+        if vn_l in CANONICAL_ORTHO_VIEWS:
+            _vd_v, uright, vup = canonical_view_basis(frame, vn_l)
+        elif isinstance(vd.get("basis"), Mapping):
+            b_map = vd["basis"]
+            if b_map.get("uright") is not None and b_map.get("vup") is not None:
+                uright = b_map["uright"]
+                vup = b_map["vup"]
+                if b_map.get("origin") is not None:
+                    origin = b_map["origin"]
+
+        bb = vd.get("bbox")
+        bb_finite = (
+            isinstance(bb, (tuple, list))
+            and len(bb) == 4
+            and all(math.isfinite(float(x)) for x in bb)
+        )
+        cur_w = (float(bb[2]) - float(bb[0])) if bb_finite else float("inf")
+        cur_h = (float(bb[3]) - float(bb[1])) if bb_finite else float("inf")
+
+        if uright is None or vup is None:
+            if not bb_finite:
+                re_bb = _compute_edges_bbox_finite(list(vd.get("visible") or ()) + list(vd.get("hidden") or ()))
+                new_bb = re_bb if re_bb is not None else (0.0, 0.0, 0.01, 0.01)
+                vd["bbox"] = new_bb
+                vd["size"] = (max(new_bb[2] - new_bb[0], 0.01), max(new_bb[3] - new_bb[1], 0.01))
+                logger.warning("Layer-2 view envelope guard repaired non-finite bbox on view '%s'.", vn)
+            continue
+
+        env = _project_shape_bbox_2d(shape, uright, vup, origin)
+        if env is None:
+            if not bb_finite:
+                re_bb = _compute_edges_bbox_finite(list(vd.get("visible") or ()) + list(vd.get("hidden") or ()))
+                new_bb = re_bb if re_bb is not None else (0.0, 0.0, 0.01, 0.01)
+                vd["bbox"] = new_bb
+                vd["size"] = (max(new_bb[2] - new_bb[0], 0.01), max(new_bb[3] - new_bb[1], 0.01))
+                logger.warning("Layer-2 view envelope guard repaired non-finite bbox on view '%s' (no 3D env).", vn)
+            continue
+
+        true_w = max(float(env[2]) - float(env[0]), 0.0)
+        true_h = max(float(env[3]) - float(env[1]), 0.0)
+        limit = 1.45 * max(true_w, true_h, 1.0) + 25.0
+
+        needs_guard = (
+            (not bb_finite)
+            or cur_w < 0.0
+            or cur_h < 0.0
+            or cur_w > limit
+            or cur_h > limit
+        )
+        if not needs_guard:
+            continue
+
+        vis_raw = list(vd.get("visible") or ())
+        hid_raw = list(vd.get("hidden") or ())
+        vis_clean, d_vis = _filter_hlr_edges_by_3d_bbox(
+            vis_raw, shape, uright, vup, origin, bbox_2d=env, return_dropped=True
+        )
+        hid_clean, d_hid = _filter_hlr_edges_by_3d_bbox(
+            hid_raw, shape, uright, vup, origin, bbox_2d=env, return_dropped=True
+        )
+        newly_dropped = int(d_vis) + int(d_hid)
+        vd["visible"] = vis_clean
+        vd["hidden"] = hid_clean
+        vd["hlr_outliers_dropped"] = int(vd.get("hlr_outliers_dropped") or 0) + newly_dropped
+        total_newly_dropped += newly_dropped
+
+        all_clean = vis_clean + hid_clean
+        re_bb = _compute_edges_bbox_finite(all_clean)
+        if re_bb is not None:
+            rw = re_bb[2] - re_bb[0]
+            rh = re_bb[3] - re_bb[1]
+            if rw <= limit and rh <= limit:
+                new_bb = re_bb
+            else:
+                new_bb = (
+                    max(re_bb[0], env[0]),
+                    max(re_bb[1], env[1]),
+                    min(re_bb[2], env[2]),
+                    min(re_bb[3], env[3]),
+                )
+                if new_bb[2] <= new_bb[0] or new_bb[3] <= new_bb[1]:
+                    new_bb = env
+        else:
+            new_bb = env
+
+        vd["bbox"] = new_bb
+        vd["size"] = (max(new_bb[2] - new_bb[0], 0.01), max(new_bb[3] - new_bb[1], 0.01))
+        logger.warning(
+            "Layer-2 view envelope guard clamped view '%s' from (%.2f x %.2f) to (%.2f x %.2f) "
+            "[3D env %.2f x %.2f, limit %.2f, dropped %d outlier edge(s)].",
+            vn,
+            cur_w if math.isfinite(cur_w) else -1.0,
+            cur_h if math.isfinite(cur_h) else -1.0,
+            vd["size"][0],
+            vd["size"][1],
+            true_w,
+            true_h,
+            limit,
+            newly_dropped,
+        )
+
+    return total_newly_dropped
+
+
 class V3ViewProjector(ViewProjector):
     """6-face ISO/CNS third-angle canonical HLR projector driven by ``view_alignment.canonical_view_basis``."""
 
@@ -840,6 +1296,17 @@ class V3ViewProjector(ViewProjector):
                     if rg1_edges:
                         vis_edges = vis_edges + self._filter_smooth_tangent_edges(rg1_edges, vis_edges)
                 hid_edges = self.extract_edges(hid_c) + self.extract_edges(oh_c)
+                # Universal 3D-BBox HLR outlier guard (prevents 14,000mm HLR B-Spline spikes from collapsing sheet scale)
+                _vd_g, _ur_g, _vu_g = canonical_view_basis(self.canonical_frame, vn)
+                _, _, _, _org_g = _frame_axes(self.canonical_frame)
+                _env_g = _project_shape_bbox_2d(shape, _ur_g, _vu_g, _org_g)
+                vis_edges, _drop_vis = _filter_hlr_edges_by_3d_bbox(
+                    vis_edges, shape, _ur_g, _vu_g, _org_g, bbox_2d=_env_g, return_dropped=True
+                )
+                hid_edges, _drop_hid = _filter_hlr_edges_by_3d_bbox(
+                    hid_edges, shape, _ur_g, _vu_g, _org_g, bbox_2d=_env_g, return_dropped=True
+                )
+                _dropped_total = int(_drop_vis) + int(_drop_hid)
                 if 2 <= len(solids) <= 24 and vis_edges:
                     vis_edges = _tag_orthographic_edges_by_solid(self, solids, vn, vis_edges)
                 all_edges = vis_edges + hid_edges
@@ -849,6 +1316,7 @@ class V3ViewProjector(ViewProjector):
                     "hidden": hid_edges,
                     "bbox": (x0, y0, x1, y1),
                     "size": (max(x1 - x0, 0.01), max(y1 - y0, 0.01)),
+                    "hlr_outliers_dropped": _dropped_total,
                 }
             except Exception:
                 results[vn] = {
@@ -856,6 +1324,7 @@ class V3ViewProjector(ViewProjector):
                     "hidden": [],
                     "bbox": (0.0, 0.0, 0.01, 0.01),
                     "size": (0.01, 0.01),
+                    "hlr_outliers_dropped": 0,
                 }
         return results
 
@@ -2393,14 +2862,16 @@ def _project_views_safe(
         # Fallback 1: OpenCASCADE HLRBRep_PolyAlgo (triangulated HLR) using exact canonical gp_Ax2
         vis_edges: list[dict[str, Any]] = []
         hid_edges: list[dict[str, Any]] = []
+        dropped_fb = int(vd.get("hlr_outliers_dropped") or 0)
+        vdir, uright, vup = canonical_view_basis(frame, vn)
+        _, _, _, origin = _frame_axes(frame)
+        env_fb = _project_shape_bbox_2d(shape, uright, vup, origin)
         try:
             from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
             from OCC.Core.HLRAlgo import HLRAlgo_Projector
             from OCC.Core.HLRBRep import HLRBRep_PolyAlgo, HLRBRep_PolyHLRToShape
             from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
 
-            vdir, uright, _vup = canonical_view_basis(frame, vn)
-            _, _, _, origin = _frame_axes(frame)
             ax2 = gp_Ax2(gp_Pnt(*origin), gp_Dir(*vdir), gp_Dir(*uright))
             mesh = BRepMesh_IncrementalMesh(shape, 0.25, False, 0.5, True)
             mesh.Perform()
@@ -2416,11 +2887,41 @@ def _project_views_safe(
             for comp in (hlr2s.HCompound(), hlr2s.OutLineHCompound()):
                 if comp is not None and not comp.IsNull():
                     hid_edges.extend(vp.extract_edges(comp))
+            # OpenCASCADE HLRBRep_PolyAlgo projects relative to world (0,0,0), ignoring gp_Ax2 translation `origin`.
+            # Shift PolyHLR coordinates by (-dot(origin, uright), -dot(origin, vup)) for 0.000 mm identity.
+            dx_o = -_dot(origin, uright)
+            dy_o = -_dot(origin, vup)
+            if (abs(dx_o) > 1e-6 or abs(dy_o) > 1e-6) and (vis_edges or hid_edges):
+                def _shift_poly_edges(elist: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                    shifted: list[dict[str, Any]] = []
+                    for e_item in elist:
+                        ec = dict(e_item)
+                        if ec.get("p1") and ec.get("p2"):
+                            ec["p1"] = (float(ec["p1"][0]) + dx_o, float(ec["p1"][1]) + dy_o)
+                            ec["p2"] = (float(ec["p2"][0]) + dx_o, float(ec["p2"][1]) + dy_o)
+                        if ec.get("center"):
+                            ec["center"] = (float(ec["center"][0]) + dx_o, float(ec["center"][1]) + dy_o)
+                        if ec.get("points"):
+                            ec["points"] = [(float(p[0]) + dx_o, float(p[1]) + dy_o) for p in ec["points"]]
+                        shifted.append(ec)
+                    return shifted
+                vis_edges = _shift_poly_edges(vis_edges)
+                hid_edges = _shift_poly_edges(hid_edges)
+            if vis_edges or hid_edges:
+                vis_edges, _d_pv = _filter_hlr_edges_by_3d_bbox(
+                    vis_edges, shape, uright, vup, origin, bbox_2d=env_fb, return_dropped=True
+                )
+                hid_edges, _d_ph = _filter_hlr_edges_by_3d_bbox(
+                    hid_edges, shape, uright, vup, origin, bbox_2d=env_fb, return_dropped=True
+                )
+                dropped_fb += int(_d_pv) + int(_d_ph)
         except Exception:
             vis_edges = []
+            hid_edges = []
 
         # Fallback 2: direct 2D B-Rep edge orthographic projection if even PolyHLR returned nothing
         if len(vis_edges) < 2:
+            fb2_edges: list[dict[str, Any]] = []
             try:
                 from OCC.Core.BRepAdaptor import BRepAdaptor_Curve
                 from OCC.Core.TopAbs import TopAbs_EDGE
@@ -2442,11 +2943,17 @@ def _project_views_safe(
                             p = c.Value(t)
                             pts2d.append(_project_point_6((p.X(), p.Y(), p.Z()), vn, frame))
                         if len(pts2d) >= 2:
-                            vis_edges.append({"type": "spline", "points": pts2d})
+                            fb2_edges.append({"type": "spline", "points": pts2d})
                     except Exception:
                         continue
             except Exception:
                 pass
+            if fb2_edges:
+                fb2_edges, _d_fb2 = _filter_hlr_edges_by_3d_bbox(
+                    fb2_edges, shape, uright, vup, origin, bbox_2d=env_fb, return_dropped=True
+                )
+                dropped_fb += int(_d_fb2)
+                vis_edges = fb2_edges
 
         if vis_edges:
             solids_fb = _extract_sorted_solids(shape)
@@ -2460,7 +2967,10 @@ def _project_views_safe(
                 "bbox": (x0, y0, x1, y1),
                 "size": (max(x1 - x0, 0.01), max(y1 - y0, 0.01)),
                 "projection_mode": "poly_hlr_fallback",
+                "hlr_outliers_dropped": int(dropped_fb),
             }
+        elif vn in projected and isinstance(projected[vn], dict):
+            projected[vn]["hlr_outliers_dropped"] = int(dropped_fb)
     return projected
 
 
@@ -7035,6 +7545,8 @@ def render_v3_drawing(
         view_names=list(active_views),
         include_smooth_tangents=use_smooth_tangents,
     )
+    # Layer 2: Pre-layout & pre-surface-zone view BBox sanity guard
+    _enforce_projected_views_3d_envelope(projected, shape, active_frame)
     # V5.9 Phase 4: Collect verified 3D blind holes / counterbores for VISIBLE_BLIND_HOLE cyan-blue layer routing
     blind_holes_3d = _collect_blind_holes_3d(aag, cylinders, intents_by_id)
 
@@ -7326,6 +7838,9 @@ def render_v3_drawing(
         for tv in _resolve_selection_target_views(sel, intent):
             if tv in dims_per_view:
                 dims_per_view[tv] += 1
+
+    # Layer 2: Re-verify all projected views (including auxiliary) right before layout / paper_scale / surface_zones
+    _enforce_projected_views_3d_envelope(projected, shape, active_frame)
 
     # Estimate scale using part size + compact exterior dimension envelope
     est_boxes: list[tuple[float, float]] = []
@@ -9762,6 +10277,24 @@ def render_v3_drawing(
             sox, soy = view_offsets["section"]
             for sb in (section_view_data.get("unhatched_shaft_bboxes") or ()):
                 shifted_shaft_boxes.append((sb[0] + sox, sb[1] + soy, sb[2] + sox, sb[3] + soy))
+        _robust_bb3 = _compute_robust_shape_bbox_3d(shape)
+        if _robust_bb3 is not None:
+            _part_3d_extent: tuple[float, float, float] | None = (
+                max(0.0, _robust_bb3[3] - _robust_bb3[0]),
+                max(0.0, _robust_bb3[4] - _robust_bb3[1]),
+                max(0.0, _robust_bb3[5] - _robust_bb3[2]),
+            )
+        elif aag.size and len(aag.size) == 3:
+            _part_3d_extent = (abs(float(aag.size[0])), abs(float(aag.size[1])), abs(float(aag.size[2])))
+        else:
+            _part_3d_extent = None
+        total_hlr_outliers_dropped = sum(
+            int((vd_i or {}).get("hlr_outliers_dropped") or 0) for vd_i in projected.values()
+        )
+        if isinstance(iso_view_data, Mapping):
+            total_hlr_outliers_dropped += int(iso_view_data.get("hlr_outliers_dropped") or 0)
+        if isinstance(section_view_data, Mapping):
+            total_hlr_outliers_dropped += int(section_view_data.get("hlr_outliers_dropped") or 0)
         final_audit = audit_v3_dxf(
             final_dxf,
             view_part_bboxes=view_part_bboxes,
@@ -9769,6 +10302,8 @@ def render_v3_drawing(
             expect_centerlines=expect_center,
             expect_circles=(total_circle_arcs > 0),
             unhatched_shaft_bboxes=shifted_shaft_boxes,
+            part_3d_extent=_part_3d_extent,
+            hlr_outliers_dropped=total_hlr_outliers_dropped,
         )
         try:
             export_autocad_modelspace_sheet_dxf(
@@ -9849,6 +10384,7 @@ def render_v3_drawing(
         "views": rendered_views,
         "paper_scale": paper_scale,
         "paper_scale_label": format_standard_scale(paper_scale),
+        "hlr_outliers_dropped": int(final_audit.get("hlr_outliers_dropped") or 0),
         "files": files_dict,
         "audit": final_audit,
         "view_part_bboxes": {k: list(v) for k, v in final_view_boxes.items()},
