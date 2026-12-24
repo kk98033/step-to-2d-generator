@@ -85,50 +85,87 @@ def _draw_cpk_symbol_badge(
     part_bbox: tuple[float, float, float, float] | None = None,
     future_ext_coords: Mapping[str, Sequence[tuple[float, float]]] | None = None,
     typo_scale: float = 1.0,
+    require_collision_free: bool = False,
+    balloon_color_scheme: str = "dual",
+    extra_avoid_boxes: Sequence[tuple[float, float, float, float]] = (),
+    raw_text_box: tuple[float, float, float, float] | None = None,
 ) -> list[Any]:
-    """Draw a crisp vector CPK hexagon (<A>/<01>) or FAI circle ((B)/(02)) adjacent to a dimension text,
-    strictly avoiding part_bbox, ALL occupied annotation boxes, ALL segments, and pending extension lines."""
+    """Draw a Forcecon-authentic CPK elongated beveled capsule (<01>) or FAI circle ((01)) adjacent to a
+    dimension text, strictly avoiding part_bbox, ALL occupied annotation boxes, ALL segments, and pending ext lines."""
     parsed = _parse_cpk_symbol(cpk_symbol, is_critical_cpk=is_critical_cpk)
     if parsed is None or text_box is None:
         return []
     kind, inner = parsed
     inv_s = 1.0 / max(paper_scale, 0.05)
     ts_b = max(0.72, min(1.0, float(typo_scale)))
-    r = (1.80 if len(inner) <= 1 else 2.10) * ts_b * inv_s
-    x0, y0, x1, y1 = text_box[0] - 0.85 * inv_s, text_box[1] - 0.25 * inv_s, text_box[2] + 0.85 * inv_s, text_box[3] + 0.25 * inv_s
+    scheme_norm = str(balloon_color_scheme or "dual").strip().lower()
+    target_layer = "CPK_SYMBOL" if (kind == "HEX" or scheme_norm == "yellow") else "FAI_BALLOON"
+
+    # V5.9.1 Forcecon-Authentic Geometry:
+    # - FAI (XX): crisp larger circle (r = 1.85/2.05/2.25 * ts_b * inv_s, text_h = 0.84 * r)
+    # - CPK <XX>: 6-pt elongated beveled hexagon/capsule (width:height ≈ 1.67:1, rx=2.40, ry=1.44, sx=0.56*rx)
+    if kind == "CIRCLE":
+        r = (1.85 if len(inner) <= 1 else (2.05 if len(inner) == 2 else 2.25)) * ts_b * inv_s
+        hx = r
+        hy = r
+        sx = 0.0
+    else:
+        rx = (2.40 if len(inner) <= 2 else 2.75) * ts_b * inv_s
+        ry = 1.44 * ts_b * inv_s
+        sx = 0.56 * rx
+        hx = rx
+        hy = ry
+
+    pad_x = 1.15 * inv_s
+    pad_y = 0.35 * inv_s
+    x0 = text_box[0] - pad_x
+    y0 = text_box[1] - pad_y
+    x1 = text_box[2] + pad_x
+    y1 = text_box[3] + pad_y
     cx_t = 0.5 * (x0 + x1)
     cy_t = 0.5 * (y0 + y1)
 
-    from .quality_audit import _segments_intersect_box
+    from .quality_audit import _box_distance, _segments_intersect_box
 
-    # V5.5 Strict Inline CPK Attachment: align CPK hexagons (<01>..) & FAI circles ((01)..)
-    # inline along the owning text axis (top/bottom FIRST for vertical rotated text, left/right FIRST
-    # for horizontal text) with compact 0.9–3.8 mm gap so balloons stay tidy and never widen side rails!
+    # V5.9.1 Forcecon Preferred Inline Attachment Order:
+    # - Horizontal text: LEFT inline FIRST, then RIGHT inline, then TOP, then BOTTOM, then diagonals
+    # - Vertical rotated text: BOTTOM inline FIRST, then TOP inline, then LEFT/RIGHT, then diagonals
     _is_vert_tb = (y1 - y0) > (x1 - x0) * 1.15
     candidates: list[tuple[float, float, float]] = []
-    for gap_mm in (0.9, 1.5, 2.2, 3.0, 3.8):
+    gap_steps = (1.35, 1.85, 2.45, 3.15, 4.00, 5.00, 6.20)
+    span_x = max(x1 - x0, 1.0 * inv_s)
+    span_y = max(y1 - y0, 1.0 * inv_s)
+    for gap_mm in gap_steps:
         g = gap_mm * inv_s
         if _is_vert_tb:
             candidates.extend([
-                (cx_t, y1 + r + g, gap_mm),
-                (cx_t, y0 - r - g, gap_mm),
-                (x1 + r + g, cy_t, gap_mm + 0.35),
-                (x0 - r - g, cy_t, gap_mm + 0.35),
-                (x1 + r + g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
-                (x0 - r - g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
-                (x1 + r + g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
-                (x0 - r - g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+                (cx_t, y0 - hy - g, gap_mm),
+                (cx_t, y1 + hy + g, gap_mm + 0.15),
+                (x0 - hx - g, cy_t, gap_mm + 0.35),
+                (x1 + hx + g, cy_t, gap_mm + 0.40),
+                (x0 - hx - g, y0 - hy * 0.45 - g * 0.25, gap_mm + 0.6),
+                (x1 + hx + g, y0 - hy * 0.45 - g * 0.25, gap_mm + 0.6),
+                (x0 - hx - g, y1 + hy * 0.45 + g * 0.25, gap_mm + 0.6),
+                (x1 + hx + g, y1 + hy * 0.45 + g * 0.25, gap_mm + 0.6),
+                (x0 - hx - g, cy_t - 0.35 * span_y, gap_mm + 0.8),
+                (x0 - hx - g, cy_t + 0.35 * span_y, gap_mm + 0.8),
+                (x1 + hx + g, cy_t - 0.35 * span_y, gap_mm + 0.8),
+                (x1 + hx + g, cy_t + 0.35 * span_y, gap_mm + 0.8),
             ])
         else:
             candidates.extend([
-                (x1 + r + g, cy_t, gap_mm),
-                (x0 - r - g, cy_t, gap_mm),
-                (cx_t, y1 + r + g, gap_mm + 0.35),
-                (cx_t, y0 - r - g, gap_mm + 0.35),
-                (x1 + r + g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
-                (x0 - r - g, y1 + r * 0.55 + g * 0.30, gap_mm + 0.6),
-                (x1 + r + g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
-                (x0 - r - g, y0 - r * 0.55 - g * 0.30, gap_mm + 0.6),
+                (x0 - hx - g, cy_t, gap_mm),
+                (x1 + hx + g, cy_t, gap_mm + 0.15),
+                (cx_t, y1 + hy + g, gap_mm + 0.35),
+                (cx_t, y0 - hy - g, gap_mm + 0.40),
+                (x0 - hx - g, y1 + hy * 0.45 + g * 0.25, gap_mm + 0.6),
+                (x1 + hx + g, y1 + hy * 0.45 + g * 0.25, gap_mm + 0.6),
+                (x0 - hx - g, y0 - hy * 0.45 - g * 0.25, gap_mm + 0.6),
+                (x1 + hx + g, y0 - hy * 0.45 - g * 0.25, gap_mm + 0.6),
+                (cx_t - 0.35 * span_x, y1 + hy + g, gap_mm + 0.8),
+                (cx_t + 0.35 * span_x, y1 + hy + g, gap_mm + 0.8),
+                (cx_t - 0.35 * span_x, y0 - hy - g, gap_mm + 0.8),
+                (cx_t + 0.35 * span_x, y0 - hy - g, gap_mm + 0.8),
             ])
 
     # Flatten future extension-line coordinates for soft/hard avoidance
@@ -142,15 +179,28 @@ def _draw_cpk_symbol_badge(
             for f_item in future_ext_coords.get(sk, ()):
                 fut_y_coords.append(float(f_item[0]))
 
+    all_avoid_boxes: list[tuple[float, float, float, float]] = list(occupied_text_boxes)
+    if extra_avoid_boxes:
+        all_avoid_boxes.extend(extra_avoid_boxes)
+
     chosen_center = (candidates[0][0], candidates[0][1])
-    chosen_box = (chosen_center[0] - r, chosen_center[1] - r, chosen_center[0] + r, chosen_center[1] + r)
+    chosen_box = (chosen_center[0] - hx, chosen_center[1] - hy, chosen_center[0] + hx, chosen_center[1] + hy)
     best_pen = 1e18
-    seg_pad = 0.85 * inv_s
+    best_clean = False
+    seg_pad = 0.72 * inv_s
+    box_pad = 0.68 * inv_s
+    eff_ps = max(paper_scale, 0.05)
     for idx_c, (bcx, bcy, gap_est_mm) in enumerate(candidates):
-        bbox_c = (bcx - r, bcy - r, bcx + r, bcy + r)
-        seg_box = (bcx - r - seg_pad, bcy - r - seg_pad, bcx + r + seg_pad, bcy + r + seg_pad)
-        on_body = 0 if (part_bbox is None or _is_box_clear_of_part(bbox_c, part_bbox, inv_s, pad_mm=2.0)) else 1
-        ov_cnt = sum(1 for ob in occupied_text_boxes if _boxes_overlap(bbox_c, ob, pad=0.8 * inv_s))
+        bbox_c = (bcx - hx, bcy - hy, bcx + hx, bcy + hy)
+        # Gate 5 guard: never drift > 10.5 mm paper-space from owning dim text box (nor > 11.2 mm from raw ezdxf bbox)!
+        dist_own_mm = _box_distance(bbox_c, text_box) * eff_ps
+        if dist_own_mm > 10.5:
+            continue
+        if raw_text_box is not None and (_box_distance(bbox_c, raw_text_box) * eff_ps) > 11.2:
+            continue
+        seg_box = (bcx - hx - seg_pad, bcy - hy - seg_pad, bcx + hx + seg_pad, bcy + hy + seg_pad)
+        on_body = 0 if (part_bbox is None or _is_box_clear_of_part(bbox_c, part_bbox, inv_s, pad_mm=1.8)) else 1
+        ov_cnt = sum(1 for ob in all_avoid_boxes if _boxes_overlap(bbox_c, ob, pad=box_pad))
         seg_cnt = sum(1 for s0, s1 in occupied_dim_segments if _segments_intersect_box(s0, s1, seg_box))
         fut_cnt = 0
         if part_bbox is not None:
@@ -158,35 +208,45 @@ def _draw_cpk_symbol_badge(
                 fut_cnt += sum(1 for fx in fut_x_coords if bbox_c[0] - 0.55 * inv_s <= fx <= bbox_c[2] + 0.55 * inv_s)
             if bcx > part_bbox[2] or bcx < part_bbox[0]:
                 fut_cnt += sum(1 for fy in fut_y_coords if bbox_c[1] - 0.55 * inv_s <= fy <= bbox_c[3] + 0.55 * inv_s)
-        far_pen = 6e4 if gap_est_mm > 3.2 else 0.0
+        far_pen = 6e4 if gap_est_mm > 4.2 else 0.0
         pen = on_body * 1e7 + ov_cnt * 1e6 + seg_cnt * 8e5 + far_pen + fut_cnt * 4e4 + gap_est_mm * 120.0 + idx_c * 2.0
+        is_clean = (on_body == 0 and ov_cnt == 0 and seg_cnt == 0 and fut_cnt == 0)
         if pen < best_pen:
             best_pen = pen
             chosen_center = (bcx, bcy)
             chosen_box = bbox_c
-        if on_body == 0 and ov_cnt == 0 and seg_cnt == 0 and fut_cnt == 0 and gap_est_mm <= 2.5:
+            best_clean = is_clean
+        if is_clean and gap_est_mm <= 2.45:
             break
+
+    if require_collision_free and not best_clean:
+        return []
 
     bcx, bcy = chosen_center
     created: list[Any] = []
     if kind == "HEX":
         hex_pts = [
-            (bcx + r * math.cos(math.radians(a)), bcy + r * math.sin(math.radians(a)))
-            for a in (0.0, 60.0, 120.0, 180.0, 240.0, 300.0)
+            (bcx - hx, bcy),
+            (bcx - sx, bcy + hy),
+            (bcx + sx, bcy + hy),
+            (bcx + hx, bcy),
+            (bcx + sx, bcy - hy),
+            (bcx - sx, bcy - hy),
         ]
-        created.append(msp.add_lwpolyline(hex_pts, close=True, dxfattribs={"layer": "CPK_SYMBOL"}))
+        created.append(msp.add_lwpolyline(hex_pts, close=True, dxfattribs={"layer": target_layer}))
+        th = (1.65 if len(inner) <= 2 else 1.40) * ts_b * inv_s
     else:
-        created.append(msp.add_circle((bcx, bcy), radius=r, dxfattribs={"layer": "CPK_SYMBOL"}))
+        created.append(msp.add_circle((bcx, bcy), radius=hx, dxfattribs={"layer": target_layer}))
+        th = 0.84 * hx
 
-    th = (1.60 if len(inner) <= 1 else 1.38) * inv_s
     tw_est = len(inner) * th * 0.62
     created.append(
         msp.add_text(
             inner,
             dxfattribs={
-                "insert": (bcx - 0.5 * tw_est, bcy - 0.45 * th),
+                "insert": (bcx - 0.5 * tw_est, bcy - 0.46 * th),
                 "height": th,
-                "layer": "CPK_SYMBOL",
+                "layer": target_layer,
             },
         )
     )
@@ -2926,6 +2986,922 @@ def draw_surface_zones_overlay(
             _emit_zone_callout(last_bb, str(z["label"]), lyr)
 
     return added
+
+
+# ==============================================================================
+# V5.9 DEMO-1A Sequential FAI/CPK Balloons, DEMO-1B Assembly BOM Item Balloons,
+# UX-3 A3 PaperSpace Dimension Hotspots & Interactive 2D Edges, and
+# Phase 4 Blind-Hole Visual Layer Routing
+# ==============================================================================
+
+def _segments_intersect_seg(
+    a0: tuple[float, float],
+    a1: tuple[float, float],
+    b0: tuple[float, float],
+    b1: tuple[float, float],
+    eps: float = 1e-6,
+) -> bool:
+    """Return True if closed 2D segments ``a0-a1`` and ``b0-b1`` intersect or touch."""
+    ax0, ay0 = float(a0[0]), float(a0[1])
+    ax1, ay1 = float(a1[0]), float(a1[1])
+    bx0, by0 = float(b0[0]), float(b0[1])
+    bx1, by1 = float(b1[0]), float(b1[1])
+    if (
+        max(ax0, ax1) < min(bx0, bx1) - eps
+        or max(bx0, bx1) < min(ax0, ax1) - eps
+        or max(ay0, ay1) < min(by0, by1) - eps
+        or max(by0, by1) < min(ay0, ay1) - eps
+    ):
+        return False
+
+    def _orient(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> float:
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def _on_seg(p: tuple[float, float], q: tuple[float, float], r: tuple[float, float]) -> bool:
+        return (
+            min(p[0], r[0]) - eps <= q[0] <= max(p[0], r[0]) + eps
+            and min(p[1], r[1]) - eps <= q[1] <= max(p[1], r[1]) + eps
+        )
+
+    pa, pb, pc, pd = (ax0, ay0), (ax1, ay1), (bx0, by0), (bx1, by1)
+    o1 = _orient(pa, pb, pc)
+    o2 = _orient(pa, pb, pd)
+    o3 = _orient(pc, pd, pa)
+    o4 = _orient(pc, pd, pb)
+    if ((o1 > eps and o2 < -eps) or (o1 < -eps and o2 > eps)) and (
+        (o3 > eps and o4 < -eps) or (o3 < -eps and o4 > eps)
+    ):
+        return True
+    if abs(o1) <= eps and _on_seg(pa, pc, pb):
+        return True
+    if abs(o2) <= eps and _on_seg(pa, pd, pb):
+        return True
+    if abs(o3) <= eps and _on_seg(pc, pa, pd):
+        return True
+    if abs(o4) <= eps and _on_seg(pc, pb, pd):
+        return True
+    return False
+
+
+def _place_view_sequential_balloons(
+    msp: Any,
+    pending_dims: Sequence[dict[str, Any]],
+    *,
+    balloon_mode: str,
+    paper_scale: float,
+    occupied_text_boxes: list[tuple[float, float, float, float]],
+    occupied_dim_segments: Sequence[tuple[tuple[float, float], tuple[float, float]]],
+    part_bbox: tuple[float, float, float, float] | None,
+    ent_list_v: list[Any],
+    typo_scale: float,
+    used_balloon_nums: set[int],
+    seq_balloon_state: dict[str, int],
+    fai_balloon_table: list[dict[str, Any]],
+    balloon_color_scheme: str = "dual",
+    balloon_numbering_mode: str = "dual",
+) -> int:
+    """Place Forcecon-authentic CPK capsules (<01>..<K>) and FAI circles ((01)..(N)) AFTER all
+    dimensions & callouts in a view, sorted in clockwise perimeter reading order with strict
+    continuous numbering (ZERO orphan reference numbers, ZERO 14-Gate regressions)."""
+    if balloon_mode == "off" or not pending_dims:
+        return 0
+
+    eff_num_mode = (
+        "unified"
+        if str(balloon_numbering_mode or "dual").strip().lower() == "unified"
+        else "dual"
+    )
+    eff_color_scheme = (
+        "yellow"
+        if str(balloon_color_scheme or "dual").strip().lower() == "yellow"
+        else "dual"
+    )
+
+    valid_recs = [rec for rec in pending_dims if rec.get("dim_tbox") is not None]
+    if not valid_recs:
+        return 0
+
+    # Compute view center for clockwise perimeter reading order (12 o'clock clockwise: Top L->R -> Right T->B -> Bottom R->L -> Left B->T)
+    if part_bbox is not None:
+        pcx = 0.5 * (float(part_bbox[0]) + float(part_bbox[2]))
+        pcy = 0.5 * (float(part_bbox[1]) + float(part_bbox[3]))
+    else:
+        pcx = sum(0.5 * (r["dim_tbox"][0] + r["dim_tbox"][2]) for r in valid_recs) / len(valid_recs)
+        pcy = sum(0.5 * (r["dim_tbox"][1] + r["dim_tbox"][3]) for r in valid_recs) / len(valid_recs)
+
+    def _cw_sort_key(rec: dict[str, Any]) -> tuple[float, float, str]:
+        tb = rec["dim_tbox"]
+        cx = 0.5 * (float(tb[0]) + float(tb[2]))
+        cy = 0.5 * (float(tb[1]) + float(tb[3]))
+        theta = math.atan2(cy - pcy, cx - pcx)
+        cw_deg = (90.0 - math.degrees(theta)) % 360.0
+        dist_r = math.hypot(cx - pcx, cy - pcy)
+        return (cw_deg, dist_r, str(rec.get("intent_id") or ""))
+
+    ordered_recs = sorted(valid_recs, key=_cw_sort_key)
+
+    # All expanded analytical dim_tboxes in this view so balloons NEVER touch any neighbor's stacked tolerance!
+    all_dim_tboxes: list[tuple[float, float, float, float]] = [
+        tuple(float(v) for v in r["dim_tbox"]) for r in ordered_recs if r.get("dim_tbox") is not None
+    ]
+
+    placed = 0
+    for rec in ordered_recs:
+        explicit_sym = rec.get("explicit_cpk_sym")
+        is_ref_dim = bool(rec.get("is_ref_dim"))
+        parsed_exp = _parse_cpk_symbol(explicit_sym, is_critical_cpk=False) if explicit_sym else None
+        is_cpk_dim = bool(
+            (parsed_exp is not None and parsed_exp[0] == "HEX")
+            or (bool(rec.get("is_crit_cpk")) and not (parsed_exp is not None and parsed_exp[0] == "CIRCLE"))
+        )
+        dim_tbox = rec.get("dim_tbox")
+        raw_dim_tbox = rec.get("raw_dim_tbox")
+        if dim_tbox is None:
+            continue
+
+        if balloon_mode == "cpk_only":
+            if not is_cpk_dim:
+                continue
+        elif balloon_mode == "all_sequential":
+            # Reference dims are ALWAYS skipped unless explicitly marked critical CPK
+            if is_ref_dim and not is_cpk_dim:
+                continue
+        else:
+            continue
+
+        shape_kind = "HEX" if is_cpk_dim else "CIRCLE"
+        if eff_num_mode == "dual":
+            if shape_kind == "HEX":
+                counter_key = "cpk_next"
+                num_val = max(1, int(seq_balloon_state.get(counter_key, 1)))
+                balloon_no = f"{num_val:02d}"
+                sym_str = f"<{balloon_no}>"
+            else:
+                counter_key = "fai_next"
+                num_val = max(1, int(seq_balloon_state.get(counter_key, 1)))
+                balloon_no = f"{num_val:02d}"
+                sym_str = f"({balloon_no})"
+        else:
+            counter_key = "unified_next"
+            num_val = max(1, int(seq_balloon_state.get(counter_key, 1)))
+            balloon_no = f"{num_val:02d}"
+            sym_str = f"<{balloon_no}>" if shape_kind == "HEX" else f"({balloon_no})"
+
+        require_free = not is_cpk_dim
+
+        badge_ents = _draw_cpk_symbol_badge(
+            msp,
+            dim_tbox,
+            sym_str,
+            is_critical_cpk=(shape_kind == "HEX"),
+            paper_scale=paper_scale,
+            occupied_text_boxes=occupied_text_boxes,
+            occupied_dim_segments=occupied_dim_segments,
+            part_bbox=part_bbox,
+            future_ext_coords=None,
+            typo_scale=typo_scale,
+            require_collision_free=require_free,
+            balloon_color_scheme=eff_color_scheme,
+            extra_avoid_boxes=all_dim_tboxes,
+            raw_text_box=raw_dim_tbox,
+        )
+        if not badge_ents:
+            continue
+
+        seq_balloon_state[counter_key] = num_val + 1
+        used_balloon_nums.add(num_val)
+        ent_list_v.extend(badge_ents)
+        hs_ref = rec.get("hotspot_ref")
+        if isinstance(hs_ref, dict):
+            hs_ref["balloon_symbol"] = sym_str
+        fai_balloon_table.append({
+            "balloon_no": balloon_no,
+            "symbol": sym_str,
+            "shape": shape_kind,
+            "category": "CPK" if shape_kind == "HEX" else "FAI",
+            "numbering_mode": eff_num_mode,
+            "view": str(rec.get("view") or ""),
+            "intent_id": str(rec.get("intent_id") or ""),
+            "name": str(rec.get("name") or ""),
+            "nominal_value": round(float(rec.get("nominal_value") or 0.0), 3),
+            "tolerance_str": str(rec.get("tolerance_str") or ""),
+            "is_critical_cpk": bool(shape_kind == "HEX"),
+        })
+        placed += 1
+    return placed
+
+
+def _collect_blind_holes_3d(
+    aag: BRepAAG | None,
+    cylinders: Sequence[LogicalCylinder] | None,
+    intents_by_id: Mapping[str, Mapping[str, Any]] | None,
+) -> list[tuple[tuple[float, float, float], tuple[float, float, float], float]]:
+    """Dynamically identify verified 3D blind holes & counterbores from AAG cylinders and intents."""
+    blind_list: list[tuple[tuple[float, float, float], tuple[float, float, float], float]] = []
+
+    def _add_unique(c3: Sequence[float], ax3: Sequence[float], r_val: float) -> None:
+        if r_val < 0.35:
+            return
+        au = _unit((float(ax3[0]), float(ax3[1]), float(ax3[2])))
+        pt = (float(c3[0]), float(c3[1]), float(c3[2]))
+        for ec, eax, er in blind_list:
+            if abs(er - r_val) <= max(0.18, 0.04 * r_val) and abs(_dot(au, eax)) >= 0.94:
+                dv = (pt[0] - ec[0], pt[1] - ec[1], pt[2] - ec[2])
+                proj = _dot(dv, eax)
+                perp_sq = max(0.0, dv[0] ** 2 + dv[1] ** 2 + dv[2] ** 2 - proj * proj)
+                if math.sqrt(perp_sq) <= max(0.30, 0.06 * r_val):
+                    return
+        blind_list.append((pt, au, float(r_val)))
+
+    # 1. Inspect AAG concave closed cylinders via universal B-Rep bottom-cap depth classifier
+    if aag is not None and cylinders:
+        try:
+            from .primitive_extractors import _classify_hole_station_depth_and_tap
+        except Exception:
+            _classify_hole_station_depth_and_tap = None
+        for cyl in cylinders:
+            if not cyl.is_concave or cyl.radius < 0.40 or cyl.total_angular_span_deg < 270.0:
+                continue
+            if _classify_hole_station_depth_and_tap is not None:
+                try:
+                    dmeta = _classify_hole_station_depth_and_tap(aag, cyl)
+                    if bool(dmeta.get("is_blind")):
+                        _add_unique(cyl.center, cyl.axis_dir, float(cyl.radius))
+                except Exception:
+                    pass
+
+    # 2. Inspect analysis intents explicitly tagged is_blind / BLIND_HOLE / COUNTERBORE
+    if aag is not None and intents_by_id:
+        for it in intents_by_id.values():
+            role_u = str(it.get("measurement_role") or "").upper()
+            depth_u = str(it.get("hole_depth_type") or "").upper()
+            is_blind_it = (
+                bool(it.get("is_blind"))
+                or "BLIND_HOLE" in role_u
+                or "COUNTERBORE" in role_u
+                or depth_u == "BLIND"
+            )
+            if not is_blind_it:
+                continue
+            for fid in (it.get("face_ids") or ()):
+                fn = aag.faces.get(str(fid))
+                if fn is None or fn.surface_type != "CYLINDER":
+                    continue
+                if fn.axis_origin is None or fn.axis_dir is None or fn.radius is None:
+                    continue
+                _add_unique(fn.axis_origin, fn.axis_dir, float(fn.radius))
+    return blind_list
+
+
+def _tag_blind_hole_edges_for_view(
+    vis_edges: Sequence[dict[str, Any]],
+    view_name: str,
+    blind_holes_3d: Sequence[tuple[tuple[float, float, float], tuple[float, float, float], float]],
+    canonical_frame: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Route projected visible circles/arcs belonging to verified blind holes / counterbores
+    onto the ``VISIBLE_BLIND_HOLE`` layer while leaving through-holes on ``VISIBLE``."""
+    if not vis_edges or not blind_holes_3d:
+        return list(vis_edges)
+    vnorm = tuple(float(x) for x in _view_basis_6(view_name, canonical_frame)["normal"])
+    projected_blinds: list[tuple[float, float, float]] = []
+    for c3, ax3, r3 in blind_holes_3d:
+        if abs(_dot(ax3, vnorm)) < 0.90:
+            continue
+        p2 = _project_point_6(c3, view_name, canonical_frame)
+        projected_blinds.append((float(p2[0]), float(p2[1]), float(r3)))
+    if not projected_blinds:
+        return list(vis_edges)
+
+    out_edges: list[dict[str, Any]] = []
+    for edge in vis_edges:
+        if edge.get("type") == "circle" and edge.get("center"):
+            cx, cy = float(edge["center"][0]), float(edge["center"][1])
+            r_e = float(edge.get("radius") or 0.0)
+            matched = False
+            for bcx, bcy, br in projected_blinds:
+                if abs(r_e - br) <= max(0.22, 0.045 * br) and math.hypot(cx - bcx, cy - bcy) <= max(0.35, 0.05 * br):
+                    matched = True
+                    break
+            if matched:
+                ec = dict(edge)
+                ec["layer"] = "VISIBLE_BLIND_HOLE"
+                out_edges.append(ec)
+                continue
+        out_edges.append(edge)
+    return out_edges
+
+
+def _draw_assembly_bom_balloons(
+    msp: Any,
+    primary_view: str,
+    vis_edges: Sequence[dict[str, Any]],
+    ox: float,
+    oy: float,
+    part_bbox: tuple[float, float, float, float],
+    occupied_boxes: list[tuple[float, float, float, float]],
+    occupied_segs: list[tuple[tuple[float, float], tuple[float, float]]],
+    ent_list_v: list[Any],
+    *,
+    paper_scale: float,
+    aag: BRepAAG | None = None,
+    canonical_frame: Mapping[str, Any] | None = None,
+    solid_names: Any = None,
+    max_items: int = 16,
+) -> list[dict[str, Any]]:
+    """Render clean BOM Item Balloons (r = 2.4 mm * inv_s) on ``BOM_BALLOON`` layer for multi-solid
+    assemblies (>= 2 distinct visible solids), avoiding part_bbox and all occupied annotations."""
+    from .quality_audit import _segments_intersect_box
+
+    solid_count_aag = int(getattr(aag, "solid_count", 0) or 0) if aag is not None else 0
+    inv_s = 1.0 / max(paper_scale, 0.05)
+
+    # 1. Group HLR visible edge points by solid_index (if tagged)
+    hlr_by_solid: dict[int, list[tuple[float, float]]] = {}
+    for edge in vis_edges:
+        sidx_raw = edge.get("solid_index")
+        if sidx_raw is None:
+            continue
+        sidx = int(sidx_raw)
+        et = edge.get("type")
+        pts_acc = hlr_by_solid.setdefault(sidx, [])
+        if et == "line" and edge.get("p1") and edge.get("p2"):
+            p1, p2 = edge["p1"], edge["p2"]
+            pts_acc.append((float(p1[0]) + ox, float(p1[1]) + oy))
+            pts_acc.append((0.5 * (float(p1[0]) + float(p2[0])) + ox, 0.5 * (float(p1[1]) + float(p2[1])) + oy))
+            pts_acc.append((float(p2[0]) + ox, float(p2[1]) + oy))
+        elif et == "circle" and edge.get("center"):
+            cx_c, cy_c = float(edge["center"][0]) + ox, float(edge["center"][1]) + oy
+            r_c = float(edge.get("radius") or 0.0)
+            pts_c = edge.get("points") or ()
+            if pts_c:
+                for pt in pts_c[:: max(1, len(pts_c) // 4)]:
+                    pts_acc.append((float(pt[0]) + ox, float(pt[1]) + oy))
+            elif r_c > 0.1:
+                pts_acc.extend([(cx_c + r_c, cy_c), (cx_c - r_c, cy_c), (cx_c, cy_c + r_c), (cx_c, cy_c - r_c)])
+        elif edge.get("points"):
+            pts_s = edge["points"]
+            for pt in pts_s[:: max(1, len(pts_s) // 4)]:
+                pts_acc.append((float(pt[0]) + ox, float(pt[1]) + oy))
+
+    # Build normalized candidate solid entries: list of (solid_idx, area_2d, bbox_2d, candidate_anchors)
+    solid_entries: list[tuple[int, float, tuple[float, float, float, float], list[tuple[float, float]]]] = []
+
+    if len(hlr_by_solid) >= 2:
+        for sidx, pts in hlr_by_solid.items():
+            if len(pts) < 2:
+                continue
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            sb = (min(xs), min(ys), max(xs), max(ys))
+            w_s = sb[2] - sb[0]
+            h_s = sb[3] - sb[1]
+            area_s = w_s * h_s
+            if max(w_s, h_s) < 1.5 or area_s < 2.5:
+                continue
+            cx_s = sum(xs) / len(xs)
+            cy_s = sum(ys) / len(ys)
+            # Build safe anchor points: centroid plus interior-nudged points on visible silhouette
+            cands_a: list[tuple[float, float]] = []
+            # Pick visible edge points closest to centroid and along quadrants nudged slightly inward
+            pts_sorted = sorted(pts, key=lambda p: math.hypot(p[0] - cx_s, p[1] - cy_s))
+            if pts_sorted:
+                nearest_p = pts_sorted[0]
+                if math.hypot(nearest_p[0] - cx_s, nearest_p[1] - cy_s) <= 0.25 * max(w_s, h_s):
+                    cands_a.append((cx_s, cy_s))
+                for pt_k in pts_sorted[: min(12, len(pts_sorted))]:
+                    # Nudge 15% toward centroid so anchor dot sits strictly on/inside the solid
+                    ax_k = pt_k[0] + 0.15 * (cx_s - pt_k[0])
+                    ay_k = pt_k[1] + 0.15 * (cy_s - pt_k[1])
+                    if all(math.hypot(ax_k - ex, ay_k - ey) > 1.5 for ex, ey in cands_a):
+                        cands_a.append((ax_k, ay_k))
+            if not cands_a:
+                cands_a.append((cx_s, cy_s))
+            solid_entries.append((sidx, area_s, sb, cands_a))
+    elif solid_count_aag >= 2 and aag is not None:
+        # Fallback for >24-solid assemblies (e.g. 50-fin thermal modules): group aag.faces by solid_index
+        vnorm = tuple(float(x) for x in _view_basis_6(primary_view, canonical_frame)["normal"])
+        faces_by_solid: dict[int, list[Any]] = {}
+        for fn in aag.faces.values():
+            faces_by_solid.setdefault(int(fn.solid_index), []).append(fn)
+        raw_aag_entries: list[tuple[int, float, float, float, float, tuple[float, float, float, float], list[tuple[float, float]]]] = []
+        for sidx, flist in faces_by_solid.items():
+            pts_2d: list[tuple[float, float]] = []
+            front_anchors: list[tuple[float, float, float, float]] = []  # (depth_z, area, px, py)
+            for fn in flist:
+                b0, b1 = fn.bbox_min, fn.bbox_max
+                for cx_b in (b0[0], b1[0]):
+                    for cy_b in (b0[1], b1[1]):
+                        for cz_b in (b0[2], b1[2]):
+                            p2 = _project_point_6((cx_b, cy_b, cz_b), primary_view, canonical_frame)
+                            pts_2d.append((float(p2[0]) + ox, float(p2[1]) + oy))
+                c2 = _project_point_6(fn.center, primary_view, canonical_frame)
+                z_d = _dot(fn.center, vnorm)
+                ndot = _dot(fn.outward_normal, vnorm) if fn.outward_normal else 0.0
+                if ndot > 0.10 or fn.surface_type in ("CYLINDER", "CONE", "TORUS"):
+                    front_anchors.append((z_d, float(fn.area), float(c2[0]) + ox, float(c2[1]) + oy))
+            if not pts_2d:
+                continue
+            xs = [p[0] for p in pts_2d]
+            ys = [p[1] for p in pts_2d]
+            sb = (min(xs), min(ys), max(xs), max(ys))
+            w_s = sb[2] - sb[0]
+            h_s = sb[3] - sb[1]
+            area_s = w_s * h_s
+            if max(w_s, h_s) < 2.0 or area_s < 4.0:
+                continue
+            front_anchors.sort(key=lambda t: (round(t[0], 1), t[1]), reverse=True)
+            cands_a: list[tuple[float, float]] = []
+            for _z, _ar, ax_f, ay_f in front_anchors[:10]:
+                if all(math.hypot(ax_f - ex, ay_f - ey) > 1.5 for ex, ey in cands_a):
+                    cands_a.append((ax_f, ay_f))
+            if not cands_a:
+                cands_a.append((0.5 * (sb[0] + sb[2]), 0.5 * (sb[1] + sb[3])))
+            vol_s = float(getattr(aag, "solid_volumes", {}).get(sidx, 0.0) or 0.0)
+            raw_aag_entries.append((sidx, area_s, w_s, h_s, vol_s, sb, cands_a))
+
+        # Collapse identical periodic fin arrays (same w/h/vol within 6%) to 1 representative fin solid
+        raw_aag_entries.sort(key=lambda item: item[1], reverse=True)
+        seen_periodic_sigs: dict[tuple[int, int, int], int] = {}
+        for sidx, area_s, w_s, h_s, vol_s, sb, cands_a in raw_aag_entries:
+            sig = (int(round(w_s / 1.5)), int(round(h_s / 1.5)), int(round(vol_s / max(50.0, vol_s * 0.06))))
+            is_thin_fin = min(w_s, h_s) <= 2.5 and max(w_s, h_s) >= 12.0
+            if is_thin_fin:
+                cnt_sig = seen_periodic_sigs.get(sig, 0)
+                if cnt_sig >= 1:
+                    continue
+                seen_periodic_sigs[sig] = cnt_sig + 1
+            solid_entries.append((sidx, area_s, sb, cands_a))
+
+    if len(solid_entries) < 2:
+        return []
+
+    # Sort descending by projected 2D area and cap cleanly to max_items (16)
+    solid_entries.sort(key=lambda item: item[1], reverse=True)
+    solid_entries = solid_entries[: max(2, int(max_items))]
+
+    def _resolve_solid_name(sidx: int, item_no: int) -> str:
+        if isinstance(solid_names, Mapping):
+            for k in (sidx, str(sidx), sidx + 1, str(sidx + 1), sidx - 1, str(sidx - 1)):
+                val = solid_names.get(k)
+                if val and str(val).strip():
+                    return str(val).strip()
+        elif isinstance(solid_names, (list, tuple)):
+            for idx_k in (sidx, sidx - 1, item_no - 1):
+                if 0 <= idx_k < len(solid_names) and str(solid_names[idx_k]).strip():
+                    return str(solid_names[idx_k]).strip()
+        return f"Part {item_no}"
+
+    pcx_v = 0.5 * (part_bbox[0] + part_bbox[2])
+    pcy_v = 0.5 * (part_bbox[1] + part_bbox[3])
+    r_bom = 2.4 * inv_s
+    dot_r = 0.48 * inv_s
+    bom_table: list[dict[str, Any]] = []
+    used_anchors: list[tuple[float, float]] = []
+    bom_leader_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+    # Compute current view annotation halo bounds so BOM balloons sit cleanly outside dims/callouts
+    hx0, hy0, hx1, hy1 = part_bbox
+    for ob in occupied_boxes:
+        hx0 = min(hx0, ob[0])
+        hy0 = min(hy0, ob[1])
+        hx1 = max(hx1, ob[2])
+        hy1 = max(hy1, ob[3])
+
+    for sidx, _area_s, sb, cands_a in solid_entries:
+        item_no = len(bom_table) + 1
+        # Pick anchor strictly inside/on solid, well separated from prior BOM anchors
+        anchor_pt = cands_a[0]
+        for ca in cands_a:
+            if all(math.hypot(ca[0] - ua[0], ca[1] - ua[1]) >= 3.2 * inv_s for ua in used_anchors):
+                anchor_pt = ca
+                break
+        ax, ay = anchor_pt
+
+        # Preferred outward direction from view center through anchor
+        dx_out = ax - pcx_v
+        dy_out = ay - pcy_v
+        if math.hypot(dx_out, dy_out) < 1e-3:
+            dx_out, dy_out = 1.0, 1.0
+        base_ang_deg = math.degrees(math.atan2(dy_out, dx_out))
+
+        best_cand: tuple[float, float, tuple[float, float, float, float], tuple[float, float]] | None = None
+        best_pen = 1e18
+        seg_pad = 0.70 * inv_s
+        box_pad = 0.85 * inv_s
+        ldr_pad = 0.55 * inv_s
+
+        # Search radial directions outward beyond part_bbox & annotation halo
+        angle_offsets = (0.0, 18.0, -18.0, 36.0, -36.0, 55.0, -55.0, 75.0, -75.0, 100.0, -100.0, 130.0, -130.0, 160.0, -160.0)
+        for ang_off in angle_offsets:
+            ang_rad = math.radians(base_ang_deg + ang_off)
+            ux, uy = math.cos(ang_rad), math.sin(ang_rad)
+            exit_part = _ray_exit_dist_box((ax, ay), ux, uy, part_bbox)
+            exit_halo = _ray_exit_dist_box((ax, ay), ux, uy, (hx0, hy0, hx1, hy1))
+            base_exit = max(exit_part, 0.0)
+            step_dists = [
+                base_exit + r_bom + 4.5 * inv_s,
+                base_exit + r_bom + 8.5 * inv_s,
+                max(exit_halo, base_exit) + r_bom + 3.2 * inv_s,
+                max(exit_halo, base_exit) + r_bom + 7.5 * inv_s,
+                max(exit_halo, base_exit) + r_bom + 12.5 * inv_s,
+            ]
+            for dist_m in step_dists:
+                bx = ax + ux * dist_m
+                by = ay + uy * dist_m
+                bbox_b = (bx - r_bom, by - r_bom, bx + r_bom, by + r_bom)
+                if not _is_box_clear_of_part(bbox_b, part_bbox, inv_s, pad_mm=2.2):
+                    continue
+                if any(_boxes_overlap(bbox_b, ob, pad=box_pad) for ob in occupied_boxes):
+                    continue
+                seg_box_b = (bx - r_bom - seg_pad, by - r_bom - seg_pad, bx + r_bom + seg_pad, by + r_bom + seg_pad)
+                if any(_segments_intersect_box(s0, s1, seg_box_b) for s0, s1 in occupied_segs):
+                    continue
+                # Leader stops strictly at circle rim
+                rim_pt = (bx - ux * r_bom, by - uy * r_bom)
+                # V5.9.1: Reject candidate BOM leader intersecting ANY existing BOM leader!
+                if any(_segments_intersect_seg((ax, ay), rim_pt, ls0, ls1) for ls0, ls1 in bom_leader_segs):
+                    continue
+                # Leader must NEVER slice through any existing dimension/section/callout/balloon text box!
+                ldr_box_hits = sum(
+                    1
+                    for ob in occupied_boxes
+                    if _segments_intersect_box(
+                        (ax, ay),
+                        rim_pt,
+                        (ob[0] - ldr_pad, ob[1] - ldr_pad, ob[2] + ldr_pad, ob[3] + ldr_pad),
+                    )
+                )
+                if ldr_box_hits > 0:
+                    continue
+                ldr_len_mm = math.hypot(rim_pt[0] - ax, rim_pt[1] - ay) * max(paper_scale, 0.05)
+                pen = abs(ang_off) * 1.5 + ldr_len_mm * 2.2
+                if pen < best_pen:
+                    best_pen = pen
+                    best_cand = (bx, by, bbox_b, rim_pt)
+            if best_cand is not None and best_pen < 35.0:
+                break
+
+        if best_cand is None:
+            continue
+
+        bx, by, bbox_b, rim_pt = best_cand
+        created: list[Any] = []
+        # Small filled anchor dot at (ax, ay) using crisp 4-pt DXF SOLID diamond + enclosing dot circle
+        created.append(
+            msp.add_solid(
+                [(ax - dot_r, ay), (ax, ay + dot_r), (ax + dot_r, ay), (ax, ay - dot_r)],
+                dxfattribs={"layer": "BOM_BALLOON"},
+            )
+        )
+        created.append(msp.add_circle((ax, ay), radius=dot_r, dxfattribs={"layer": "BOM_BALLOON"}))
+        # Leader line from anchor dot to balloon rim
+        created.append(msp.add_line((ax, ay), rim_pt, dxfattribs={"layer": "BOM_BALLOON"}))
+        # Circular Item Balloon (r = 2.4 mm * inv_s)
+        created.append(msp.add_circle((bx, by), radius=r_bom, dxfattribs={"layer": "BOM_BALLOON"}))
+        lbl = str(item_no)
+        th_b = (2.10 if len(lbl) <= 1 else 1.75) * inv_s
+        tw_b = len(lbl) * th_b * 0.62
+        created.append(
+            msp.add_text(
+                lbl,
+                dxfattribs={
+                    "insert": (bx - 0.5 * tw_b, by - 0.45 * th_b),
+                    "height": th_b,
+                    "layer": "BOM_BALLOON",
+                },
+            )
+        )
+        ent_list_v.extend(created)
+        occupied_boxes.append(bbox_b)
+        occupied_segs.append(((ax, ay), rim_pt))
+        bom_leader_segs.append(((ax, ay), rim_pt))
+        used_anchors.append((ax, ay))
+        bom_table.append({
+            "item_no": item_no,
+            "solid_index": int(sidx),
+            "part_name": _resolve_solid_name(int(sidx), item_no),
+            "view": primary_view,
+        })
+
+    return bom_table
+
+
+def _build_dimension_hotspots_paper(
+    rendered_dim_hotspots_ms: Sequence[dict[str, Any]],
+    vp_specs: Sequence[Mapping[str, Any]],
+    paper_scale: float,
+) -> list[dict[str, Any]]:
+    """Convert Model Space dimension text bboxes to exact A3 Paper Space mm coordinates (DXF Y-up)."""
+    vp_by_view: dict[str, Mapping[str, Any]] = {}
+    for sp in vp_specs:
+        vk = str(sp.get("view") or "").strip().lower()
+        if vk:
+            vp_by_view[vk] = sp
+
+    out: list[dict[str, Any]] = []
+    for rec in rendered_dim_hotspots_ms:
+        v_key = str(rec.get("view") or "").strip().lower()
+        vspec = vp_by_view.get(v_key)
+        mbox = rec.get("model_bbox")
+        if vspec is None or mbox is None or len(mbox) != 4:
+            continue
+        mcx, mcy = vspec["model_center"]
+        pcx, pcy = vspec["paper_center"]
+        vs = float(vspec.get("scale") or paper_scale)
+        mx0, my0, mx1, my1 = float(mbox[0]), float(mbox[1]), float(mbox[2]), float(mbox[3])
+        px0 = pcx + (mx0 - mcx) * vs
+        py0 = pcy + (my0 - mcy) * vs
+        px1 = pcx + (mx1 - mcx) * vs
+        py1 = pcy + (my1 - mcy) * vs
+        if px0 > px1:
+            px0, px1 = px1, px0
+        if py0 > py1:
+            py0, py1 = py1, py0
+        # Clamp within A3 physical sheet bounds
+        px0 = max(0.0, min(420.0, px0))
+        px1 = max(0.0, min(420.0, px1))
+        py0 = max(0.0, min(297.0, py0))
+        py1 = max(0.0, min(297.0, py1))
+        if px1 <= px0 + 0.05 or py1 <= py0 + 0.05:
+            continue
+        out.append({
+            "intent_id": str(rec.get("intent_id") or ""),
+            "view": v_key,
+            "name": str(rec.get("name") or ""),
+            "nominal_value": round(float(rec.get("nominal_value") or 0.0), 3),
+            "balloon_symbol": rec.get("balloon_symbol"),
+            "paper_bbox_mm": [round(px0, 2), round(py0, 2), round(px1, 2), round(py1, 2)],
+        })
+    return out
+
+
+def _build_interactive_2d_edges_paper(
+    projected: Mapping[str, Mapping[str, Any]],
+    view_order: Sequence[str],
+    view_offsets: Mapping[str, tuple[float, float]],
+    vp_specs: Sequence[Mapping[str, Any]],
+    paper_scale: float,
+    *,
+    aag: BRepAAG | None = None,
+    cylinders: Sequence[LogicalCylinder] | None = None,
+    canonical_frame: Mapping[str, Any] | None = None,
+    max_edges: int = 600,
+) -> list[dict[str, Any]]:
+    """Build compact (<= 600) highest-significance interactive visible 2D lines & circles/arcs
+    across rendered orthographic views in exact A3 Paper Space mm + 1:1 mm Model Space coordinates."""
+    from .v3_renderer import CANONICAL_ORTHO_VIEWS, _is_full_circle_hlr_edge
+
+    vp_by_view: dict[str, Mapping[str, Any]] = {}
+    for sp in vp_specs:
+        vk = str(sp.get("view") or "").strip().lower()
+        if vk:
+            vp_by_view[vk] = sp
+
+    ortho_views = [v for v in view_order if v in CANONICAL_ORTHO_VIEWS and v in projected and v in vp_by_view and v in view_offsets]
+    if not ortho_views:
+        return []
+
+    # Collect per-view candidate lists: (score, view, kind_bucket, payload_without_id)
+    per_view_cands: dict[str, list[tuple[float, str, dict[str, Any]]]] = {v: [] for v in ortho_views}
+
+    for v_key in ortho_views:
+        vd = projected[v_key]
+        vis_edges = vd.get("visible") or ()
+        if not vis_edges:
+            continue
+        ox, oy = view_offsets[v_key]
+        vspec = vp_by_view[v_key]
+        mcx, mcy = vspec["model_center"]
+        pcx, pcy = vspec["paper_center"]
+        vs = float(vspec.get("scale") or paper_scale)
+        vnorm = tuple(float(x) for x in _view_basis_6(v_key, canonical_frame)["normal"])
+
+        def _m2p(mx: float, my: float) -> tuple[float, float]:
+            return (pcx + ((mx + ox) - mcx) * vs, pcy + ((my + oy) - mcy) * vs)
+
+        # Precompute fast 2D cylinder lookup (for circle/arc face_ids)
+        cyl_lookup: list[tuple[float, float, float, list[str]]] = []
+        if cylinders:
+            for c_obj in cylinders:
+                if c_obj.radius < 0.45:
+                    continue
+                if abs(_dot(_unit(c_obj.axis_dir), vnorm)) < 0.90:
+                    continue
+                c2 = _project_point_6(c_obj.center, v_key, canonical_frame)
+                cyl_lookup.append((float(c2[0]), float(c2[1]), float(c_obj.radius), list(c_obj.face_ids)))
+
+        # Precompute fast 2D edge-on planar face lookup (for straight line face_ids)
+        plane_lookup: list[tuple[float, float, float, float, float, str]] = []  # (nx, ny, d_n, t_lo, t_hi, face_id)
+        if aag is not None:
+            for fn in aag.faces.values():
+                if fn.surface_type != "PLANE" or fn.outward_normal is None:
+                    continue
+                if abs(_dot(fn.outward_normal, vnorm)) > 0.14:
+                    continue
+                # Project normal onto 2D view plane
+                p_o = _project_point_6(fn.center, v_key, canonical_frame)
+                p_n = _project_point_6(
+                    (fn.center[0] + fn.outward_normal[0], fn.center[1] + fn.outward_normal[1], fn.center[2] + fn.outward_normal[2]),
+                    v_key,
+                    canonical_frame,
+                )
+                nx, ny = float(p_n[0] - p_o[0]), float(p_n[1] - p_o[1])
+                nl = math.hypot(nx, ny)
+                if nl < 1e-4:
+                    continue
+                nx, ny = nx / nl, ny / nl
+                tx, ty = -ny, nx
+                d_n = float(p_o[0]) * nx + float(p_o[1]) * ny
+                b0, b1 = fn.bbox_min, fn.bbox_max
+                ts_f: list[float] = []
+                for cx_b in (b0[0], b1[0]):
+                    for cy_b in (b0[1], b1[1]):
+                        for cz_b in (b0[2], b1[2]):
+                            q2 = _project_point_6((cx_b, cy_b, cz_b), v_key, canonical_frame)
+                            ts_f.append(float(q2[0]) * tx + float(q2[1]) * ty)
+                if ts_f:
+                    plane_lookup.append((nx, ny, d_n, min(ts_f), max(ts_f), str(fn.face_id)))
+
+        seen_circs: list[tuple[float, float, float]] = []
+        seen_arcs: list[tuple[float, float, float, tuple[float, float], tuple[float, float]]] = []
+        seen_lines: list[tuple[float, float, float, float]] = []
+
+        for edge in vis_edges:
+            et = edge.get("type")
+            if et == "circle" and edge.get("center"):
+                r = float(edge.get("radius") or 0.0)
+                if r < 0.5:
+                    continue
+                cx, cy = float(edge["center"][0]), float(edge["center"][1])
+                p_cx, p_cy = _m2p(cx, cy)
+                p_r = r * vs
+                if not (0.0 <= p_cx <= 420.0 and 0.0 <= p_cy <= 297.0):
+                    continue
+                is_full, _span = _is_full_circle_hlr_edge(edge)
+                kind_c = "circle" if is_full else "arc"
+                arc_pts_paper: list[list[float]] | None = None
+                if kind_c == "arc":
+                    raw_pts = edge.get("points") or []
+                    valid_pts: list[list[float]] = []
+                    for pt in raw_pts:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            try:
+                                px_a, py_a = _m2p(float(pt[0]), float(pt[1]))
+                            except Exception:
+                                continue
+                            if (
+                                math.isfinite(px_a)
+                                and math.isfinite(py_a)
+                                and 0.0 <= px_a <= 420.0
+                                and 0.0 <= py_a <= 297.0
+                            ):
+                                valid_pts.append([round(px_a, 2), round(py_a, 2)])
+                    if len(valid_pts) < 2:
+                        continue
+                    if len(valid_pts) > 20:
+                        target_n = 16
+                        last_i = len(valid_pts) - 1
+                        idxs = [int(round(k * last_i / (target_n - 1))) for k in range(target_n)]
+                        arc_pts_paper = [valid_pts[i] for i in idxs]
+                    else:
+                        arc_pts_paper = valid_pts
+                    a_p0 = (arc_pts_paper[0][0], arc_pts_paper[0][1])
+                    a_p1 = (arc_pts_paper[-1][0], arc_pts_paper[-1][1])
+                    dup_arc = False
+                    for acx, acy, ar, ep0, ep1 in seen_arcs:
+                        if math.hypot(cx - acx, cy - acy) <= 0.18 and abs(r - ar) <= 0.12:
+                            if (
+                                (math.hypot(a_p0[0] - ep0[0], a_p0[1] - ep0[1]) <= 0.35 and math.hypot(a_p1[0] - ep1[0], a_p1[1] - ep1[1]) <= 0.35)
+                                or (math.hypot(a_p0[0] - ep1[0], a_p0[1] - ep1[1]) <= 0.35 and math.hypot(a_p1[0] - ep0[0], a_p1[1] - ep0[1]) <= 0.35)
+                            ):
+                                dup_arc = True
+                                break
+                    if dup_arc:
+                        continue
+                    seen_arcs.append((cx, cy, r, a_p0, a_p1))
+                else:
+                    if any(math.hypot(cx - scx, cy - scy) <= 0.18 and abs(r - sr) <= 0.12 for scx, scy, sr in seen_circs):
+                        continue
+                    seen_circs.append((cx, cy, r))
+
+                # Best-effort cylinder face_ids lookup
+                fids_c: list[str] = []
+                for ccx, ccy, cr, cfids in cyl_lookup:
+                    if abs(r - cr) <= max(0.25, 0.045 * r) and math.hypot(cx - ccx, cy - ccy) <= max(0.35, 0.05 * r):
+                        for fid_k in cfids:
+                            if fid_k not in fids_c:
+                                fids_c.append(fid_k)
+                        if len(fids_c) >= 4:
+                            break
+                score_c = (500.0 if is_full else 300.0) + min(r, 80.0) * 6.0 + (40.0 if fids_c else 0.0)
+                edge_payload_c: dict[str, Any] = {
+                    "view": v_key,
+                    "kind": kind_c,
+                    "center_paper_mm": [round(p_cx, 2), round(p_cy, 2)],
+                    "center_model_mm": [round(cx, 3), round(cy, 3)],
+                    "radius_paper_mm": round(p_r, 2),
+                    "radius_mm": round(r, 3),
+                    "diameter_mm": round(2.0 * r, 3),
+                    "face_ids": fids_c[:4],
+                }
+                if kind_c == "arc" and arc_pts_paper is not None:
+                    edge_payload_c["arc_points_paper_mm"] = arc_pts_paper
+                per_view_cands[v_key].append((score_c, "c", edge_payload_c))
+            elif et == "line" and edge.get("p1") and edge.get("p2"):
+                x1, y1 = float(edge["p1"][0]), float(edge["p1"][1])
+                x2, y2 = float(edge["p2"][0]), float(edge["p2"][1])
+                seg_l = math.hypot(x2 - x1, y2 - y1)
+                if seg_l < 1.0:
+                    continue
+                # Deduplicate overlapping segments
+                dup = False
+                for lx1, ly1, lx2, ly2 in seen_lines:
+                    if (
+                        (math.hypot(x1 - lx1, y1 - ly1) <= 0.25 and math.hypot(x2 - lx2, y2 - ly2) <= 0.25)
+                        or (math.hypot(x1 - lx2, y1 - ly2) <= 0.25 and math.hypot(x2 - lx1, y2 - ly1) <= 0.25)
+                    ):
+                        dup = True
+                        break
+                if dup:
+                    continue
+                px1, py1 = _m2p(x1, y1)
+                px2, py2 = _m2p(x2, y2)
+                if not (
+                    0.0 <= px1 <= 420.0 and 0.0 <= py1 <= 297.0
+                    and 0.0 <= px2 <= 420.0 and 0.0 <= py2 <= 297.0
+                ):
+                    continue
+                if abs(y2 - y1) <= max(0.05, 0.035 * seg_l):
+                    orient = "H"
+                elif abs(x2 - x1) <= max(0.05, 0.035 * seg_l):
+                    orient = "V"
+                else:
+                    orient = "O"
+                # Best-effort planar face_ids match
+                ux_l, uy_l = (x2 - x1) / seg_l, (y2 - y1) / seg_l
+                fids_l: list[str] = []
+                for nx, ny, d_n, t_lo, t_hi, fid_p in plane_lookup:
+                    if abs(ux_l * nx + uy_l * ny) > 0.07:
+                        continue
+                    d1 = x1 * nx + y1 * ny
+                    d2 = x2 * nx + y2 * ny
+                    if abs(d1 - d_n) > 0.35 or abs(d2 - d_n) > 0.35:
+                        continue
+                    tx, ty = -ny, nx
+                    t1_l = x1 * tx + y1 * ty
+                    t2_l = x2 * tx + y2 * ty
+                    if max(t1_l, t2_l) >= t_lo - 0.5 and min(t1_l, t2_l) <= t_hi + 0.5:
+                        fids_l.append(fid_p)
+                        if len(fids_l) >= 3:
+                            break
+                seen_lines.append((x1, y1, x2, y2))
+                score_l = seg_l + (50.0 if orient in ("H", "V") else 0.0) + (30.0 if fids_l else 0.0)
+                per_view_cands[v_key].append((
+                    score_l,
+                    "e",
+                    {
+                        "view": v_key,
+                        "kind": "line",
+                        "p1_paper_mm": [round(px1, 2), round(py1, 2)],
+                        "p2_paper_mm": [round(px2, 2), round(py2, 2)],
+                        "p1_model_mm": [round(x1, 3), round(y1, 3)],
+                        "p2_model_mm": [round(x2, 3), round(y2, 3)],
+                        "length_mm": round(seg_l, 3),
+                        "orientation": orient,
+                        "face_ids": fids_l,
+                    },
+                ))
+
+    # Fair per-view quota allocation + global fill up to max_edges (<= 260)
+    cap = max(1, int(max_edges))
+    for vk in ortho_views:
+        per_view_cands[vk].sort(key=lambda item: item[0], reverse=True)
+
+    selected: list[tuple[str, str, dict[str, Any]]] = []
+    base_quota = max(1, cap // len(ortho_views))
+    leftovers: list[tuple[float, str, str, dict[str, Any]]] = []
+    for vk in ortho_views:
+        clist = per_view_cands[vk]
+        for _sc, prefix_k, payload in clist[:base_quota]:
+            selected.append((vk, prefix_k, payload))
+        for sc, prefix_k, payload in clist[base_quota:]:
+            leftovers.append((sc, vk, prefix_k, payload))
+
+    rem = cap - len(selected)
+    if rem > 0 and leftovers:
+        leftovers.sort(key=lambda item: item[0], reverse=True)
+        for _sc, vk, prefix_k, payload in leftovers[:rem]:
+            selected.append((vk, prefix_k, payload))
+
+    # Assign crisp deterministic edge_ids (`e_{view}_{idx}` / `c_{view}_{idx}`)
+    counters: dict[tuple[str, str], int] = {}
+    out_edges: list[dict[str, Any]] = []
+    for vk, prefix_k, payload in selected[:cap]:
+        idx_k = counters.get((vk, prefix_k), 0)
+        counters[(vk, prefix_k)] = idx_k + 1
+        out_edges.append({"edge_id": f"{prefix_k}_{vk}_{idx_k}", **payload})
+    return out_edges
 
 
 # Bind shared low-level geometry/DXF primitives from v3_renderer after all defs

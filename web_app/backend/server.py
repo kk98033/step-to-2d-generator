@@ -759,20 +759,48 @@ def _set_job_state(job_id: str, **updates: Any) -> None:
 
 
 def _job_status_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
-    payload = {
+    raw_progress = job.get("progress")
+    if isinstance(raw_progress, (int, float)) and not isinstance(raw_progress, bool):
+        progress_value: Any = float(raw_progress)
+        progress_pct: Optional[int] = max(0, min(100, int(round(progress_value * 100))))
+    else:
+        progress_value = {"current": job.get("current", 0), "total": job.get("total", 0)}
+        progress_pct = None
+
+    active_count = analysis_slots.active
+    capacity = _analysis_capacity()
+    payload: Dict[str, Any] = {
         "job_id": job_id,
         "status": job["status"],
         "message": job["message"],
-        "progress": {"current": job.get("current", 0), "total": job.get("total", 0)},
+        "progress": progress_value,
+        "current": job.get("current", 0),
+        "total": job.get("total", 0),
         "logs": job.get("logs", []),
         "filename": job.get("filename"),
         "queue_position": _queue_position(job_id),
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "updated_at": job.get("updated_at"),
-        "worker_limit": _analysis_capacity(),
-        "active_workers": analysis_slots.active,
+        "worker_limit": capacity,
+        "active_workers": active_count,
+        "active_analysis": active_count,
+        "analysis_capacity": capacity,
     }
+    if progress_pct is not None:
+        payload["progress_pct"] = progress_pct
+    if job.get("is_diff_recompute"):
+        payload["is_diff_recompute"] = True
+        payload["diff_id"] = job.get("diff_id")
+        payload["precision_mode"] = job.get("precision_mode")
+        payload["decimal_places"] = job.get("decimal_places")
+        payload["align_centroids"] = job.get("align_centroids")
+    if job.get("recompute_result") is not None:
+        payload["recompute_result"] = job["recompute_result"]
+    if job.get("queue_wait_ms") is not None:
+        payload["queue_wait_ms"] = job["queue_wait_ms"]
+    if job.get("error"):
+        payload["error"] = job["error"]
     if "experimental_shadow_analysis" in job:
         payload["experimental_shadow_analysis"] = dict(job["experimental_shadow_analysis"])
     return payload
@@ -5108,6 +5136,11 @@ async def get_active_job(current_user: CurrentUser = Depends(require_user)):
     }
 
 
+@app.get("/api/jobs/{job_id}")
+async def get_job_status(job_id: str, current_user: CurrentUser = Depends(require_user)):
+    return await get_status(job_id, current_user)
+
+
 @app.get("/api/results/{job_id}")
 async def get_results(job_id: str, current_user: CurrentUser = Depends(require_user)):
     if job_id not in jobs:
@@ -5146,6 +5179,7 @@ async def get_results(job_id: str, current_user: CurrentUser = Depends(require_u
         "display_name": job.get("display_name"),
         "diff_result": job.get("diff_result"),
         "stats": job.get("stats"),
+        "comparison_basis": job.get("comparison_basis"),
         "tree_old": job.get("tree_old"),
         "tree_new": job.get("tree_new"),
         "parts_diff": job.get("parts_diff"),
@@ -5153,10 +5187,69 @@ async def get_results(job_id: str, current_user: CurrentUser = Depends(require_u
         "reports": job.get("reports"),
         "filename": job.get("filename"),
         "engine_version": job.get("engine_version"),
+        "duration_ms": job.get("duration_ms"),
+        "precision_mode": job.get("precision_mode"),
+        "decimal_places": job.get("decimal_places"),
+        "align_centroids": job.get("align_centroids"),
+        "region_count": job.get("region_count"),
     }
 
+
+class ModelDiffRecomputeRequest(BaseModel):
+    precision_mode: str = Field(default="precision")
+    decimal_places: int = Field(default=3)
+    align_centroids: bool = Field(default=False)
+    async_mode: bool = Field(default=True)
+
+
+def _diff_meta_path(output_dir: str) -> str:
+    return os.path.join(output_dir, "diff_meta.json")
+
+
+def _write_diff_meta(output_dir: str, meta: Dict[str, Any]) -> None:
+    try:
+        with open(_diff_meta_path(output_dir), "w", encoding="utf-8") as mf:
+            json.dump(meta, mf, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def _read_diff_meta(output_dir: str) -> Optional[Dict[str, Any]]:
+    meta_path = _diff_meta_path(output_dir)
+    if not os.path.isfile(meta_path):
+        return None
+    try:
+        with open(meta_path, "r", encoding="utf-8") as mf:
+            data = json.load(mf)
+            return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _build_diff_urls(output_dir_name: str, results: Dict[str, Any], raw_reports: Dict[str, Any], rev_tag: Optional[str] = None) -> tuple[Dict[str, str], Dict[str, str]]:
+    suffix = f"?v={rev_tag}" if rev_tag else ""
+    diff_urls: Dict[str, str] = {}
+    for key, path in results.items():
+        if isinstance(path, str) and path.lower().endswith(".stl") and os.path.isfile(path):
+            diff_urls[key] = f"/api/files/{output_dir_name}/{os.path.basename(path)}{suffix}"
+    report_urls: Dict[str, str] = {}
+    for rkey, rpath in raw_reports.items():
+        if isinstance(rpath, str) and os.path.isfile(rpath):
+            report_urls[rkey] = f"/api/files/{output_dir_name}/{os.path.basename(rpath)}{suffix}"
+    return diff_urls, report_urls
+
+
 # === 模型比對 API ===
-def run_compare_job(job_id: str, old_path: str, new_path: str):
+def run_compare_job(
+    job_id: str,
+    old_path: str,
+    new_path: str,
+    precision_mode: str = "precision",
+    decimal_places: int = 3,
+    align_centroids: bool = False,
+):
+    import time as _time
+
     acquired = False
     try:
         analysis_slots.acquire(_analysis_capacity, blocking=True)
@@ -5167,7 +5260,16 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
             message="已取得工作執行權，V2 B-Rep 面級 3D 差異分析啟動中...",
             started_at=_utc_iso(),
         )
-        from drawing_v3_aag.engine.model_diff_v2 import compare_step_files_v2
+        from drawing_v3_aag.engine.model_diff_v2 import (
+            compare_step_files_v2,
+            normalize_decimal_places,
+            normalize_precision_mode,
+        )
+
+        mode = normalize_precision_mode(precision_mode)
+        dp = normalize_decimal_places(decimal_places)
+        align_flag = bool(align_centroids)
+
         output_dir_name = f"diff_{job_id[:8]}"
         output_dir = os.path.join(OUTPUT_DIR, output_dir_name)
 
@@ -5177,29 +5279,34 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
                 logs.append(msg)
             _set_job_state(job_id, message=msg, logs=logs[-200:])
 
-        results = compare_step_files_v2(old_path, new_path, output_dir, progress_callback=progress_cb)
+        t0 = _time.perf_counter()
+        results = compare_step_files_v2(
+            old_path,
+            new_path,
+            output_dir,
+            progress_callback=progress_cb,
+            precision_mode=mode,
+            decimal_places=dp,
+            align_centroids=align_flag,
+        )
+        duration_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
 
         stats = results.pop("stats", None)
+        comparison_basis = results.pop("comparison_basis", None) or (stats or {}).get("comparison_basis")
         tree_old = results.pop("tree_old", None)
         tree_new = results.pop("tree_new", None)
         parts_diff = results.pop("parts_diff", [])
         diff_regions = results.pop("diff_regions", [])
         raw_reports = results.pop("reports", {}) or {}
         engine_ver = results.pop("engine_version", "model_diff_v2")
+        region_count = len(diff_regions)
 
         # Convert generated STL paths and ECN report paths to authenticated /api/files URLs
-        diff_urls = {}
-        for key, path in results.items():
-            if isinstance(path, str) and path.lower().endswith(".stl") and os.path.isfile(path):
-                diff_urls[key] = f"/api/files/{output_dir_name}/{os.path.basename(path)}"
-
-        report_urls = {}
-        for rkey, rpath in raw_reports.items():
-            if isinstance(rpath, str) and os.path.isfile(rpath):
-                report_urls[rkey] = f"/api/files/{output_dir_name}/{os.path.basename(rpath)}"
+        diff_urls, report_urls = _build_diff_urls(output_dir_name, results, raw_reports)
 
         jobs[job_id]["diff_result"] = diff_urls
         jobs[job_id]["stats"] = stats
+        jobs[job_id]["comparison_basis"] = comparison_basis
         jobs[job_id]["tree_old"] = tree_old
         jobs[job_id]["tree_new"] = tree_new
         jobs[job_id]["parts_diff"] = parts_diff
@@ -5207,6 +5314,31 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
         jobs[job_id]["reports"] = report_urls
         jobs[job_id]["engine_version"] = engine_ver
         jobs[job_id]["output_dir"] = output_dir_name
+        jobs[job_id]["duration_ms"] = duration_ms
+        jobs[job_id]["precision_mode"] = mode
+        jobs[job_id]["decimal_places"] = dp
+        jobs[job_id]["align_centroids"] = align_flag
+        jobs[job_id]["region_count"] = region_count
+
+        _write_diff_meta(
+            output_dir,
+            {
+                "diff_id": output_dir_name,
+                "job_id": job_id,
+                "owner_user_id": jobs[job_id].get("owner_user_id"),
+                "filename": jobs[job_id].get("filename"),
+                "old_path": old_path,
+                "new_path": new_path,
+                "precision_mode": mode,
+                "decimal_places": dp,
+                "align_centroids": align_flag,
+                "duration_ms": duration_ms,
+                "region_count": region_count,
+                "comparison_basis": comparison_basis,
+                "updated_at": _utc_iso(),
+            },
+        )
+
         identity_store.claim_model(
             output_dir_name,
             jobs[job_id]["owner_user_id"],
@@ -5214,6 +5346,26 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
             display_name=jobs[job_id].get("display_name"),
             file_sha256=jobs[job_id].get("file_sha256"),
         )
+        try:
+            identity_store.record_audit_event(
+                jobs[job_id].get("owner_user_id"),
+                "model_diff.complete",
+                "model_diff",
+                output_dir_name,
+                {
+                    "job_id": job_id,
+                    "filename": jobs[job_id].get("filename"),
+                    "duration_ms": duration_ms,
+                    "precision_mode": mode,
+                    "decimal_places": dp,
+                    "align_centroids": align_flag,
+                    "region_count": region_count,
+                    "part_count": len(parts_diff),
+                    "engine_version": engine_ver,
+                },
+            )
+        except Exception:
+            pass
         try:
             _ensure_model_thumbnail(Path(output_dir))
         except Exception:
@@ -5227,12 +5379,25 @@ def run_compare_job(job_id: str, old_path: str, new_path: str):
             analysis_slots.release()
         
 @app.post("/api/compare")
+@app.post("/api/model-diff")
 def compare_files(
     file_old: UploadFile = File(...),
     file_new: UploadFile = File(...),
+    precision_mode: str = Form("precision"),
+    decimal_places: int = Form(3),
+    align_centroids: bool = Form(False),
     current_user: CurrentUser = Depends(require_user),
 ):
+    from drawing_v3_aag.engine.model_diff_v2 import (
+        normalize_decimal_places,
+        normalize_precision_mode,
+    )
+
     _reject_heavy_work_during_exclusive_stress_test()
+    mode = normalize_precision_mode(precision_mode)
+    dp = normalize_decimal_places(decimal_places)
+    align_flag = bool(align_centroids)
+
     job_id = str(uuid.uuid4())
     old_name = os.path.basename(file_old.filename or "old.step")
     new_name = os.path.basename(file_new.filename or "new.step")
@@ -5262,6 +5427,9 @@ def compare_files(
             "result": None,
             "output_dir": None,
             "is_diff": True,
+            "precision_mode": mode,
+            "decimal_places": dp,
+            "align_centroids": align_flag,
             "logs": [],
             "created_at": now,
             "updated_at": now,
@@ -5282,8 +5450,468 @@ def compare_files(
         _set_job_state(job_id, status="error", message=f"比對檔案儲存失敗: {exc}", completed_at=_utc_iso())
         raise HTTPException(status_code=500, detail="Failed to store comparison STEP files") from exc
     
-    executor.submit(run_compare_job, job_id, old_path, new_path)
-    return {"job_id": job_id, "status": "queued", "queue_position": _queue_position(job_id)}
+    executor.submit(run_compare_job, job_id, old_path, new_path, mode, dp, align_flag)
+    return {
+        "job_id": job_id,
+        "status": "queued",
+        "queue_position": _queue_position(job_id),
+        "precision_mode": mode,
+        "decimal_places": dp,
+        "align_centroids": align_flag,
+    }
+
+
+def _finalize_model_diff_recompute(
+    *,
+    diff_id: str,
+    output_dir: str,
+    results: Dict[str, Any],
+    mode: str,
+    dp: int,
+    align_flag: bool,
+    duration_ms: float,
+    queue_wait_ms: float,
+    owner_user_id: str,
+    job_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    import time as _time
+
+    stats = results.pop("stats", None)
+    comparison_basis = results.pop("comparison_basis", None) or (stats or {}).get("comparison_basis")
+    tree_old = results.pop("tree_old", None)
+    tree_new = results.pop("tree_new", None)
+    parts_diff = results.pop("parts_diff", [])
+    diff_regions = results.pop("diff_regions", [])
+    raw_reports = results.pop("reports", {}) or {}
+    engine_ver = results.pop("engine_version", "model_diff_v2")
+    region_count = len(diff_regions)
+
+    rev_tag = str(int(_time.time() * 1000))
+    diff_urls, report_urls = _build_diff_urls(diff_id, results, raw_reports, rev_tag=rev_tag)
+
+    meta = _read_diff_meta(output_dir) or {}
+    meta.update(
+        {
+            "precision_mode": mode,
+            "decimal_places": dp,
+            "align_centroids": align_flag,
+            "duration_ms": duration_ms,
+            "queue_wait_ms": queue_wait_ms,
+            "region_count": region_count,
+            "comparison_basis": comparison_basis,
+            "updated_at": _utc_iso(),
+        }
+    )
+    _write_diff_meta(output_dir, meta)
+
+    parent_job_id = meta.get("job_id")
+    if isinstance(parent_job_id, str) and parent_job_id in jobs:
+        with jobs_lock:
+            jobs[parent_job_id]["diff_result"] = diff_urls
+            jobs[parent_job_id]["stats"] = stats
+            jobs[parent_job_id]["comparison_basis"] = comparison_basis
+            jobs[parent_job_id]["tree_old"] = tree_old
+            jobs[parent_job_id]["tree_new"] = tree_new
+            jobs[parent_job_id]["parts_diff"] = parts_diff
+            jobs[parent_job_id]["diff_regions"] = diff_regions
+            jobs[parent_job_id]["reports"] = report_urls
+            jobs[parent_job_id]["duration_ms"] = duration_ms
+            jobs[parent_job_id]["queue_wait_ms"] = queue_wait_ms
+            jobs[parent_job_id]["precision_mode"] = mode
+            jobs[parent_job_id]["decimal_places"] = dp
+            jobs[parent_job_id]["align_centroids"] = align_flag
+            jobs[parent_job_id]["region_count"] = region_count
+
+    audit_details: Dict[str, Any] = {
+        "filename": meta.get("filename"),
+        "duration_ms": duration_ms,
+        "queue_wait_ms": queue_wait_ms,
+        "total_server_ms": round(queue_wait_ms + duration_ms, 2),
+        "precision_mode": mode,
+        "decimal_places": dp,
+        "align_centroids": align_flag,
+        "region_count": region_count,
+        "part_count": len(parts_diff),
+        "engine_version": engine_ver,
+    }
+    if job_id:
+        audit_details["job_id"] = job_id
+
+    try:
+        identity_store.record_audit_event(
+            owner_user_id,
+            "model_diff.recompute",
+            "model_diff",
+            diff_id,
+            audit_details,
+        )
+    except Exception:
+        pass
+
+    return {
+        "diff_id": diff_id,
+        "output_dir": diff_id,
+        "filename": meta.get("filename"),
+        "diff_result": diff_urls,
+        "stats": stats,
+        "comparison_basis": comparison_basis,
+        "tree_old": tree_old,
+        "tree_new": tree_new,
+        "parts_diff": parts_diff,
+        "diff_regions": diff_regions,
+        "reports": report_urls,
+        "engine_version": engine_ver,
+        "duration_ms": duration_ms,
+        "queue_wait_ms": queue_wait_ms,
+        "precision_mode": mode,
+        "decimal_places": dp,
+        "align_centroids": align_flag,
+        "region_count": region_count,
+    }
+
+
+def run_recompute_diff_job(
+    job_id: str,
+    diff_id: str,
+    old_path: str,
+    new_path: str,
+    output_dir: str,
+    mode: str,
+    dp: int,
+    align_flag: bool,
+    owner_user_id: str,
+    submitted_at_perf: Optional[float] = None,
+) -> None:
+    import time as _time
+    from drawing_v3_aag.engine.model_diff_v2 import compare_step_files_v2
+
+    t_submit = submitted_at_perf if submitted_at_perf is not None else _time.perf_counter()
+    acquired = False
+    try:
+        _set_job_state(
+            job_id,
+            status="queued",
+            progress=0.05,
+            current=5,
+            total=100,
+            message="已排入伺服器 CAD 佇列，正在等待計算資源...",
+        )
+        analysis_slots.acquire(_analysis_capacity, blocking=True)
+        acquired = True
+        queue_wait_ms = round((_time.perf_counter() - t_submit) * 1000.0, 2)
+        _set_job_state(
+            job_id,
+            status="processing",
+            started_at=_utc_iso(),
+            queue_wait_ms=queue_wait_ms,
+            progress=0.18,
+            current=18,
+            total=100,
+            message="正在讀取新舊 STEP 3D 幾何模型...",
+        )
+
+        def progress_cb(msg: str) -> None:
+            with jobs_lock:
+                cur_job = jobs.get(job_id) or {}
+                logs = list(cur_job.get("logs", []))
+                logs.append(msg)
+                cur_prog = float(cur_job.get("progress") or 0.45)
+            next_prog = min(0.92, round(cur_prog + 0.08, 2))
+            _set_job_state(
+                job_id,
+                message=msg,
+                progress=next_prog,
+                current=int(round(next_prog * 100)),
+                total=100,
+                logs=logs[-200:],
+            )
+
+        _set_job_state(
+            job_id,
+            status="processing",
+            progress=0.45,
+            current=45,
+            total=100,
+            message="正在伺服器執行 B-Rep 精密差異比對與網格建置...",
+        )
+        t0 = _time.perf_counter()
+        results = compare_step_files_v2(
+            old_path,
+            new_path,
+            output_dir,
+            progress_callback=progress_cb,
+            precision_mode=mode,
+            decimal_places=dp,
+            align_centroids=align_flag,
+        )
+        duration_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+
+        recompute_payload = _finalize_model_diff_recompute(
+            diff_id=diff_id,
+            output_dir=output_dir,
+            results=results,
+            mode=mode,
+            dp=dp,
+            align_flag=align_flag,
+            duration_ms=duration_ms,
+            queue_wait_ms=queue_wait_ms,
+            owner_user_id=owner_user_id,
+            job_id=job_id,
+        )
+        _set_job_state(
+            job_id,
+            status="completed",
+            progress=1.0,
+            current=100,
+            total=100,
+            message="重新比對完成",
+            completed_at=_utc_iso(),
+            recompute_result=recompute_payload,
+            diff_result=recompute_payload["diff_result"],
+            stats=recompute_payload["stats"],
+            comparison_basis=recompute_payload["comparison_basis"],
+            tree_old=recompute_payload["tree_old"],
+            tree_new=recompute_payload["tree_new"],
+            parts_diff=recompute_payload["parts_diff"],
+            diff_regions=recompute_payload["diff_regions"],
+            reports=recompute_payload["reports"],
+            engine_version=recompute_payload["engine_version"],
+            output_dir=diff_id,
+            duration_ms=duration_ms,
+            queue_wait_ms=queue_wait_ms,
+            precision_mode=mode,
+            decimal_places=dp,
+            align_centroids=align_flag,
+            region_count=recompute_payload["region_count"],
+        )
+    except Exception as exc:
+        _set_job_state(
+            job_id,
+            status="error",
+            error=str(exc),
+            message=f"重新比對失敗: {exc}",
+            completed_at=_utc_iso(),
+        )
+    finally:
+        if acquired:
+            analysis_slots.release()
+
+
+@app.post("/api/model-diff/{diff_id}/recompute")
+def recompute_model_diff(
+    diff_id: str,
+    payload: ModelDiffRecomputeRequest = Body(default_factory=ModelDiffRecomputeRequest),
+    current_user: CurrentUser = Depends(require_user),
+):
+    import time as _time
+    from drawing_v3_aag.engine.model_diff_v2 import (
+        compare_step_files_v2,
+        normalize_decimal_places,
+        normalize_precision_mode,
+    )
+
+    _reject_heavy_work_during_exclusive_stress_test()
+    assert_model_access(current_user, diff_id)
+    output_dir = _safe_output_dir(diff_id)
+    meta = _read_diff_meta(output_dir)
+    if not meta:
+        raise HTTPException(status_code=404, detail="找不到比對來源中繼資料，請重新上傳 STEP 檔案進行比對")
+
+    old_path = str(meta.get("old_path") or "")
+    new_path = str(meta.get("new_path") or "")
+    if not (os.path.isfile(old_path) and os.path.isfile(new_path)):
+        raise HTTPException(status_code=404, detail="原始比對 STEP 檔案已不存在，請重新上傳")
+
+    mode = normalize_precision_mode(payload.precision_mode)
+    dp = normalize_decimal_places(payload.decimal_places)
+    align_flag = bool(payload.align_centroids)
+
+    if payload.async_mode:
+        with jobs_lock:
+            active = _active_job_for_user(current_user.id)
+            if active:
+                active_id, active_job = active
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "ACTIVE_JOB_EXISTS",
+                        "message": "此帳號已有模型工作進行中",
+                        "job": _job_status_payload(active_id, active_job),
+                    },
+                )
+            job_id = f"diffrecomp_{uuid.uuid4().hex[:12]}"
+            now = _utc_iso()
+            jobs[job_id] = {
+                "status": "queued",
+                "total": 100,
+                "current": 5,
+                "progress": 0.05,
+                "message": "已排入伺服器 CAD 佇列，正在等待計算資源...",
+                "filename": meta.get("filename"),
+                "owner_user_id": current_user.id,
+                "result": None,
+                "output_dir": diff_id,
+                "diff_id": diff_id,
+                "is_diff": True,
+                "is_diff_recompute": True,
+                "precision_mode": mode,
+                "decimal_places": dp,
+                "align_centroids": align_flag,
+                "recompute_result": None,
+                "logs": [],
+                "created_at": now,
+                "updated_at": now,
+                "started_at": None,
+            }
+            q_pos = _queue_position(job_id)
+
+        t_submit = _time.perf_counter()
+        executor.submit(
+            run_recompute_diff_job,
+            job_id,
+            diff_id,
+            old_path,
+            new_path,
+            output_dir,
+            mode,
+            dp,
+            align_flag,
+            current_user.id,
+            t_submit,
+        )
+        return {
+            "async_job": True,
+            "job_id": job_id,
+            "diff_id": diff_id,
+            "status": "queued",
+            "queue_position": q_pos,
+            "active_analysis": analysis_slots.active,
+            "analysis_capacity": _analysis_capacity(),
+            "precision_mode": mode,
+            "decimal_places": dp,
+            "align_centroids": align_flag,
+            "message": "已排入伺服器 CAD 佇列，正在等待計算資源...",
+        }
+
+    t_submit = _time.perf_counter()
+    acquired = False
+    try:
+        analysis_slots.acquire(_analysis_capacity, blocking=True)
+        acquired = True
+        queue_wait_ms = round((_time.perf_counter() - t_submit) * 1000.0, 2)
+        t0 = _time.perf_counter()
+        results = compare_step_files_v2(
+            old_path,
+            new_path,
+            output_dir,
+            precision_mode=mode,
+            decimal_places=dp,
+            align_centroids=align_flag,
+        )
+        duration_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+    finally:
+        if acquired:
+            analysis_slots.release()
+
+    return _finalize_model_diff_recompute(
+        diff_id=diff_id,
+        output_dir=output_dir,
+        results=results,
+        mode=mode,
+        dp=dp,
+        align_flag=align_flag,
+        duration_ms=duration_ms,
+        queue_wait_ms=queue_wait_ms,
+        owner_user_id=current_user.id,
+    )
+
+
+@app.get("/api/model-diff/{diff_id}/export/{fmt}")
+def export_model_diff_report(
+    diff_id: str,
+    fmt: Literal["xlsx", "csv", "json"],
+    precision_mode: Optional[str] = None,
+    decimal_places: Optional[int] = None,
+    align_centroids: Optional[bool] = None,
+    current_user: CurrentUser = Depends(require_user),
+):
+    from drawing_v3_aag.engine.model_diff_v2 import (
+        compare_step_files_v2,
+        normalize_decimal_places,
+        normalize_precision_mode,
+        reformat_ecn_reports,
+    )
+
+    assert_model_access(current_user, diff_id)
+    output_dir = _safe_output_dir(diff_id)
+    meta = _read_diff_meta(output_dir) or {}
+
+    cur_mode = normalize_precision_mode(meta.get("precision_mode"))
+    cur_dp = normalize_decimal_places(meta.get("decimal_places"))
+    cur_align = bool(meta.get("align_centroids", False))
+
+    req_mode = normalize_precision_mode(precision_mode) if precision_mode is not None else cur_mode
+    req_dp = normalize_decimal_places(decimal_places) if decimal_places is not None else cur_dp
+    req_align = bool(align_centroids) if align_centroids is not None else cur_align
+
+    if req_mode != cur_mode or req_align != cur_align:
+        _reject_heavy_work_during_exclusive_stress_test()
+        old_path = str(meta.get("old_path") or "")
+        new_path = str(meta.get("new_path") or "")
+        if not (os.path.isfile(old_path) and os.path.isfile(new_path)):
+            raise HTTPException(
+                status_code=409,
+                detail="原始 STEP 檔案已不存在，無法以不同精度或對齊條件重新計算報表。",
+            )
+        acquired = False
+        try:
+            analysis_slots.acquire(_analysis_capacity, blocking=True)
+            acquired = True
+            res = compare_step_files_v2(
+                old_path,
+                new_path,
+                output_dir,
+                precision_mode=req_mode,
+                decimal_places=req_dp,
+                align_centroids=req_align,
+            )
+        finally:
+            if acquired:
+                analysis_slots.release()
+        meta.update(
+            {
+                "precision_mode": req_mode,
+                "decimal_places": req_dp,
+                "align_centroids": req_align,
+                "region_count": len(res.get("diff_regions") or []),
+                "comparison_basis": res.get("comparison_basis"),
+                "updated_at": _utc_iso(),
+            }
+        )
+        _write_diff_meta(output_dir, meta)
+    elif req_dp != cur_dp and os.path.isfile(os.path.join(output_dir, "diff_report.json")):
+        reformat_ecn_reports(output_dir, decimal_places=req_dp)
+        meta["decimal_places"] = req_dp
+        meta["updated_at"] = _utc_iso()
+        _write_diff_meta(output_dir, meta)
+
+    ext_map = {
+        "xlsx": ("diff_report.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        "csv": ("diff_report.csv", "text/csv; charset=utf-8"),
+        "json": ("diff_report.json", "application/json; charset=utf-8"),
+    }
+    target_name, media_type = ext_map[fmt]
+    target_path = os.path.join(output_dir, target_name)
+    if not os.path.isfile(target_path):
+        raise HTTPException(status_code=404, detail=f"Report file {target_name} not found")
+
+    download_name = f"ECN_diff_{diff_id}_{req_mode}_{req_dp}dp.{fmt}"
+    return FileResponse(
+        path=target_path,
+        media_type=media_type,
+        filename=download_name,
+        headers={"Cache-Control": "no-store"},
+    )
 
 def _render_stl_isometric_thumbnail(stl_path: Path, thumb_path: Path, size: tuple[int, int] = (320, 220)) -> bool:
     """Fast lightweight isometric silhouette/wireframe PNG renderer (~10-20 KB) from an STL file."""

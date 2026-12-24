@@ -1016,6 +1016,11 @@ class V3PersonalizationStore:
                     "thermal_zone_override": smeta.get("thermal_zone_override"),
                     "reference_drawing_file": smeta.get("reference_drawing_file"),
                     "part_max_extent_mm": smeta.get("part_max_extent_mm"),
+                    "balloon_mode": smeta.get("balloon_mode"),
+                    "balloon_color_scheme": smeta.get("balloon_color_scheme"),
+                    "balloon_numbering_mode": smeta.get("balloon_numbering_mode"),
+                    "show_bom_balloons": smeta.get("show_bom_balloons"),
+                    "include_iso": smeta.get("include_iso"),
                     "snapshot_meta": smeta,
                     "created_at": r["created_at"],
                 })

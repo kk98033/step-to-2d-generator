@@ -3,6 +3,60 @@ import axios from 'axios';
 export type EngineId = 'v3_aag' | 'experimental_v026' | 'legacy_smart';
 export type V3ReferenceSourceMode = 'COMPANY_ONLY' | 'PERSONAL_ONLY' | 'BOTH';
 export type V3TargetDb = 'personal' | 'customer' | 'company';
+export type V3BalloonMode = 'all_sequential' | 'cpk_only' | 'off';
+export type V3BalloonColorScheme = 'dual' | 'yellow';
+export type V3BalloonNumberingMode = 'dual' | 'unified';
+
+export interface V3FaiBalloonRow {
+  balloon_no: string;
+  symbol: string;
+  shape: 'HEX' | 'CIRCLE' | 'CAPSULE' | string;
+  view: string;
+  intent_id: string;
+  name: string;
+  nominal_value: number;
+  tolerance_str: string;
+  is_critical_cpk: boolean;
+  category?: 'CPK' | 'FAI' | string;
+  numbering_mode?: string;
+}
+
+export type V3FaiBalloonItem = V3FaiBalloonRow;
+
+export interface V3BomBalloonRow {
+  item_no: number;
+  solid_index: number;
+  part_name: string;
+  view: string;
+}
+
+export interface V3DimensionHotspot {
+  intent_id: string;
+  view: string;
+  name: string;
+  nominal_value: number;
+  balloon_symbol?: string | null;
+  paper_bbox_mm: [number, number, number, number];
+}
+
+export interface V3Interactive2DEdge {
+  edge_id: string;
+  view: string;
+  kind: 'line' | 'circle' | 'arc';
+  p1_paper_mm?: [number, number];
+  p2_paper_mm?: [number, number];
+  p1_model_mm?: [number, number];
+  p2_model_mm?: [number, number];
+  length_mm?: number;
+  orientation?: 'H' | 'V' | 'O' | string;
+  center_paper_mm?: [number, number];
+  center_model_mm?: [number, number];
+  radius_paper_mm?: number;
+  radius_mm?: number;
+  diameter_mm?: number;
+  arc_points_paper_mm?: [number, number][];
+  face_ids: string[];
+}
 
 export interface V3EngineerProfile {
   profile_id: string;
@@ -58,6 +112,16 @@ export interface V3RenderHistoryItem {
   request_payload?: Record<string, any>;
 }
 
+export interface V3OperationTiming {
+  queue_wait_ms?: number | null;
+  analysis_ms?: number | null;
+  retrieval_ms?: number | null;
+  apply_ms?: number | null;
+  render_ms?: number | null;
+  total_server_ms?: number | null;
+  cache_hit?: boolean | null;
+}
+
 export interface V3RenderJobStatus {
   job_id: string;
   kind?: 'analysis' | 'annotation';
@@ -75,9 +139,11 @@ export interface V3RenderJobStatus {
   queue_length: number;
   worker_limit: number;
   cache_hit?: boolean;
+  operation_id?: string;
   created_at?: string;
   started_at?: string | null;
   completed_at?: string | null;
+  timing?: V3OperationTiming | null;
   result?: V3RenderResult;
 }
 
@@ -129,9 +195,12 @@ export interface V3StatsResponse {
 export interface V3FaceRange {
   face_id: string;
   surface_type: string;
+  surf_type?: string;
+  area?: number;
   is_concave: boolean | null;
-  radius: number | null;
+  radius?: number | null;
   center: [number, number, number];
+  centroid?: [number, number, number];
   start_tri: number;
   tri_count: number;
 }
@@ -176,6 +245,7 @@ export interface V3DimensionIntent {
   default_views?: string[];
   default_side: string;
   display_geometry: Record<string, unknown>;
+  anchors_by_view?: Record<string, any>;
   priority: number;
   default_selected?: boolean;
   demonstration_rule_id?: string;
@@ -237,6 +307,11 @@ export interface V3SimilarDrawing {
   thermal_zone_override?: Record<string, any> | null;
   reference_drawing_file?: string | null;
   part_max_extent_mm?: number | null;
+  balloon_mode?: V3BalloonMode | null;
+  balloon_color_scheme?: V3BalloonColorScheme | null;
+  balloon_numbering_mode?: V3BalloonNumberingMode | null;
+  show_bom_balloons?: boolean | null;
+  include_iso?: boolean | null;
   selections: Array<{
     intent_id: string;
     name?: string;
@@ -564,9 +639,21 @@ export interface V3RenderResult {
   } | null;
   archived_snapshot_id?: string | null;
   history_id?: string | null;
+  operation_id?: string | null;
   cache_hit?: boolean;
+  timing?: V3OperationTiming | null;
   saved_to_ref_db?: string;
   saved_snapshot_id?: string;
+  balloon_mode?: V3BalloonMode;
+  balloon_color_scheme?: V3BalloonColorScheme;
+  balloon_numbering_mode?: V3BalloonNumberingMode;
+  show_bom_balloons?: boolean;
+  include_iso?: boolean | null;
+  fai_balloon_table?: V3FaiBalloonRow[];
+  bom_balloon_table?: V3BomBalloonRow[];
+  sheet_size_mm?: [number, number];
+  dimension_hotspots?: V3DimensionHotspot[];
+  interactive_2d_edges?: V3Interactive2DEdge[];
   audit: {
     passed: boolean;
     units_mm: boolean;
@@ -853,76 +940,83 @@ export async function saveV3DemonstrationRule(payload: {
   await axios.post('/api/v3/demonstration-rules', payload);
 }
 
+export interface V3RenderRequest {
+  model_id: string;
+  part_id: string;
+  part_name?: string;
+  selections: Array<{
+    intent_id: string;
+    view?: string;
+    views?: string[];
+    side?: string;
+    placement_side?: string | null;
+    clock_angle_deg?: number | null;
+    pattern_count?: number;
+    fit_function?: string;
+    tolerance_config?: V3ToleranceConfig;
+    cpk_symbol?: string | null;
+    is_critical_cpk?: boolean;
+    source_case_id?: string;
+    source_nominal?: number;
+    prefix?: string;
+    decimal_places?: number;
+    raw_text?: string;
+    ref_anchor_uv?: number[] | null;
+    ref_dimline_uv?: number[] | null;
+    dim_companion_tag?: string | null;
+    intent?: V3DimensionIntent;
+  }>;
+  customer_id?: string | null;
+  material_process?: string;
+  drawing_notes?: string[];
+  include_section?: boolean;
+  enabled_views?: string[];
+  view_alignment_plan?: Record<string, any> | null;
+  render_theme?: 'dark' | 'light';
+  reference_drawing_file?: string | null;
+  reference_drawing_meta?: {
+    drawing_file?: string;
+    similarity?: number;
+    source?: string;
+    title?: string;
+  } | null;
+  general_tolerance_table?: V3GeneralToleranceRow[] | null;
+  approved_process_callouts?: Array<{
+    text: string;
+    view_type?: string;
+    rel_pos?: [number, number] | null;
+    rel_tip?: [number, number] | null;
+    rel_tips?: Array<[number, number]> | null;
+    arrow_dir_2d?: [number, number] | null;
+    layer?: string;
+  }> | null;
+  surface_zone_overrides?: Array<{
+    zone_id?: string;
+    zone_type?: string;
+    label?: string;
+    view_type?: string;
+    face_ids?: string[];
+    enabled?: boolean;
+  }> | null;
+  thermal_zone_override?: {
+    heating_len_mm?: number | null;
+    cooling_len_mm?: number | null;
+    qin_text?: string | null;
+  } | null;
+  show_datum_symbols?: boolean;
+  show_overlay_circles?: boolean;
+  balloon_mode?: V3BalloonMode;
+  balloon_color_scheme?: V3BalloonColorScheme;
+  balloon_numbering_mode?: V3BalloonNumberingMode;
+  show_bom_balloons?: boolean;
+  include_iso?: boolean | null;
+  simplified_views?: boolean;
+  archive_to_personal?: boolean;
+  force_rerender?: boolean;
+}
+
 export async function renderV3Drawing(
-  payload: {
-    model_id: string;
-    part_id: string;
-    part_name?: string;
-    selections: Array<{
-      intent_id: string;
-      view?: string;
-      views?: string[];
-      side?: string;
-      placement_side?: string | null;
-      clock_angle_deg?: number | null;
-      pattern_count?: number;
-      fit_function?: string;
-      tolerance_config?: V3ToleranceConfig;
-      cpk_symbol?: string | null;
-      is_critical_cpk?: boolean;
-      source_case_id?: string;
-      source_nominal?: number;
-      prefix?: string;
-      decimal_places?: number;
-      raw_text?: string;
-      ref_anchor_uv?: number[] | null;
-      ref_dimline_uv?: number[] | null;
-      dim_companion_tag?: string | null;
-      intent?: V3DimensionIntent;
-    }>;
-    customer_id?: string | null;
-    material_process?: string;
-    drawing_notes?: string[];
-    include_section?: boolean;
-    enabled_views?: string[];
-    view_alignment_plan?: Record<string, any> | null;
-    render_theme?: 'dark' | 'light';
-    reference_drawing_file?: string | null;
-    reference_drawing_meta?: {
-      drawing_file?: string;
-      similarity?: number;
-      source?: string;
-      title?: string;
-    } | null;
-    general_tolerance_table?: V3GeneralToleranceRow[] | null;
-    approved_process_callouts?: Array<{
-      text: string;
-      view_type?: string;
-      rel_pos?: [number, number] | null;
-      rel_tip?: [number, number] | null;
-      rel_tips?: Array<[number, number]> | null;
-      arrow_dir_2d?: [number, number] | null;
-      layer?: string;
-    }> | null;
-    surface_zone_overrides?: Array<{
-      zone_id?: string;
-      zone_type?: string;
-      label?: string;
-      view_type?: string;
-      face_ids?: string[];
-      enabled?: boolean;
-    }> | null;
-    thermal_zone_override?: {
-      heating_len_mm?: number | null;
-      cooling_len_mm?: number | null;
-      qin_text?: string | null;
-    } | null;
-    show_datum_symbols?: boolean;
-    show_overlay_circles?: boolean;
-    simplified_views?: boolean;
-    archive_to_personal?: boolean;
-    force_rerender?: boolean;
-  },
+  payload: V3RenderRequest,
   signal?: AbortSignal,
 ): Promise<V3RenderResult> {
   return withV3JobActivity(async () => {
@@ -1211,7 +1305,7 @@ export async function updateV3EngineerProfile(
   return res.data;
 }
 
-export async function saveV3ToReferenceDb(payload: {
+export interface V3SaveReferenceRequest {
   model_id: string;
   part_id: string;
   part_name?: string;
@@ -1230,7 +1324,14 @@ export async function saveV3ToReferenceDb(payload: {
   view_alignment_plan?: Record<string, any> | null;
   thermal_zone_override?: Record<string, any> | null;
   reference_drawing_file?: string | null;
-}): Promise<{
+  balloon_mode?: V3BalloonMode | null;
+  balloon_color_scheme?: V3BalloonColorScheme | null;
+  balloon_numbering_mode?: V3BalloonNumberingMode | null;
+  show_bom_balloons?: boolean | null;
+  include_iso?: boolean | null;
+}
+
+export async function saveV3ToReferenceDb(payload: V3SaveReferenceRequest): Promise<{
   status: string;
   snapshot_id: string;
   target_db: V3TargetDb;
@@ -1653,4 +1754,95 @@ export async function downloadV4CompanionPack(
     responseType: 'blob',
   });
   return res.data;
+}
+
+// ---------------------------------------------------------------------------
+// V5.9 End-to-End Performance Telemetry Reporting (Fire-and-Forget Safe)
+// ---------------------------------------------------------------------------
+
+export interface V3E2ETelemetryPayload {
+  event_type: string;
+  operation_id?: string | null;
+  render_id?: string | null;
+  model_id?: string | null;
+  part_id?: string | null;
+  cache_hit?: boolean | null;
+  queue_wait_ms?: number | null;
+  analysis_ms?: number | null;
+  retrieval_ms?: number | null;
+  apply_ms?: number | null;
+  render_ms?: number | null;
+  e2e_visible_ms: number;
+  image_load_ms?: number | null;
+  total_client_ms?: number | null;
+  view_count?: number | null;
+  dimension_count?: number | null;
+  intent_count?: number | null;
+  face_count?: number | null;
+  reference_source_mode?: string | null;
+  matched_drawing?: string | null;
+  status?: string | null;
+  error_reason?: string | null;
+}
+
+function clampClientMs(value?: number | null): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.round(Math.max(0, Math.min(value, 86_400_000)) * 100) / 100;
+}
+
+function clampClientInt(value?: number | null): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(Math.round(value), 10_000_000));
+}
+
+/**
+ * Fire-and-forget safe client-to-visible E2E telemetry beacon.
+ * Never throws to UI callers; failures are silently ignored.
+ */
+export async function reportV3E2ETelemetry(payload: V3E2ETelemetryPayload): Promise<void> {
+  try {
+    const eventType = String(payload?.event_type || '').trim();
+    if (!eventType) return;
+    const e2eMs = clampClientMs(payload.e2e_visible_ms);
+    if (e2eMs === undefined) return;
+
+    const body: Record<string, unknown> = {
+      event_type: eventType,
+      e2e_visible_ms: e2eMs,
+    };
+    if (payload.operation_id) body.operation_id = String(payload.operation_id);
+    if (payload.render_id) body.render_id = String(payload.render_id);
+    if (payload.model_id) body.model_id = String(payload.model_id);
+    if (payload.part_id) body.part_id = String(payload.part_id);
+    if (typeof payload.cache_hit === 'boolean') body.cache_hit = payload.cache_hit;
+
+    const msFields = [
+      'queue_wait_ms',
+      'analysis_ms',
+      'retrieval_ms',
+      'apply_ms',
+      'render_ms',
+      'image_load_ms',
+      'total_client_ms',
+    ] as const;
+    for (const key of msFields) {
+      const clamped = clampClientMs(payload[key]);
+      if (clamped !== undefined) body[key] = clamped;
+    }
+
+    const intFields = ['view_count', 'dimension_count', 'intent_count', 'face_count'] as const;
+    for (const key of intFields) {
+      const clamped = clampClientInt(payload[key]);
+      if (clamped !== undefined) body[key] = clamped;
+    }
+
+    if (payload.reference_source_mode) body.reference_source_mode = String(payload.reference_source_mode);
+    if (payload.matched_drawing) body.matched_drawing = String(payload.matched_drawing);
+    if (payload.status) body.status = String(payload.status);
+    if (payload.error_reason) body.error_reason = String(payload.error_reason);
+
+    await axios.post('/api/v3/telemetry/e2e', body, { timeout: 5000 });
+  } catch {
+    // Telemetry must never interrupt engineer workflow or throw to UI.
+  }
 }

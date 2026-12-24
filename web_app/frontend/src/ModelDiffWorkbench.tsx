@@ -20,7 +20,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns2,
+  Compass,
   Crosshair,
   Download,
   Eye,
@@ -32,11 +34,15 @@ import {
   FolderOpen,
   GitCompare,
   Home,
+  Info,
   Layers,
   Link2,
   Loader2,
   MapPin,
   RotateCcw,
+  Ruler,
+  Server,
+  ShieldCheck,
   SlidersHorizontal,
   X,
 } from 'lucide-react';
@@ -44,6 +50,28 @@ import {
 // ---------------------------------------------------------------------------
 // Public Component Contract (aligned with App.tsx & model_diff_v2.py)
 // ---------------------------------------------------------------------------
+
+export type PrecisionMode = 'precision' | 'standard';
+export type DecimalPlaces = 3 | 4;
+
+export interface ComparisonBasis {
+  precision_mode: PrecisionMode;
+  precision_label: string;
+  decimal_places: number;
+  coordinate_frame: 'WORLD_ORIGIN' | 'CENTROID_ALIGNED' | string;
+  coordinate_frame_label?: string;
+  align_centroids?: boolean;
+  alignment_translation_mm: [number, number, number];
+  thresholds_mm: {
+    face_centroid_mm: number;
+    cylinder_radius_mm: number;
+    plane_offset_mm: number;
+    part_displacement_mm: number;
+    bbox_span_mm?: number;
+    bbox_bound_mm?: number;
+  };
+  criteria_summary_zh: string;
+}
 
 export interface DiffRegion {
   id: string;
@@ -59,23 +87,59 @@ export interface DiffRegion {
   added_area_mm2: number;
   removed_area_mm2: number;
   severity: 'HIGH' | 'MEDIUM' | 'LOW';
+  feature_type?: string;
+  delta_mm?: number | null;
+  raw_metrics?: Record<string, unknown>;
 }
 
 export interface PartDiffItem {
-  part_name: string;
+  part_name?: string;
+  name?: string;
   canonical_key?: string;
+  canonical_name?: string;
   status: 'ADDED' | 'REMOVED' | 'MODIFIED' | 'MOVED' | 'UNCHANGED';
   old_volume?: number;
   new_volume?: number;
   delta_volume?: number;
+  delta_volume_pct?: number;
+  old_area?: number;
+  new_area?: number;
+  delta_area?: number;
+  dx?: number;
+  dy?: number;
+  dz?: number;
   shift_mm?: number;
   shift_vec?: [number, number, number];
+  face_count?: number;
   summary: string;
+}
+
+export interface ModelDiffStats {
+  old: { volume: number; area: number; bbox: [number, number, number] };
+  new: { volume: number; area: number; bbox: [number, number, number] };
+  diff: { volume: number; area: number; bbox: [number, number, number] };
+  face_stats?: {
+    total_old_faces: number;
+    total_new_faces: number;
+    unchanged_face_count: number;
+    added_face_count: number;
+    removed_face_count: number;
+    unchanged_area_pct: number;
+    unchanged_area_mm2?: number;
+    added_area_mm2?: number;
+    removed_area_mm2?: number;
+    has_added_faces?: boolean;
+    has_removed_faces?: boolean;
+  };
+  model_center?: [number, number, number];
+  model_radius?: number;
+  comparison_basis?: ComparisonBasis;
 }
 
 export interface ModelDiffWorkbenchProps {
   apiBase: string;
   filename?: string;
+  diffId?: string;
   diffUrls: {
     unchanged?: string;
     added?: string;
@@ -83,26 +147,9 @@ export interface ModelDiffWorkbenchProps {
     old_full?: string;
     new_full?: string;
   };
-  stats?: {
-    old: { volume: number; area: number; bbox: [number, number, number] };
-    new: { volume: number; area: number; bbox: [number, number, number] };
-    diff: { volume: number; area: number; bbox: [number, number, number] };
-    face_stats?: {
-      total_old_faces: number;
-      total_new_faces: number;
-      unchanged_face_count: number;
-      added_face_count: number;
-      removed_face_count: number;
-      unchanged_area_pct: number;
-      unchanged_area_mm2?: number;
-      added_area_mm2?: number;
-      removed_area_mm2?: number;
-      has_added_faces?: boolean;
-      has_removed_faces?: boolean;
-    };
-    model_center?: [number, number, number];
-    model_radius?: number;
-  } | null;
+  stats?: ModelDiffStats | null;
+  comparisonBasis?: ComparisonBasis | null;
+  durationMs?: number | null;
   partsDiff?: PartDiffItem[];
   diffRegions?: DiffRegion[];
   reports?: {
@@ -153,6 +200,23 @@ interface AnnotatedTreeNode {
   file_prefix?: string;
   diffStatus: 'added' | 'removed' | 'unchanged';
   children?: AnnotatedTreeNode[];
+}
+
+interface PendingRecomputeTarget {
+  mode: PrecisionMode;
+  align: boolean;
+  dp: DecimalPlaces;
+}
+
+interface RecomputeJobState {
+  jobId: string;
+  status: 'submitting' | 'queued' | 'processing' | 'completed' | 'error';
+  queuePosition: number;
+  activeAnalysis: number;
+  analysisCapacity: number;
+  progressPct: number;
+  message: string;
+  startedAtMs: number;
 }
 
 const COLORS = {
@@ -249,26 +313,266 @@ function isFiniteBbox6(v: unknown): v is [number, number, number, number, number
   );
 }
 
-function formatNumber(val: number | undefined | null, digits = 2): string {
+function formatNumber(val: number | undefined | null, digits = 3): string {
   if (typeof val !== 'number' || !Number.isFinite(val)) return '--';
-  return val.toLocaleString('en-US', {
+  const eps = 0.5 * Math.pow(10, -digits);
+  const cleaned = Math.abs(val) < eps ? 0 : val;
+  return cleaned.toLocaleString('en-US', {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
 }
 
-function formatSigned(val: number | undefined | null, digits = 2, unit = ''): string {
+function formatPlain(val: number | undefined | null, digits = 3, signed = false): string {
   if (typeof val !== 'number' || !Number.isFinite(val)) return '--';
-  const sign = val > 0 ? '+' : '';
+  const eps = 0.5 * Math.pow(10, -digits);
+  const cleaned = Math.abs(val) < eps ? 0 : val;
+  const sign = signed && cleaned >= 0 ? '+' : '';
+  return `${sign}${cleaned.toFixed(digits)}`;
+}
+
+function formatSigned(val: number | undefined | null, digits = 3, unit = ''): string {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return '--';
+  const eps = 0.5 * Math.pow(10, -digits);
+  const cleaned = Math.abs(val) < eps ? 0 : val;
+  const sign = cleaned > 0 ? '+' : '';
   const suffix = unit ? ` ${unit}` : '';
-  return `${sign}${formatNumber(val, digits)}${suffix}`;
+  return `${sign}${formatNumber(cleaned, digits)}${suffix}`;
 }
 
 function getDeltaColor(val: number | undefined | null): string {
-  if (typeof val !== 'number' || !Number.isFinite(val) || Math.abs(val) < 1e-4) {
+  if (typeof val !== 'number' || !Number.isFinite(val) || Math.abs(val) < 1e-5) {
     return COLORS.textSecondary;
   }
   return val > 0 ? COLORS.added : COLORS.removed;
+}
+
+function extractDiffIdFromUrls(
+  explicitId?: string,
+  diffUrls?: ModelDiffWorkbenchProps['diffUrls'],
+  reports?: ModelDiffWorkbenchProps['reports'],
+): string | null {
+  if (explicitId && explicitId.trim()) return explicitId.trim();
+  const candidates = [
+    diffUrls?.old_full,
+    diffUrls?.new_full,
+    diffUrls?.unchanged,
+    diffUrls?.added,
+    diffUrls?.removed,
+    reports?.json,
+    reports?.xlsx,
+    reports?.csv,
+  ];
+  for (const url of candidates) {
+    if (!url || typeof url !== 'string') continue;
+    const match = url.match(/\/api\/files\/(diff_[^/?#]+)\//i);
+    if (match && match[1]) return match[1];
+  }
+  return null;
+}
+
+function getPartDisplayName(part: PartDiffItem): string {
+  return part.part_name || part.name || 'Unnamed';
+}
+
+function getPartCanonicalKey(part: PartDiffItem): string | undefined {
+  return part.canonical_key || part.canonical_name;
+}
+
+function getPartShiftVec(part: PartDiffItem): [number, number, number] | null {
+  if (isFiniteVec3(part.shift_vec)) return part.shift_vec;
+  if (
+    typeof part.dx === 'number' &&
+    Number.isFinite(part.dx) &&
+    typeof part.dy === 'number' &&
+    Number.isFinite(part.dy) &&
+    typeof part.dz === 'number' &&
+    Number.isFinite(part.dz)
+  ) {
+    return [part.dx, part.dy, part.dz];
+  }
+  return null;
+}
+
+function formatRegionTextForDecimals(
+  region: DiffRegion,
+  dp: DecimalPlaces,
+): { title: string; description: string } {
+  const m = region.raw_metrics;
+  const ft = region.feature_type;
+  if (!m || typeof m !== 'object' || !ft) {
+    return { title: region.title, description: region.description };
+  }
+  const num = (k: string): number | null => {
+    const v = m[k];
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  };
+  if (ft === 'HOLE_DIAMETER_CHANGE') {
+    const dOld = num('old_diameter_mm');
+    const dNew = num('new_diameter_mm');
+    const deltaD = num('delta_diameter_mm');
+    if (dOld !== null && dNew !== null && deltaD !== null) {
+      const pairCount = typeof m.pair_count === 'number' ? m.pair_count : 1;
+      const extraPairs = Array.isArray(m.extra_diam_pairs)
+        ? (m.extra_diam_pairs as Array<[number, number]>)
+        : [];
+      const title = `孔徑／圓柱變更：Ø${formatPlain(dOld, dp)} → Ø${formatPlain(dNew, dp)} mm`;
+      let description = `孔徑／圓柱變更：Ø${formatPlain(dOld, dp)} → Ø${formatPlain(dNew, dp)} mm (${formatPlain(deltaD, dp, true)} mm)`;
+      if (pairCount > 1 && extraPairs.length > 0) {
+        const extra = extraPairs
+          .slice(0, 2)
+          .map(([a, b]) => `Ø${formatPlain(a, dp)}→Ø${formatPlain(b, dp)}`)
+          .join('、');
+        description += `（另含 ${extra} 等共 ${pairCount} 處）`;
+      }
+      return { title, description };
+    }
+  }
+  if (ft === 'PLANAR_SHIFT') {
+    const offset = num('plane_offset_mm');
+    const areaRef = num('affected_area_mm2');
+    const axisLabel = typeof m.axis_label === 'string' ? m.axis_label : '沿法線方向';
+    if (offset !== null) {
+      return {
+        title: `平面位置偏移：${formatPlain(offset, dp, true)} mm（${axisLabel}）`,
+        description: `平面位置偏移：${formatPlain(offset, dp, true)} mm（${axisLabel}），受影響面積 ${formatPlain(areaRef ?? 0, dp)} mm²`,
+      };
+    }
+  }
+  if (ft === 'CYLINDER_MOVED') {
+    const diam = num('diameter_mm');
+    const shift = num('shift_mm');
+    if (diam !== null && shift !== null) {
+      return {
+        title: `圓孔／圓柱位置偏移：Ø${formatPlain(diam, dp)} mm`,
+        description: `圓孔／圓柱位置偏移：Ø${formatPlain(diam, dp)} mm，軸心位移 ${formatPlain(shift, dp)} mm`,
+      };
+    }
+  }
+  if (ft === 'ADDED_CYLINDER') {
+    const diam = num('diameter_mm');
+    const addA = num('added_area_mm2');
+    if (diam !== null) {
+      return {
+        title: `新增圓柱／圓孔特徵（Ø${formatPlain(diam, dp)} mm）`,
+        description: `新增圓柱／圓孔特徵（Ø${formatPlain(diam, dp)} mm，共 ${region.added_face_count} 面，面積 ${formatPlain(addA ?? region.added_area_mm2, dp)} mm²）`,
+      };
+    }
+  }
+  if (ft === 'REMOVED_CYLINDER') {
+    const diam = num('diameter_mm');
+    const remA = num('removed_area_mm2');
+    if (diam !== null) {
+      return {
+        title: `移除圓柱／圓孔特徵（Ø${formatPlain(diam, dp)} mm）`,
+        description: `移除圓柱／圓孔特徵（Ø${formatPlain(diam, dp)} mm，共 ${region.removed_face_count} 面，面積 ${formatPlain(remA ?? region.removed_area_mm2, dp)} mm²）`,
+      };
+    }
+  }
+  if (ft === 'ADDED_GEOMETRY') {
+    return {
+      title: `新增幾何特徵（${region.added_face_count} 個曲面）`,
+      description: `新增幾何特徵（${region.added_face_count} 個曲面，面積 ${formatPlain(region.added_area_mm2, dp)} mm²）`,
+    };
+  }
+  if (ft === 'REMOVED_GEOMETRY') {
+    return {
+      title: `移除幾何特徵（${region.removed_face_count} 個曲面）`,
+      description: `移除幾何特徵（${region.removed_face_count} 個曲面，面積 ${formatPlain(region.removed_area_mm2, dp)} mm²）`,
+    };
+  }
+  if (ft === 'COPLANAR_BOUNDARY_UPDATE') {
+    const netA = num('net_area_mm2') ?? (region.added_area_mm2 - region.removed_area_mm2);
+    return {
+      title: `相鄰共面邊界修剪（+${region.added_face_count} / -${region.removed_face_count} 面）`,
+      description: `局部幾何修改：相鄰共面邊界修剪／延伸（新增 ${region.added_face_count} 面 / 移除 ${region.removed_face_count} 面，淨面積變化 ${formatPlain(netA, dp, true)} mm²）`,
+    };
+  }
+  if (ft === 'LOCAL_MODIFICATION') {
+    const totA = num('total_area_mm2') ?? (region.added_area_mm2 + region.removed_area_mm2);
+    return {
+      title: `局部幾何修改（+${region.added_face_count} / -${region.removed_face_count} 面）`,
+      description: `局部幾何修改（新增 ${region.added_face_count} 面 / 移除 ${region.removed_face_count} 面，變動面積 ${formatPlain(totA, dp)} mm²）`,
+    };
+  }
+  return { title: region.title, description: region.description };
+}
+
+function formatPartSummaryForDecimals(
+  part: PartDiffItem,
+  dp: DecimalPlaces,
+): string {
+  const shiftVec = getPartShiftVec(part);
+  if (part.status === 'MOVED' && typeof part.shift_mm === 'number' && shiftVec) {
+    return `零件平移位移 ${formatPlain(part.shift_mm, dp)} mm（ΔX=${formatPlain(shiftVec[0], dp, true)}, ΔY=${formatPlain(shiftVec[1], dp, true)}, ΔZ=${formatPlain(shiftVec[2], dp, true)} mm）`;
+  }
+  if (part.status === 'ADDED' && typeof part.new_volume === 'number') {
+    const fc = typeof part.face_count === 'number' ? `，${part.face_count} 個面` : '';
+    return `新增零件（體積 ${formatPlain(part.new_volume, dp)} mm³${fc}）`;
+  }
+  if (part.status === 'REMOVED' && typeof part.old_volume === 'number') {
+    const fc = typeof part.face_count === 'number' ? `，${part.face_count} 個面` : '';
+    return `移除零件（體積 ${formatPlain(part.old_volume, dp)} mm³${fc}）`;
+  }
+  if (part.status === 'UNCHANGED') {
+    return '無幾何與位置變更';
+  }
+  if (part.status === 'MODIFIED' && typeof part.delta_volume === 'number') {
+    const partsMsg: string[] = [];
+    if (Math.abs(part.delta_volume) >= 0.0005) {
+      const pctStr =
+        typeof part.delta_volume_pct === 'number'
+          ? ` (${part.delta_volume_pct >= 0 ? '+' : ''}${part.delta_volume_pct.toFixed(2)}%)`
+          : '';
+      partsMsg.push(`體積 ${formatPlain(part.delta_volume, dp, true)} mm³${pctStr}`);
+    }
+    if (typeof part.delta_area === 'number' && Math.abs(part.delta_area) >= 0.0005) {
+      partsMsg.push(`表面積 ${formatPlain(part.delta_area, dp, true)} mm²`);
+    }
+    if (typeof part.shift_mm === 'number' && part.shift_mm >= 0.005) {
+      partsMsg.push(`質心偏移 ${formatPlain(part.shift_mm, dp)} mm`);
+    }
+    if (partsMsg.length > 0) {
+      return `幾何修改：${partsMsg.join('、')}`;
+    }
+  }
+  return part.summary;
+}
+
+function buildFallbackBasis(
+  mode: PrecisionMode,
+  dp: DecimalPlaces,
+  alignCentroids: boolean,
+): ComparisonBasis {
+  const isPrecision = mode === 'precision';
+  const th = isPrecision
+    ? {
+        face_centroid_mm: 0.005,
+        cylinder_radius_mm: 0.005,
+        plane_offset_mm: 0.005,
+        part_displacement_mm: 0.005,
+      }
+    : {
+        face_centroid_mm: 0.12,
+        cylinder_radius_mm: 0.05,
+        plane_offset_mm: 0.05,
+        part_displacement_mm: 0.05,
+      };
+  const precisionLabel = isPrecision ? '精密模式 (0.005 mm)' : '標準模式 (0.050 mm)';
+  const coordLabel = alignCentroids
+    ? '自動質心對齊（忽略整體平移）'
+    : '世界座標原點基準 (World Origin)';
+  return {
+    precision_mode: mode,
+    precision_label: precisionLabel,
+    decimal_places: dp,
+    coordinate_frame: alignCentroids ? 'CENTROID_ALIGNED' : 'WORLD_ORIGIN',
+    coordinate_frame_label: coordLabel,
+    align_centroids: alignCentroids,
+    alignment_translation_mm: [0, 0, 0],
+    thresholds_mm: th,
+    criteria_summary_zh: `本比對採【${precisionLabel}｜小數 ${dp} 位】與【${coordLabel}】，依零件位移／幾何修改／新增移除、B-Rep 曲面拓撲孔徑與平面精準差異，以及現行座標系容差門檻判定。`,
+  };
 }
 
 function getRegionMeta(kind: DiffRegion['kind']): {
@@ -1097,12 +1401,14 @@ function WiperPlaneGuide({ axis, clipCoord, worldBox }: WiperPlaneGuideProps) {
 interface RegionCalloutPinsProps {
   regions: DiffRegion[];
   selectedRegionId: string | null;
+  decimalPlaces: DecimalPlaces;
   onSelectRegion: (region: DiffRegion) => void;
 }
 
 function RegionCalloutPins({
   regions,
   selectedRegionId,
+  decimalPlaces,
   onSelectRegion,
 }: RegionCalloutPinsProps) {
   return (
@@ -1111,6 +1417,7 @@ function RegionCalloutPins({
         if (!isFiniteVec3(region.center)) return null;
         const meta = getRegionMeta(region.kind);
         const isSelected = region.id === selectedRegionId;
+        const displayTitle = formatRegionTextForDecimals(region, decimalPlaces).title;
         return (
           <Html
             key={region.id}
@@ -1133,7 +1440,7 @@ function RegionCalloutPins({
                   e.stopPropagation();
                   onSelectRegion(region);
                 }}
-                title={`#${region.index} ${region.title}`}
+                title={`#${region.index} ${displayTitle}`}
                 style={{
                   minWidth: isSelected ? 30 : 24,
                   height: isSelected ? 30 : 24,
@@ -1171,13 +1478,13 @@ function RegionCalloutPins({
                     fontSize: 11,
                     fontWeight: 600,
                     whiteSpace: 'nowrap',
-                    maxWidth: 200,
+                    maxWidth: 230,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     pointerEvents: 'none',
                   }}
                 >
-                  {region.title}
+                  {displayTitle}
                 </div>
               )}
             </div>
@@ -1206,6 +1513,7 @@ interface DiffSceneContentProps {
   modelRadius: number;
   diffRegions: DiffRegion[];
   selectedRegion: DiffRegion | null;
+  decimalPlaces: DecimalPlaces;
   onSelectRegion: (region: DiffRegion) => void;
   focusCommand: CameraFocusCommand | null;
   syncBusRef: MutableRefObject<CameraSyncBus>;
@@ -1230,6 +1538,7 @@ function DiffSceneContent({
   modelRadius,
   diffRegions,
   selectedRegion,
+  decimalPlaces,
   onSelectRegion,
   focusCommand,
   syncBusRef,
@@ -1535,6 +1844,7 @@ function DiffSceneContent({
         <RegionCalloutPins
           regions={visiblePins}
           selectedRegionId={selectedRegion?.id ?? null}
+          decimalPlaces={decimalPlaces}
           onSelectRegion={onSelectRegion}
         />
       )}
@@ -1703,8 +2013,11 @@ function DiffTreeNodeView({
 export function ModelDiffWorkbench({
   apiBase,
   filename,
+  diffId,
   diffUrls,
   stats,
+  comparisonBasis,
+  durationMs,
   partsDiff,
   diffRegions,
   reports,
@@ -1712,13 +2025,126 @@ export function ModelDiffWorkbench({
   treeNew,
   onBackHome,
 }: ModelDiffWorkbenchProps) {
+  const initialBasis = comparisonBasis ?? stats?.comparison_basis ?? null;
+
+  // Live diff dataset state (updated in-place when user toggles precision_mode or align_centroids)
+  const [activeDiffUrls, setActiveDiffUrls] = useState(diffUrls);
+  const [activeStats, setActiveStats] = useState<ModelDiffStats | null>(stats ?? null);
+  const [activePartsDiff, setActivePartsDiff] = useState<PartDiffItem[]>(
+    Array.isArray(partsDiff) ? partsDiff : [],
+  );
+  const [activeDiffRegions, setActiveDiffRegions] = useState<DiffRegion[]>(
+    Array.isArray(diffRegions) ? diffRegions : [],
+  );
+  const [activeReports, setActiveReports] = useState(reports ?? null);
+  const [activeTreeOld, setActiveTreeOld] = useState<unknown>(treeOld);
+  const [activeTreeNew, setActiveTreeNew] = useState<unknown>(treeNew);
+  const [activeBasis, setActiveBasis] = useState<ComparisonBasis | null>(initialBasis);
+  const [activeDurationMs, setActiveDurationMs] = useState<number | null>(
+    typeof durationMs === 'number' && Number.isFinite(durationMs) ? durationMs : null,
+  );
+
+  // Precision, decimal places, and coordinate alignment controls
+  const [precisionMode, setPrecisionMode] = useState<PrecisionMode>(
+    initialBasis?.precision_mode === 'standard' ? 'standard' : 'precision',
+  );
+  const [decimalPlaces, setDecimalPlaces] = useState<DecimalPlaces>(
+    initialBasis?.decimal_places === 4 ? 4 : 3,
+  );
+  const [alignCentroids, setAlignCentroids] = useState<boolean>(
+    Boolean(initialBasis?.align_centroids),
+  );
+  const [recomputing, setRecomputing] = useState(false);
+  const [recomputeError, setRecomputeError] = useState<string | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<PendingRecomputeTarget | null>(null);
+  const [recomputeJob, setRecomputeJob] = useState<RecomputeJobState | null>(null);
+  const [recomputeElapsedSec, setRecomputeElapsedSec] = useState(0);
+  const [showBasisBar, setShowBasisBar] = useState(true);
+  const recomputeAbortRef = useRef<AbortController | null>(null);
+
+  // Sync local state whenever parent delivers a new comparison job
+  useEffect(() => {
+    recomputeAbortRef.current?.abort();
+    recomputeAbortRef.current = null;
+    const nextBasis = comparisonBasis ?? stats?.comparison_basis ?? null;
+    setActiveDiffUrls(diffUrls);
+    setActiveStats(stats ?? null);
+    setActivePartsDiff(Array.isArray(partsDiff) ? partsDiff : []);
+    setActiveDiffRegions(Array.isArray(diffRegions) ? diffRegions : []);
+    setActiveReports(reports ?? null);
+    setActiveTreeOld(treeOld);
+    setActiveTreeNew(treeNew);
+    setActiveBasis(nextBasis);
+    setActiveDurationMs(
+      typeof durationMs === 'number' && Number.isFinite(durationMs) ? durationMs : null,
+    );
+    if (nextBasis) {
+      setPrecisionMode(nextBasis.precision_mode === 'standard' ? 'standard' : 'precision');
+      setDecimalPlaces(nextBasis.decimal_places === 4 ? 4 : 3);
+      setAlignCentroids(Boolean(nextBasis.align_centroids));
+    }
+    setRecomputing(false);
+    setPendingTarget(null);
+    setRecomputeJob(null);
+    setRecomputeElapsedSec(0);
+    setRecomputeError(null);
+  }, [diffUrls, stats, comparisonBasis, durationMs, partsDiff, diffRegions, reports, treeOld, treeNew]);
+
+  // Abort in-flight recompute polling on unmount
+  useEffect(() => {
+    return () => {
+      recomputeAbortRef.current?.abort();
+      recomputeAbortRef.current = null;
+    };
+  }, []);
+
+  // Live elapsed timer during async server recompute
+  useEffect(() => {
+    if (!recomputing || !recomputeJob?.startedAtMs) {
+      setRecomputeElapsedSec(0);
+      return;
+    }
+    const startedAt = recomputeJob.startedAtMs;
+    setRecomputeElapsedSec(Math.max(0, (Date.now() - startedAt) / 1000));
+    const timer = window.setInterval(() => {
+      setRecomputeElapsedSec(Math.max(0, (Date.now() - startedAt) / 1000));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [recomputing, recomputeJob?.startedAtMs]);
+
+  const effectiveDiffId = useMemo(
+    () => extractDiffIdFromUrls(diffId, activeDiffUrls, activeReports),
+    [diffId, activeDiffUrls, activeReports],
+  );
+
+  const effectiveBasis = useMemo<ComparisonBasis>(() => {
+    const base = activeBasis ?? buildFallbackBasis(precisionMode, decimalPlaces, alignCentroids);
+    if (base.decimal_places === decimalPlaces) return base;
+    const th = base.thresholds_mm;
+    const coordLabel =
+      base.coordinate_frame_label ||
+      (base.coordinate_frame === 'CENTROID_ALIGNED'
+        ? '自動質心對齊（忽略整體平移）'
+        : '世界座標原點基準 (World Origin)');
+    const vec = base.alignment_translation_mm || [0, 0, 0];
+    const alignClause =
+      base.coordinate_frame === 'CENTROID_ALIGNED'
+        ? `已套用質心對齊平移（ΔX=${formatPlain(vec[0], decimalPlaces, true)}, ΔY=${formatPlain(vec[1], decimalPlaces, true)}, ΔZ=${formatPlain(vec[2], decimalPlaces, true)} mm）以忽略整體剛體平移`
+        : '採用原始 STEP 世界座標原點直接疊合比對（保留真實裝配位置偏移）';
+    return {
+      ...base,
+      decimal_places: decimalPlaces,
+      criteria_summary_zh: `本比對採【${base.precision_label}｜小數 ${decimalPlaces} 位】與【${coordLabel}】，依三大準則判定：(1) 零件層級依體積／表面積／外包絡與位移門檻（${formatPlain(th.part_displacement_mm, decimalPlaces)} mm）區分位移（MOVED）、幾何尺寸變更（MODIFIED）與新增／移除（ADDED/REMOVED）；(2) B-Rep 曲面拓撲依質心（${formatPlain(th.face_centroid_mm, decimalPlaces)} mm）、孔徑半徑（${formatPlain(th.cylinder_radius_mm, decimalPlaces)} mm）與平面偏移（${formatPlain(th.plane_offset_mm, decimalPlaces)} mm）進行精準配對；(3) ${alignClause}。`,
+    };
+  }, [activeBasis, precisionMode, decimalPlaces, alignCentroids]);
+
   const safeRegions = useMemo<DiffRegion[]>(
-    () => (Array.isArray(diffRegions) ? diffRegions : []),
-    [diffRegions],
+    () => (Array.isArray(activeDiffRegions) ? activeDiffRegions : []),
+    [activeDiffRegions],
   );
   const safeParts = useMemo<PartDiffItem[]>(
-    () => (Array.isArray(partsDiff) ? partsDiff : []),
-    [partsDiff],
+    () => (Array.isArray(activePartsDiff) ? activePartsDiff : []),
+    [activePartsDiff],
   );
 
   // Display & layer state
@@ -1754,29 +2180,289 @@ export function ModelDiffWorkbench({
     new Map(),
   );
 
+  const applyRecomputePayload = useCallback(
+    (
+      data: Record<string, any>,
+      nextMode: PrecisionMode,
+      nextAlign: boolean,
+      nextDp: DecimalPlaces,
+    ) => {
+      setPrecisionMode(nextMode);
+      setAlignCentroids(nextAlign);
+      setDecimalPlaces(nextDp);
+      if (data.diff_result) setActiveDiffUrls(data.diff_result);
+      if (data.stats) setActiveStats(data.stats);
+      if (Array.isArray(data.parts_diff)) setActivePartsDiff(data.parts_diff);
+      if (Array.isArray(data.diff_regions)) {
+        setActiveDiffRegions(data.diff_regions);
+        setSelectedRegionId((prev) =>
+          prev && data.diff_regions.some((r: DiffRegion) => r.id === prev)
+            ? prev
+            : null,
+        );
+      }
+      if (data.reports) setActiveReports(data.reports);
+      if (data.tree_old !== undefined) setActiveTreeOld(data.tree_old);
+      if (data.tree_new !== undefined) setActiveTreeNew(data.tree_new);
+      if (data.comparison_basis) {
+        setActiveBasis(data.comparison_basis);
+      } else if (data.stats?.comparison_basis) {
+        setActiveBasis(data.stats.comparison_basis);
+      }
+      if (typeof data.duration_ms === 'number' && Number.isFinite(data.duration_ms)) {
+        setActiveDurationMs(data.duration_ms);
+      }
+    },
+    [],
+  );
+
+  const handleRecompute = useCallback(
+    async (
+      nextMode: PrecisionMode,
+      nextAlign: boolean,
+      nextDp: DecimalPlaces,
+    ) => {
+      if (!effectiveDiffId) {
+        setPrecisionMode(nextMode);
+        setAlignCentroids(nextAlign);
+        setDecimalPlaces(nextDp);
+        return;
+      }
+      if (recomputing) return;
+
+      recomputeAbortRef.current?.abort();
+      const controller = new AbortController();
+      recomputeAbortRef.current = controller;
+
+      const startedAtMs = Date.now();
+      setRecomputing(true);
+      setRecomputeError(null);
+      setPendingTarget({ mode: nextMode, align: nextAlign, dp: nextDp });
+      setRecomputeElapsedSec(0);
+      setRecomputeJob({
+        jobId: '',
+        status: 'submitting',
+        queuePosition: 0,
+        activeAnalysis: 0,
+        analysisCapacity: 1,
+        progressPct: 8,
+        message: '正在送出伺服器重新比對請求...',
+        startedAtMs,
+      });
+
+      const waitAbortable = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (controller.signal.aborted) {
+            resolve();
+            return;
+          }
+          const id = window.setTimeout(() => {
+            controller.signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, ms);
+          const onAbort = () => {
+            window.clearTimeout(id);
+            resolve();
+          };
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+        });
+
+      const extractErrorDetail = async (resp: Response): Promise<string> => {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (typeof errJson?.detail === 'string') {
+            detail = errJson.detail;
+          } else if (typeof errJson?.detail?.message === 'string') {
+            detail = errJson.detail.message;
+          }
+        } catch {
+          // keep HTTP status fallback
+        }
+        return detail;
+      };
+
+      try {
+        const endpoint = resolveAssetUrl(
+          apiBase,
+          `/api/model-diff/${encodeURIComponent(effectiveDiffId)}/recompute`,
+        );
+        if (!endpoint) throw new Error('無效的 API 位址');
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            precision_mode: nextMode,
+            decimal_places: nextDp,
+            align_centroids: nextAlign,
+            async_mode: true,
+          }),
+        });
+        if (!response.ok) {
+          throw new Error(await extractErrorDetail(response));
+        }
+        const data = await response.json();
+
+        if (data?.async_job && data?.job_id) {
+          const jobId = String(data.job_id);
+          const pollUrl = resolveAssetUrl(
+            apiBase,
+            `/api/jobs/${encodeURIComponent(jobId)}`,
+          );
+          if (!pollUrl) throw new Error('無效的佇列輪詢位址');
+
+          setRecomputeJob({
+            jobId,
+            status: data.status === 'processing' ? 'processing' : 'queued',
+            queuePosition:
+              typeof data.queue_position === 'number' ? data.queue_position : 0,
+            activeAnalysis:
+              typeof data.active_analysis === 'number' ? data.active_analysis : 0,
+            analysisCapacity:
+              typeof data.analysis_capacity === 'number' && data.analysis_capacity > 0
+                ? data.analysis_capacity
+                : 1,
+            progressPct: 10,
+            message:
+              typeof data.message === 'string' && data.message
+                ? data.message
+                : '已排入伺服器 CAD 佇列，正在等待計算資源...',
+            startedAtMs,
+          });
+
+          while (!controller.signal.aborted) {
+            await waitAbortable(550);
+            if (controller.signal.aborted) return;
+
+            const pollResp = await fetch(pollUrl, {
+              method: 'GET',
+              credentials: 'same-origin',
+              signal: controller.signal,
+            });
+            if (!pollResp.ok) {
+              throw new Error(await extractErrorDetail(pollResp));
+            }
+            const jobData = await pollResp.json();
+            const rawStatus = String(jobData?.status || 'processing');
+
+            let computedPct = 15;
+            if (typeof jobData?.progress_pct === 'number' && Number.isFinite(jobData.progress_pct)) {
+              computedPct = Math.round(jobData.progress_pct);
+            } else if (typeof jobData?.progress === 'number' && Number.isFinite(jobData.progress)) {
+              computedPct = Math.round(jobData.progress * 100);
+            } else if (
+              jobData?.progress &&
+              typeof jobData.progress.total === 'number' &&
+              jobData.progress.total > 0
+            ) {
+              computedPct = Math.round(
+                (Number(jobData.progress.current || 0) / jobData.progress.total) * 100,
+              );
+            }
+            computedPct =
+              rawStatus === 'completed'
+                ? 100
+                : Math.max(8, Math.min(99, computedPct));
+
+            const qPos =
+              typeof jobData?.queue_position === 'number' ? jobData.queue_position : 0;
+            const activeSlots = Number(
+              jobData?.active_analysis ?? jobData?.active_workers ?? 0,
+            );
+            const capSlots = Math.max(
+              1,
+              Number(jobData?.analysis_capacity ?? jobData?.worker_limit ?? 1),
+            );
+            const stageMsg =
+              typeof jobData?.message === 'string' && jobData.message
+                ? jobData.message
+                : rawStatus === 'queued'
+                  ? '已排入伺服器 CAD 佇列，正在等待計算資源...'
+                  : '正在伺服器執行 B-Rep 精密差異比對與網格建置...';
+
+            setRecomputeJob({
+              jobId,
+              status:
+                rawStatus === 'completed'
+                  ? 'completed'
+                  : rawStatus === 'error'
+                    ? 'error'
+                    : rawStatus === 'queued'
+                      ? 'queued'
+                      : 'processing',
+              queuePosition: qPos,
+              activeAnalysis: Number.isFinite(activeSlots) ? activeSlots : 0,
+              analysisCapacity: Number.isFinite(capSlots) ? capSlots : 1,
+              progressPct: computedPct,
+              message: stageMsg,
+              startedAtMs,
+            });
+
+            if (rawStatus === 'completed') {
+              const resultPayload = jobData.recompute_result || jobData;
+              applyRecomputePayload(resultPayload, nextMode, nextAlign, nextDp);
+              return;
+            }
+            if (rawStatus === 'error') {
+              throw new Error(
+                String(jobData?.error || jobData?.message || '伺服器重新比對發生錯誤'),
+              );
+            }
+          }
+          return;
+        }
+
+        // Inline synchronous fallback payload
+        applyRecomputePayload(data, nextMode, nextAlign, nextDp);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        setRecomputeError(`重新比對失敗：${msg}`);
+      } finally {
+        if (recomputeAbortRef.current === controller) {
+          recomputeAbortRef.current = null;
+          setRecomputing(false);
+          setPendingTarget(null);
+          setRecomputeJob(null);
+        }
+      }
+    },
+    [apiBase, effectiveDiffId, recomputing, applyRecomputePayload],
+  );
+
   // Resolve STL & Report URLs safely (works for both relative & absolute URLs)
   const resolvedDiffUrls = useMemo<Partial<Record<StlLayerKey, string>>>(
     () => ({
-      unchanged: resolveAssetUrl(apiBase, diffUrls?.unchanged),
-      added: resolveAssetUrl(apiBase, diffUrls?.added),
-      removed: resolveAssetUrl(apiBase, diffUrls?.removed),
-      old_full: resolveAssetUrl(apiBase, diffUrls?.old_full),
-      new_full: resolveAssetUrl(apiBase, diffUrls?.new_full),
+      unchanged: resolveAssetUrl(apiBase, activeDiffUrls?.unchanged),
+      added: resolveAssetUrl(apiBase, activeDiffUrls?.added),
+      removed: resolveAssetUrl(apiBase, activeDiffUrls?.removed),
+      old_full: resolveAssetUrl(apiBase, activeDiffUrls?.old_full),
+      new_full: resolveAssetUrl(apiBase, activeDiffUrls?.new_full),
     }),
-    [apiBase, diffUrls],
+    [apiBase, activeDiffUrls],
   );
 
-  const reportLinks = useMemo(
-    () => ({
-      xlsx: resolveAssetUrl(apiBase, reports?.xlsx),
-      csv: resolveAssetUrl(apiBase, reports?.csv),
-      json: resolveAssetUrl(apiBase, reports?.json),
-    }),
-    [apiBase, reports],
-  );
+  const reportLinks = useMemo(() => {
+    const query = `precision_mode=${encodeURIComponent(precisionMode)}&decimal_places=${decimalPlaces}&align_centroids=${alignCentroids ? 'true' : 'false'}`;
+    if (effectiveDiffId) {
+      const basePath = `/api/model-diff/${encodeURIComponent(effectiveDiffId)}/export`;
+      return {
+        xlsx: resolveAssetUrl(apiBase, `${basePath}/xlsx?${query}`),
+        csv: resolveAssetUrl(apiBase, `${basePath}/csv?${query}`),
+        json: resolveAssetUrl(apiBase, `${basePath}/json?${query}`),
+      };
+    }
+    return {
+      xlsx: resolveAssetUrl(apiBase, activeReports?.xlsx),
+      csv: resolveAssetUrl(apiBase, activeReports?.csv),
+      json: resolveAssetUrl(apiBase, activeReports?.json),
+    };
+  }, [apiBase, effectiveDiffId, activeReports, precisionMode, decimalPlaces, alignCentroids]);
 
   // Guard against model_diff_v2 legacy fallback where added/removed point to full mesh when count === 0
-  const faceStats = stats?.face_stats;
+  const faceStats = activeStats?.face_stats;
   const hasAddedDiff = useMemo(() => {
     if (!resolvedDiffUrls.added) return false;
     if (faceStats) {
@@ -1799,8 +2485,8 @@ export function ModelDiffWorkbench({
   const stlState = useDiffStlGeometries(resolvedDiffUrls);
 
   // Compute authoritative world bounding box, center, and radius (never hardcoded!)
-  const backendCenter = stats?.model_center;
-  const backendRadius = stats?.model_radius;
+  const backendCenter = activeStats?.model_center;
+  const backendRadius = activeStats?.model_radius;
   const { worldBox, modelCenter, modelRadius } = useMemo(() => {
     const box = new THREE.Box3();
     if (stlState.worldBox && !stlState.worldBox.isEmpty()) {
@@ -1964,8 +2650,8 @@ export function ModelDiffWorkbench({
 
   // Annotated Old vs New trees
   const { oldTree, newTree } = useMemo(
-    () => annotateTreePair(treeOld, treeNew),
-    [treeOld, treeNew],
+    () => annotateTreePair(activeTreeOld, activeTreeNew),
+    [activeTreeOld, activeTreeNew],
   );
   const oldTreeCounts = useMemo(() => countTreeStats(oldTree), [oldTree]);
   const newTreeCounts = useMemo(() => countTreeStats(newTree), [newTree]);
@@ -2004,6 +2690,7 @@ export function ModelDiffWorkbench({
     modelRadius,
     diffRegions: safeRegions,
     selectedRegion,
+    decimalPlaces,
     onSelectRegion: handleSelectRegion,
     focusCommand,
     syncBusRef,
@@ -2163,7 +2850,7 @@ export function ModelDiffWorkbench({
             <CheckCircle size={13} color={similarityColor} />
             <span style={{ color: COLORS.textSecondary }}>面相似度</span>
             <strong style={{ color: similarityColor }}>
-              {similarityPct !== null ? `${similarityPct.toFixed(1)}%` : '--'}
+              {similarityPct !== null ? `${similarityPct.toFixed(2)}%` : '--'}
             </strong>
           </div>
 
@@ -2333,6 +3020,426 @@ export function ModelDiffWorkbench({
       </header>
 
       {/* =================================================================== */}
+      {/* PRECISION / DECIMAL / ALIGNMENT TOOLBAR + COMPARISON BASIS BANNER   */}
+      {/* =================================================================== */}
+      <div
+        style={{
+          flexShrink: 0,
+          background: COLORS.bgPanel,
+          borderBottom: `1px solid ${COLORS.border}`,
+          padding: '8px 14px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 7,
+        }}
+      >
+        {/* Controls Row */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 12,
+            }}
+          >
+            {/* Precision Mode Segmented Control */}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: COLORS.textSecondary,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Ruler size={12} color={COLORS.primary} />
+                <span>比對精度模式</span>
+              </span>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  padding: 2,
+                  borderRadius: 4,
+                  background: COLORS.bgCanvas,
+                  border: `1px solid ${COLORS.border}`,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    ['precision', '精密 0.005 mm'],
+                    ['standard', '標準 0.05 mm'],
+                  ] as const
+                ).map(([modeId, label]) => {
+                  const isPending =
+                    pendingTarget !== null &&
+                    pendingTarget.mode === modeId &&
+                    modeId !== precisionMode;
+                  const active = pendingTarget
+                    ? pendingTarget.mode === modeId
+                    : precisionMode === modeId;
+                  return (
+                    <button
+                      key={modeId}
+                      type="button"
+                      disabled={recomputing}
+                      title="切換比對精度門檻（需由伺服器重新計算 B-Rep 差異與網格）"
+                      onClick={() => {
+                        if (modeId !== precisionMode) {
+                          void handleRecompute(modeId, alignCentroids, decimalPlaces);
+                        }
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        height: 24,
+                        padding: '0 9px',
+                        borderRadius: 3,
+                        border: 'none',
+                        background: active ? COLORS.primary : 'transparent',
+                        color: active ? '#ffffff' : COLORS.textSecondary,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        fontVariantNumeric: 'tabular-nums',
+                        cursor: recomputing ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {isPending && <Loader2 size={11} color="#ffffff" className="animate-spin" />}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Decimal Places Segmented Control */}
+            <div
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              title="即時切換顯示小數位（前端即時更新，不需重算）"
+            >
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: COLORS.textSecondary,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                小數位數
+              </span>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  padding: 2,
+                  borderRadius: 4,
+                  background: COLORS.bgCanvas,
+                  border: `1px solid ${COLORS.border}`,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    [3, '3 位 (0.001 mm)'],
+                    [4, '4 位 (0.0001 mm)'],
+                  ] as const
+                ).map(([dpVal, label]) => {
+                  const active = decimalPlaces === dpVal;
+                  return (
+                    <button
+                      key={dpVal}
+                      type="button"
+                      title="即時切換顯示小數位（前端即時更新，不需重算）"
+                      onClick={() => setDecimalPlaces(dpVal)}
+                      style={{
+                        height: 24,
+                        padding: '0 9px',
+                        borderRadius: 3,
+                        border: 'none',
+                        background: active ? COLORS.primary : 'transparent',
+                        color: active ? '#ffffff' : COLORS.textSecondary,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        fontVariantNumeric: 'tabular-nums',
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Coordinate Alignment Segmented Control */}
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: COLORS.textSecondary,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <Compass size={12} color={COLORS.moved} />
+                <span>座標對齊</span>
+              </span>
+              <div
+                style={{
+                  display: 'inline-flex',
+                  padding: 2,
+                  borderRadius: 4,
+                  background: COLORS.bgCanvas,
+                  border: `1px solid ${COLORS.border}`,
+                  gap: 2,
+                }}
+              >
+                {(
+                  [
+                    [false, '世界座標基準'],
+                    [true, '忽略整體平移（自動對齊質心）'],
+                  ] as const
+                ).map(([alignVal, label]) => {
+                  const isPending =
+                    pendingTarget !== null &&
+                    pendingTarget.align === alignVal &&
+                    alignVal !== alignCentroids;
+                  const active = pendingTarget
+                    ? pendingTarget.align === alignVal
+                    : alignCentroids === alignVal;
+                  return (
+                    <button
+                      key={String(alignVal)}
+                      type="button"
+                      disabled={recomputing}
+                      title="切換座標對齊基準（需由伺服器重新計算 B-Rep 差異與網格）"
+                      onClick={() => {
+                        if (alignVal !== alignCentroids) {
+                          void handleRecompute(precisionMode, alignVal, decimalPlaces);
+                        }
+                      }}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        height: 24,
+                        padding: '0 9px',
+                        borderRadius: 3,
+                        border: 'none',
+                        background: active ? COLORS.primary : 'transparent',
+                        color: active ? '#ffffff' : COLORS.textSecondary,
+                        fontSize: 11,
+                        fontWeight: 600,
+                        cursor: recomputing ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {isPending && <Loader2 size={11} color="#ffffff" className="animate-spin" />}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Right Status / Toggle Basis Disclosure */}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            {recomputing && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '3px 8px',
+                  borderRadius: 4,
+                  background: COLORS.bgHeader,
+                  border: `1px solid ${COLORS.primary}`,
+                  color: '#93c5fd',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <Loader2 size={12} color={COLORS.primary} className="animate-spin" />
+                <span>
+                  {recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                    ? `佇列排隊第 ${recomputeJob.queuePosition} 位`
+                    : `伺服器重算中 ${recomputeJob?.progressPct ?? 8}%`}
+                </span>
+              </span>
+            )}
+
+            {recomputeError && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '3px 8px',
+                  borderRadius: 4,
+                  background: COLORS.removedBg,
+                  border: `1px solid ${COLORS.removedBorder}`,
+                  color: '#fca5a5',
+                  fontSize: 11,
+                }}
+              >
+                <AlertTriangle size={12} color={COLORS.removed} />
+                <span>{recomputeError}</span>
+              </span>
+            )}
+
+            {activeDurationMs !== null && (
+              <span
+                style={{
+                  fontSize: 11,
+                  color: COLORS.textMuted,
+                  fontVariantNumeric: 'tabular-nums',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                比對耗時 {(activeDurationMs / 1000).toFixed(2)} s
+              </span>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowBasisBar((v) => !v)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                height: 26,
+                padding: '0 8px',
+                borderRadius: 4,
+                border: `1px solid ${COLORS.borderStrong}`,
+                background: COLORS.bgHeader,
+                color: COLORS.textSecondary,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <ShieldCheck size={12} color={COLORS.added} />
+              <span>比對依據與精度基準</span>
+              {showBasisBar ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            </button>
+          </div>
+        </div>
+
+        {/* Comparison Basis Disclosure Bar */}
+        {showBasisBar && (
+          <div
+            style={{
+              padding: '7px 10px',
+              borderRadius: 4,
+              background: COLORS.bgHeader,
+              border: `1px solid ${COLORS.border}`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 11,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 7px',
+                  borderRadius: 3,
+                  background: '#1e293b',
+                  border: `1px solid ${COLORS.primary}`,
+                  color: '#93c5fd',
+                  fontWeight: 700,
+                }}
+              >
+                <ShieldCheck size={11} />
+                <span>{effectiveBasis.precision_label}</span>
+              </span>
+
+              <span
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: 3,
+                  background: COLORS.bgPanel,
+                  border: `1px solid ${COLORS.border}`,
+                  color: COLORS.textPrimary,
+                  fontFamily:
+                    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                }}
+              >
+                質心 {formatPlain(effectiveBasis.thresholds_mm.face_centroid_mm, decimalPlaces)} mm
+                {' | '}孔徑半徑 {formatPlain(effectiveBasis.thresholds_mm.cylinder_radius_mm, decimalPlaces)} mm
+                {' | '}平面偏移 {formatPlain(effectiveBasis.thresholds_mm.plane_offset_mm, decimalPlaces)} mm
+                {' | '}零件位移 {formatPlain(effectiveBasis.thresholds_mm.part_displacement_mm, decimalPlaces)} mm
+              </span>
+
+              <span
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: 3,
+                  background: COLORS.bgPanel,
+                  border: `1px solid ${effectiveBasis.coordinate_frame === 'CENTROID_ALIGNED' ? COLORS.movedBorder : COLORS.border}`,
+                  color:
+                    effectiveBasis.coordinate_frame === 'CENTROID_ALIGNED'
+                      ? COLORS.moved
+                      : COLORS.textSecondary,
+                  fontWeight: 600,
+                }}
+              >
+                座標基準：
+                {effectiveBasis.coordinate_frame === 'CENTROID_ALIGNED'
+                  ? `自動質心對齊 Δ=(${formatPlain(effectiveBasis.alignment_translation_mm[0], decimalPlaces, true)}, ${formatPlain(effectiveBasis.alignment_translation_mm[1], decimalPlaces, true)}, ${formatPlain(effectiveBasis.alignment_translation_mm[2], decimalPlaces, true)}) mm`
+                  : '世界座標原點基準 (WORLD_ORIGIN)'}
+              </span>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: 6,
+                fontSize: 11,
+                color: COLORS.textSecondary,
+                lineHeight: 1.45,
+              }}
+            >
+              <Info size={12} color={COLORS.textMuted} style={{ marginTop: 2, flexShrink: 0 }} />
+              <span>{effectiveBasis.criteria_summary_zh}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* =================================================================== */}
       {/* MAIN 3-COLUMN ENGINEERING WORKSPACE                                 */}
       {/* =================================================================== */}
       <div
@@ -2470,7 +3577,7 @@ export function ModelDiffWorkbench({
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {wiperAxis.toUpperCase()} = {formatNumber(wiperCoordMm, 1)} mm
+                  {wiperAxis.toUpperCase()} = {formatNumber(wiperCoordMm, decimalPlaces)} mm
                 </span>
               </div>
 
@@ -2854,7 +3961,7 @@ export function ModelDiffWorkbench({
                     }}
                   >
                     {similarityPct !== null
-                      ? `${similarityPct.toFixed(1)}%`
+                      ? `${similarityPct.toFixed(2)}%`
                       : '--'}
                   </strong>
                 </div>
@@ -2907,13 +4014,13 @@ export function ModelDiffWorkbench({
                   style={{
                     fontSize: 14,
                     fontWeight: 700,
-                    color: getDeltaColor(stats?.diff?.volume),
+                    color: getDeltaColor(activeStats?.diff?.volume),
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {formatSigned(stats?.diff?.volume, 2, 'mm³')}
+                  {formatSigned(activeStats?.diff?.volume, decimalPlaces, 'mm³')}
                 </div>
-                {stats?.old && stats?.new && (
+                {activeStats?.old && activeStats?.new && (
                   <div
                     style={{
                       fontSize: 10,
@@ -2922,8 +4029,8 @@ export function ModelDiffWorkbench({
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    舊 {formatNumber(stats.old.volume, 1)} → 新{' '}
-                    {formatNumber(stats.new.volume, 1)}
+                    舊 {formatNumber(activeStats.old.volume, decimalPlaces)} → 新{' '}
+                    {formatNumber(activeStats.new.volume, decimalPlaces)}
                   </div>
                 )}
               </div>
@@ -2945,13 +4052,13 @@ export function ModelDiffWorkbench({
                   style={{
                     fontSize: 14,
                     fontWeight: 700,
-                    color: getDeltaColor(stats?.diff?.area),
+                    color: getDeltaColor(activeStats?.diff?.area),
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
-                  {formatSigned(stats?.diff?.area, 2, 'mm²')}
+                  {formatSigned(activeStats?.diff?.area, decimalPlaces, 'mm²')}
                 </div>
-                {stats?.old && stats?.new && (
+                {activeStats?.old && activeStats?.new && (
                   <div
                     style={{
                       fontSize: 10,
@@ -2960,8 +4067,8 @@ export function ModelDiffWorkbench({
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
-                    舊 {formatNumber(stats.old.area, 1)} → 新{' '}
-                    {formatNumber(stats.new.area, 1)}
+                    舊 {formatNumber(activeStats.old.area, decimalPlaces)} → 新{' '}
+                    {formatNumber(activeStats.new.area, decimalPlaces)}
                   </div>
                 )}
               </div>
@@ -2990,8 +4097,8 @@ export function ModelDiffWorkbench({
                   }}
                 >
                   {(['X', 'Y', 'Z'] as const).map((axisLabel, idx) => {
-                    const newVal = stats?.new?.bbox?.[idx];
-                    const deltaVal = stats?.diff?.bbox?.[idx];
+                    const newVal = activeStats?.new?.bbox?.[idx];
+                    const deltaVal = activeStats?.diff?.bbox?.[idx];
                     return (
                       <div key={axisLabel} style={{ display: 'contents' }}>
                         <span
@@ -3003,7 +4110,7 @@ export function ModelDiffWorkbench({
                           {axisLabel}
                         </span>
                         <span style={{ color: COLORS.textPrimary }}>
-                          {formatNumber(newVal, 2)}
+                          {formatNumber(newVal, decimalPlaces)}
                         </span>
                         <span
                           style={{
@@ -3011,7 +4118,7 @@ export function ModelDiffWorkbench({
                             fontWeight: 600,
                           }}
                         >
-                          ({formatSigned(deltaVal, 2)})
+                          ({formatSigned(deltaVal, decimalPlaces)})
                         </span>
                       </div>
                     );
@@ -3142,14 +4249,14 @@ export function ModelDiffWorkbench({
                 </span>
                 <span
                   style={{
-                    maxWidth: 200,
+                    maxWidth: 230,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
                     color: COLORS.textPrimary,
                   }}
                 >
-                  {selectedRegion.title}
+                  {formatRegionTextForDecimals(selectedRegion, decimalPlaces).title}
                 </span>
                 <button
                   type="button"
@@ -3302,6 +4409,218 @@ export function ModelDiffWorkbench({
               </div>
             )}
           </div>
+
+          {/* Prominent 3D Viewport Center Progress & Queue Overlay during Async Recompute */}
+          {recomputing && (
+            <div
+              role="status"
+              aria-live="polite"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 45,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                background: 'rgba(10, 10, 10, 0.56)',
+                backdropFilter: 'blur(2px)',
+                padding: 16,
+              }}
+            >
+              <div
+                style={{
+                  width: 430,
+                  maxWidth: '100%',
+                  background: 'rgba(17,17,17,0.88)',
+                  border: '1px solid #2563eb',
+                  borderRadius: 6,
+                  padding: '18px 20px',
+                  boxShadow: '0 18px 42px rgba(0, 0, 0, 0.65)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                    <Loader2 size={18} color="#2563eb" className="animate-spin" />
+                    <span
+                      style={{
+                        fontSize: 15,
+                        fontWeight: 700,
+                        color: COLORS.textPrimary,
+                        letterSpacing: '0.01em',
+                      }}
+                    >
+                      伺服器 CAD 佇列重新計算中
+                    </span>
+                  </div>
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      background: '#262626',
+                      border: `1px solid ${COLORS.borderStrong}`,
+                      color: COLORS.textSecondary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      fontVariantNumeric: 'tabular-nums',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Clock size={12} color={COLORS.textSecondary} />
+                    <span>已耗時 {recomputeElapsedSec.toFixed(1)} s</span>
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 12,
+                    color: '#bfdbfe',
+                    background: '#171717',
+                    border: `1px solid ${COLORS.border}`,
+                    borderRadius: 4,
+                    padding: '6px 10px',
+                    fontWeight: 600,
+                  }}
+                >
+                  套用：
+                  {(pendingTarget?.mode ?? precisionMode) === 'precision'
+                    ? '精密 0.005 mm'
+                    : '標準 0.05 mm'}
+                  {' · '}
+                  {(pendingTarget?.align ?? alignCentroids)
+                    ? '忽略整體平移（自動對齊質心）'
+                    : '世界座標基準'}
+                </div>
+
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '6px 10px',
+                    borderRadius: 4,
+                    fontSize: 12,
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                    background:
+                      recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                        ? '#262626'
+                        : recomputeJob?.status === 'processing'
+                          ? '#172554'
+                          : '#262626',
+                    border:
+                      recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                        ? '1px solid #f59e0b'
+                        : recomputeJob?.status === 'processing'
+                          ? '1px solid #2563eb'
+                          : `1px solid ${COLORS.borderStrong}`,
+                    color:
+                      recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                        ? '#fde68a'
+                        : recomputeJob?.status === 'processing'
+                          ? '#bfdbfe'
+                          : COLORS.textPrimary,
+                  }}
+                >
+                  <Server
+                    size={14}
+                    color={
+                      recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                        ? '#f59e0b'
+                        : '#60a5fa'
+                    }
+                  />
+                  <span>
+                    {recomputeJob?.status === 'queued' && recomputeJob.queuePosition > 0
+                      ? `目前排隊順位：第 ${recomputeJob.queuePosition} 位`
+                      : recomputeJob?.status === 'processing'
+                        ? '伺服器正在運算（已取得運算通道）'
+                        : '正在排入伺服器運算佇列...'}
+                  </span>
+                  {recomputeJob && recomputeJob.analysisCapacity > 0 && (
+                    <span
+                      style={{
+                        marginLeft: 'auto',
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: COLORS.textSecondary,
+                      }}
+                    >
+                      通道 {Math.min(recomputeJob.analysisCapacity, Math.max(recomputeJob.status === 'processing' ? 1 : 0, recomputeJob.activeAnalysis))}/{recomputeJob.analysisCapacity}
+                    </span>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 12,
+                      color: COLORS.textSecondary,
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {recomputeJob?.message || '正在伺服器執行 B-Rep 精密差異比對與網格建置...'}
+                    </span>
+                    <span
+                      style={{
+                        color: '#93c5fd',
+                        fontWeight: 700,
+                        fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {recomputeJob?.progressPct ?? 8}%
+                    </span>
+                  </div>
+                  <div
+                    role="progressbar"
+                    aria-label="3D 差異重新計算進度"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={recomputeJob?.progressPct ?? 8}
+                    style={{
+                      width: '100%',
+                      height: 6,
+                      borderRadius: 3,
+                      background: '#262626',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(5, Math.min(100, recomputeJob?.progressPct ?? 8))}%`,
+                        height: '100%',
+                        background: '#2563eb',
+                        transition: 'width 260ms ease',
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 3D Viewports: Single Canvas vs Split Dual-Synced Canvases */}
           {displayMode === 'split' ? (
@@ -3547,7 +4866,7 @@ export function ModelDiffWorkbench({
                       </span>
                       <span style={{ color: COLORS.textSecondary }}>
                         {wiperAxis.toUpperCase()} ={' '}
-                        {formatNumber(wiperCoordMm, 1)} mm ({wiperPct.toFixed(0)}
+                        {formatNumber(wiperCoordMm, decimalPlaces)} mm ({wiperPct.toFixed(0)}
                         %)
                       </span>
                       <span
@@ -3789,6 +5108,10 @@ export function ModelDiffWorkbench({
                     const meta = getRegionMeta(region.kind);
                     const sev = getSeverityMeta(region.severity);
                     const isSelected = region.id === selectedRegionId;
+                    const formattedText = formatRegionTextForDecimals(
+                      region,
+                      decimalPlaces,
+                    );
                     return (
                       <button
                         key={region.id}
@@ -3894,7 +5217,7 @@ export function ModelDiffWorkbench({
                             lineHeight: 1.35,
                           }}
                         >
-                          {region.title}
+                          {formattedText.title}
                         </div>
 
                         {/* Description */}
@@ -3905,7 +5228,7 @@ export function ModelDiffWorkbench({
                             lineHeight: 1.45,
                           }}
                         >
-                          {region.description}
+                          {formattedText.description}
                         </div>
 
                         {/* Coordinates & Area Delta Metadata */}
@@ -3928,9 +5251,9 @@ export function ModelDiffWorkbench({
                                 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
                             }}
                           >
-                            ({formatNumber(region.center[0], 1)},{' '}
-                            {formatNumber(region.center[1], 1)},{' '}
-                            {formatNumber(region.center[2], 1)})
+                            ({formatNumber(region.center[0], decimalPlaces)},{' '}
+                            {formatNumber(region.center[1], decimalPlaces)},{' '}
+                            {formatNumber(region.center[2], decimalPlaces)})
                           </span>
 
                           <span
@@ -3941,21 +5264,21 @@ export function ModelDiffWorkbench({
                               flexShrink: 0,
                             }}
                           >
-                            {region.added_area_mm2 > 0.01 && (
+                            {region.added_area_mm2 > 0.0005 && (
                               <span
                                 style={{ color: COLORS.added, fontWeight: 600 }}
                               >
-                                +{formatNumber(region.added_area_mm2, 1)} mm²
+                                +{formatNumber(region.added_area_mm2, decimalPlaces)} mm²
                               </span>
                             )}
-                            {region.removed_area_mm2 > 0.01 && (
+                            {region.removed_area_mm2 > 0.0005 && (
                               <span
                                 style={{
                                   color: COLORS.removed,
                                   fontWeight: 600,
                                 }}
                               >
-                                -{formatNumber(region.removed_area_mm2, 1)} mm²
+                                -{formatNumber(region.removed_area_mm2, decimalPlaces)} mm²
                               </span>
                             )}
                           </span>
@@ -4066,13 +5389,17 @@ export function ModelDiffWorkbench({
                 ) : (
                   filteredParts.map((part, idx) => {
                     const meta = getPartStatusMeta(part.status);
+                    const displayName = getPartDisplayName(part);
+                    const canonicalKey = getPartCanonicalKey(part);
+                    const shiftVec = getPartShiftVec(part);
+                    const shiftThreshold = precisionMode === 'precision' ? 0.001 : 0.01;
                     const hasShift =
-                      (typeof part.shift_mm === 'number' &&
-                        part.shift_mm > 0.01) ||
-                      isFiniteVec3(part.shift_vec);
+                      typeof part.shift_mm === 'number' &&
+                      part.shift_mm > shiftThreshold;
+                    const partSummary = formatPartSummaryForDecimals(part, decimalPlaces);
                     return (
                       <div
-                        key={`${part.part_name}-${idx}`}
+                        key={`${displayName}-${idx}`}
                         style={{
                           padding: 10,
                           borderRadius: 6,
@@ -4093,7 +5420,7 @@ export function ModelDiffWorkbench({
                         >
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <div
-                              title={part.part_name}
+                              title={displayName}
                               style={{
                                 fontSize: 13,
                                 fontWeight: 600,
@@ -4101,22 +5428,21 @@ export function ModelDiffWorkbench({
                                 wordBreak: 'break-word',
                               }}
                             >
-                              {part.part_name}
+                              {displayName}
                             </div>
-                            {part.canonical_key &&
-                              part.canonical_key !== part.part_name && (
-                                <div
-                                  style={{
-                                    fontSize: 10,
-                                    color: COLORS.textMuted,
-                                    fontFamily:
-                                      'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                                    marginTop: 2,
-                                  }}
-                                >
-                                  Key: {part.canonical_key}
-                                </div>
-                              )}
+                            {canonicalKey && canonicalKey !== displayName && (
+                              <div
+                                style={{
+                                  fontSize: 10,
+                                  color: COLORS.textMuted,
+                                  fontFamily:
+                                    'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                                  marginTop: 2,
+                                }}
+                              >
+                                Key: {canonicalKey}
+                              </div>
+                            )}
                           </div>
 
                           <span
@@ -4135,7 +5461,7 @@ export function ModelDiffWorkbench({
                           </span>
                         </div>
 
-                        {part.summary && (
+                        {partSummary && (
                           <div
                             style={{
                               fontSize: 12,
@@ -4143,7 +5469,7 @@ export function ModelDiffWorkbench({
                               lineHeight: 1.45,
                             }}
                           >
-                            {part.summary}
+                            {partSummary}
                           </div>
                         )}
 
@@ -4176,7 +5502,7 @@ export function ModelDiffWorkbench({
                                     fontWeight: 600,
                                   }}
                                 >
-                                  {formatSigned(part.delta_volume, 2, 'mm³')}
+                                  {formatSigned(part.delta_volume, decimalPlaces, 'mm³')}
                                 </span>
                               </div>
                             )}
@@ -4201,10 +5527,10 @@ export function ModelDiffWorkbench({
                                   }}
                                 >
                                   {typeof part.shift_mm === 'number'
-                                    ? `${formatNumber(part.shift_mm, 2)} mm`
+                                    ? `${formatNumber(part.shift_mm, decimalPlaces)} mm`
                                     : ''}
-                                  {isFiniteVec3(part.shift_vec)
-                                    ? ` (${formatSigned(part.shift_vec[0], 1)}, ${formatSigned(part.shift_vec[1], 1)}, ${formatSigned(part.shift_vec[2], 1)})`
+                                  {shiftVec
+                                    ? ` (${formatSigned(shiftVec[0], decimalPlaces)}, ${formatSigned(shiftVec[1], decimalPlaces)}, ${formatSigned(shiftVec[2], decimalPlaces)})`
                                     : ''}
                                 </span>
                               </div>

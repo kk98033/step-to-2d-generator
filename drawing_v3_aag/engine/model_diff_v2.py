@@ -29,6 +29,7 @@ from OCC.Core.Bnd import Bnd_Box
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.BRepAdaptor import BRepAdaptor_Surface
 from OCC.Core.BRepBndLib import brepbndlib
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCC.Core.BRepGProp import brepgprop
 from OCC.Core.BRepMesh import BRepMesh_IncrementalMesh
 from OCC.Core.GeomAbs import (
@@ -39,6 +40,7 @@ from OCC.Core.GeomAbs import (
     GeomAbs_Sphere,
     GeomAbs_Torus,
 )
+from OCC.Core.gp import gp_Trsf, gp_Vec
 from OCC.Core.GProp import GProp_GProps
 from OCC.Core.STEPCAFControl import STEPCAFControl_Reader
 from OCC.Core.StlAPI import StlAPI_Writer
@@ -63,6 +65,148 @@ ENGINE_VERSION = "model_diff_v2"
 DEFAULT_STL_DEFLECTION = 0.15
 FACE_GRID_CELL_MM = 0.50
 MAX_DIFF_REGIONS = 40
+DEFAULT_PRECISION_MODE = "precision"
+DEFAULT_DECIMAL_PLACES = 3
+
+
+@dataclass(frozen=True)
+class _DiffThresholds:
+    mode: str
+    label: str
+    face_centroid_mm: float
+    cylinder_radius_mm: float
+    plane_offset_mm: float
+    part_displacement_mm: float
+    bbox_span_mm: float
+    bbox_bound_mm: float
+    area_abs_mm2: float
+    area_rel: float
+    part_vol_rel: float
+    part_area_rel: float
+    part_bbox_abs_mm: float
+    part_bbox_rel: float
+    min_part_changed_area_mm2: float
+    stl_deflection: float
+
+
+PRECISION_PROFILES: Dict[str, _DiffThresholds] = {
+    "precision": _DiffThresholds(
+        mode="precision",
+        label="精密模式 (0.005 mm)",
+        face_centroid_mm=0.005,
+        cylinder_radius_mm=0.005,
+        plane_offset_mm=0.005,
+        part_displacement_mm=0.005,
+        bbox_span_mm=0.008,
+        bbox_bound_mm=0.010,
+        area_abs_mm2=0.005,
+        area_rel=0.002,
+        part_vol_rel=0.0005,
+        part_area_rel=0.0005,
+        part_bbox_abs_mm=0.005,
+        part_bbox_rel=0.0,
+        min_part_changed_area_mm2=0.01,
+        stl_deflection=0.12,
+    ),
+    "standard": _DiffThresholds(
+        mode="standard",
+        label="標準模式 (0.050 mm)",
+        face_centroid_mm=0.12,
+        cylinder_radius_mm=0.05,
+        plane_offset_mm=0.05,
+        part_displacement_mm=0.05,
+        bbox_span_mm=0.15,
+        bbox_bound_mm=0.25,
+        area_abs_mm2=0.05,
+        area_rel=0.01,
+        part_vol_rel=0.005,
+        part_area_rel=0.005,
+        part_bbox_abs_mm=0.05,
+        part_bbox_rel=0.005,
+        min_part_changed_area_mm2=0.10,
+        stl_deflection=DEFAULT_STL_DEFLECTION,
+    ),
+}
+
+
+def normalize_precision_mode(precision_mode: Optional[str]) -> str:
+    val = (precision_mode or DEFAULT_PRECISION_MODE).strip().lower()
+    if val in PRECISION_PROFILES:
+        return val
+    return DEFAULT_PRECISION_MODE
+
+
+def normalize_decimal_places(decimal_places: Optional[int]) -> int:
+    try:
+        dp = int(decimal_places) if decimal_places is not None else DEFAULT_DECIMAL_PLACES
+    except (TypeError, ValueError):
+        dp = DEFAULT_DECIMAL_PLACES
+    return 4 if dp >= 4 else 3
+
+
+def get_precision_thresholds(precision_mode: Optional[str]) -> _DiffThresholds:
+    return PRECISION_PROFILES[normalize_precision_mode(precision_mode)]
+
+
+def _fmt_num(val: float, dp: int, signed: bool = False) -> str:
+    # Avoid "-0.000" / "-0.0000" artifacts from tiny negative floats
+    eps = 0.5 * (10.0 ** (-dp))
+    cleaned = 0.0 if abs(val) < eps else float(val)
+    if signed:
+        return f"{cleaned:+.{dp}f}"
+    return f"{cleaned:.{dp}f}"
+
+
+def _build_comparison_basis(
+    thresholds: _DiffThresholds,
+    decimal_places: int,
+    align_centroids: bool,
+    alignment_translation_mm: Tuple[float, float, float],
+) -> Dict[str, Any]:
+    dp = normalize_decimal_places(decimal_places)
+    tx, ty, tz = alignment_translation_mm
+    coord_frame = "CENTROID_ALIGNED" if align_centroids else "WORLD_ORIGIN"
+    coord_label = (
+        "自動質心對齊（忽略整體平移）"
+        if align_centroids
+        else "世界座標原點基準 (World Origin)"
+    )
+    if align_centroids:
+        align_clause = (
+            f"已套用質心對齊平移（ΔX={_fmt_num(tx, dp, True)}, "
+            f"ΔY={_fmt_num(ty, dp, True)}, ΔZ={_fmt_num(tz, dp, True)} mm）以忽略整體剛體平移"
+        )
+    else:
+        align_clause = "採用原始 STEP 世界座標原點直接疊合比對（保留真實裝配位置偏移）"
+
+    criteria_summary_zh = (
+        f"本比對採【{thresholds.label}｜小數 {dp} 位】與【{coord_label}】，依三大準則判定："
+        f"(1) 零件層級依體積／表面積／外包絡與位移門檻（{_fmt_num(thresholds.part_displacement_mm, dp)} mm）"
+        f"區分位移（MOVED）、幾何尺寸變更（MODIFIED）與新增／移除（ADDED/REMOVED）；"
+        f"(2) B-Rep 曲面拓撲依質心（{_fmt_num(thresholds.face_centroid_mm, dp)} mm）、"
+        f"孔徑半徑（{_fmt_num(thresholds.cylinder_radius_mm, dp)} mm）"
+        f"與平面偏移（{_fmt_num(thresholds.plane_offset_mm, dp)} mm）進行精準配對；"
+        f"(3) {align_clause}。"
+    )
+
+    return {
+        "precision_mode": thresholds.mode,
+        "precision_label": thresholds.label,
+        "decimal_places": dp,
+        "coordinate_frame": coord_frame,
+        "coordinate_frame_label": coord_label,
+        "align_centroids": bool(align_centroids),
+        "alignment_translation_mm": [round(tx, 5), round(ty, 5), round(tz, 5)],
+        "thresholds_mm": {
+            "face_centroid_mm": thresholds.face_centroid_mm,
+            "cylinder_radius_mm": thresholds.cylinder_radius_mm,
+            "plane_offset_mm": thresholds.plane_offset_mm,
+            "part_displacement_mm": thresholds.part_displacement_mm,
+            "bbox_span_mm": thresholds.bbox_span_mm,
+            "bbox_bound_mm": thresholds.bbox_bound_mm,
+        },
+        "criteria_summary_zh": criteria_summary_zh,
+    }
 
 _GENERIC_XCAF_NAMES = frozenset(
     {
@@ -299,13 +443,27 @@ def _count_subshapes(shape: TopoDS_Shape, shape_type: Any) -> int:
     return fmap.Size()
 
 
-def _compute_bbox(shape: TopoDS_Shape) -> Tuple[float, float, float, float, float, float]:
+def _compute_bbox(shape: TopoDS_Shape, exact: bool = True) -> Tuple[float, float, float, float, float, float]:
     box = Bnd_Box()
-    brepbndlib.Add(shape, box)
+    if exact:
+        try:
+            brepbndlib.AddOptimal(shape, box, False, False)
+        except Exception:
+            brepbndlib.Add(shape, box, False)
+    else:
+        brepbndlib.Add(shape, box, False)
     if box.IsVoid():
         return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     xmin, ymin, zmin, xmax, ymax, zmax = box.Get()
     return (float(xmin), float(ymin), float(zmin), float(xmax), float(ymax), float(zmax))
+
+
+def _translate_shape_exact(shape: TopoDS_Shape, dx: float, dy: float, dz: float) -> TopoDS_Shape:
+    if abs(dx) < 1e-12 and abs(dy) < 1e-12 and abs(dz) < 1e-12:
+        return shape
+    trsf = gp_Trsf()
+    trsf.SetTranslation(gp_Vec(float(dx), float(dy), float(dz)))
+    return BRepBuilderAPI_Transform(shape, trsf, True).Shape()
 
 
 def _compute_shape_props(
@@ -355,11 +513,11 @@ def _compute_shape_props(
         pass
 
     return {
-        "volume": round(volume, 4),
-        "area": round(area, 4),
-        "bbox": [round(dx, 4), round(dy, 4), round(dz, 4)],
-        "bbox_bounds": [round(v, 4) for v in bbox_bounds],
-        "centroid": [round(v, 4) for v in centroid],
+        "volume": round(volume, 5),
+        "area": round(area, 5),
+        "bbox": [round(dx, 5), round(dy, 5), round(dz, 5)],
+        "bbox_bounds": [round(v, 5) for v in bbox_bounds],
+        "centroid": [round(v, 5) for v in centroid],
     }
 
 
@@ -451,6 +609,7 @@ def _build_part_entry(
 def _extract_parts_and_tree(
     step_filepath: str,
     full_shape: TopoDS_Shape,
+    translation: Tuple[float, float, float] = (0.0, 0.0, 0.0),
 ) -> Tuple[List[_PartEntry], Dict[str, Any]]:
     """Extract world-placed part entries and assembly tree in a single XCAF pass."""
     stem = os.path.splitext(os.path.basename(step_filepath))[0]
@@ -569,11 +728,15 @@ def _extract_parts_and_tree(
     for nm, _ in expanded:
         totals[nm] += 1
 
+    tx, ty, tz = translation
+    has_translation = abs(tx) > 1e-12 or abs(ty) > 1e-12 or abs(tz) > 1e-12
+
     parts: List[_PartEntry] = []
     for idx, (nm, sh) in enumerate(expanded):
         seen_counts[nm] += 1
         disp = f"{nm} #{seen_counts[nm]}" if totals[nm] > 1 else nm
-        parts.append(_build_part_entry(idx, nm, disp, sh))
+        placed_sh = _translate_shape_exact(sh, tx, ty, tz) if has_translation else sh
+        parts.append(_build_part_entry(idx, nm, disp, placed_sh))
 
     return parts, tree_root
 
@@ -590,12 +753,55 @@ def _extract_solids_or_shells(shape: TopoDS_Shape) -> List[TopoDS_Shape]:
     return [shape] if _shape_has_faces(shape) else []
 
 
+def _format_part_summary(part: Dict[str, Any], decimal_places: int) -> str:
+    dp = normalize_decimal_places(decimal_places)
+    status = part["status"]
+    if status == "REMOVED":
+        fc = int(part.get("face_count", 0) or 0)
+        return f"移除零件（體積 {_fmt_num(part['old_volume'], dp)} mm³，{fc} 個面）"
+    if status == "ADDED":
+        fc = int(part.get("face_count", 0) or 0)
+        return f"新增零件（體積 {_fmt_num(part['new_volume'], dp)} mm³，{fc} 個面）"
+    if status == "UNCHANGED":
+        return "無幾何與位置變更"
+    if status == "MOVED":
+        return (
+            f"零件平移位移 {_fmt_num(part['shift_mm'], dp)} mm"
+            f"（ΔX={_fmt_num(part['dx'], dp, True)}, "
+            f"ΔY={_fmt_num(part['dy'], dp, True)}, "
+            f"ΔZ={_fmt_num(part['dz'], dp, True)} mm）"
+        )
+    mod_kind = part.get("_mod_kind", "GENERAL")
+    delta_vol = float(part.get("delta_volume", 0.0) or 0.0)
+    delta_area = float(part.get("delta_area", 0.0) or 0.0)
+    delta_vol_pct = float(part.get("delta_volume_pct", 0.0) or 0.0)
+    shift_mm = float(part.get("shift_mm", 0.0) or 0.0)
+    shift_tol = float(part.get("_shift_tol_mm", 0.05) or 0.05)
+    if mod_kind == "ROTATED":
+        return "零件原地旋轉或姿態變更"
+    if mod_kind == "LOCAL_FACES":
+        return (
+            f"局部幾何變更（體積 {_fmt_num(delta_vol, dp, True)} mm³，"
+            f"表面積 {_fmt_num(delta_area, dp, True)} mm²）"
+        )
+    parts_msg: List[str] = []
+    if abs(delta_vol) >= 0.001:
+        parts_msg.append(f"體積 {_fmt_num(delta_vol, dp, True)} mm³ ({delta_vol_pct:+.2f}%)")
+    if abs(delta_area) >= 0.005:
+        parts_msg.append(f"表面積 {_fmt_num(delta_area, dp, True)} mm²")
+    if shift_mm > shift_tol:
+        parts_msg.append(f"質心偏移 {_fmt_num(shift_mm, dp)} mm")
+    return "幾何修改：" + "、".join(parts_msg) if parts_msg else "幾何拓撲變更"
+
+
 def _compare_parts(
     old_parts: Sequence[_PartEntry],
     new_parts: Sequence[_PartEntry],
     model_diag: float,
     unmatched_old_faces: Sequence[_FaceDesc],
     unmatched_new_faces: Sequence[_FaceDesc],
+    thresholds: _DiffThresholds,
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
 ) -> List[Dict[str, Any]]:
     """Match old & new assembly parts by canonical name and geometric similarity."""
     matched_pairs: List[Tuple[_PartEntry, _PartEntry]] = []
@@ -695,21 +901,23 @@ def _compare_parts(
     def _part_has_local_face_changes(op: _PartEntry, np_: _PartEntry) -> bool:
         if not unmatched_old_faces and not unmatched_new_faces:
             return False
-        bbox_hit = any(_bboxes_overlap(op.bbox, f.bbox, pad=0.1) for f in unmatched_old_faces) or any(
-            _bboxes_overlap(np_.bbox, f.bbox, pad=0.1) for f in unmatched_new_faces
+        pad = max(0.05, thresholds.face_centroid_mm * 2.0)
+        bbox_hit = any(_bboxes_overlap(op.bbox, f.bbox, pad=pad) for f in unmatched_old_faces) or any(
+            _bboxes_overlap(np_.bbox, f.bbox, pad=pad) for f in unmatched_new_faces
         )
         if not bbox_hit:
             return False
-        _tessellate_shape(op.shape, DEFAULT_STL_DEFLECTION)
-        _tessellate_shape(np_.shape, DEFAULT_STL_DEFLECTION)
         part_old_faces = _extract_face_descriptors(op.shape)
         part_new_faces = _extract_face_descriptors(np_.shape)
-        _, part_unm_old, part_unm_new = _match_faces_spatial_hash(part_old_faces, part_new_faces)
+        _, part_unm_old, part_unm_new = _match_faces_spatial_hash(
+            part_old_faces, part_new_faces, thresholds=thresholds
+        )
         changed_area = sum(part_old_faces[i].area for i in part_unm_old) + sum(
             part_new_faces[i].area for i in part_unm_new
         )
-        return changed_area > 0.10
+        return changed_area > thresholds.min_part_changed_area_mm2
 
+    dp = normalize_decimal_places(decimal_places)
     parts_diff: List[Dict[str, Any]] = []
 
     for op, np_ in matched_pairs:
@@ -725,136 +933,134 @@ def _compare_parts(
         area_rel = abs(delta_area) / area_ref
         delta_vol_pct = (100.0 * delta_vol / op.volume) if op.volume > 1e-6 else (100.0 if np_.volume > 1e-6 else 0.0)
 
-        vol_same = vol_rel <= 0.005 or (op.volume <= 1e-4 and np_.volume <= 1e-4)
-        area_same = area_rel <= 0.005
+        vol_same = vol_rel <= thresholds.part_vol_rel or (op.volume <= 1e-4 and np_.volume <= 1e-4)
+        area_same = area_rel <= thresholds.part_area_rel
         bbox_same = all(
-            abs(n_dim - o_dim) <= max(0.05, 0.005 * max(n_dim, o_dim, 1.0))
+            abs(n_dim - o_dim) <= max(thresholds.part_bbox_abs_mm, thresholds.part_bbox_rel * max(n_dim, o_dim, 1.0))
             for n_dim, o_dim in zip(np_.bbox_size, op.bbox_size)
         )
         sorted_bbox_same = all(
-            abs(n_dim - o_dim) <= max(0.05, 0.005 * max(n_dim, o_dim, 1.0))
+            abs(n_dim - o_dim) <= max(thresholds.part_bbox_abs_mm, thresholds.part_bbox_rel * max(n_dim, o_dim, 1.0))
             for n_dim, o_dim in zip(sorted(np_.bbox_size), sorted(op.bbox_size))
         )
 
+        mod_kind = "GENERAL"
         if vol_same and (bbox_same or sorted_bbox_same) and area_same:
-            if shift_mm > 0.1:
+            if shift_mm > thresholds.part_displacement_mm:
                 status = "MOVED"
-                summary = (
-                    f"零件平移位移 {shift_mm:.2f} mm"
-                    f"（ΔX={dx:+.2f}, ΔY={dy:+.2f}, ΔZ={dz:+.2f} mm）"
-                )
             elif not bbox_same:
                 status = "MODIFIED"
-                summary = "零件原地旋轉或姿態變更"
+                mod_kind = "ROTATED"
             elif _part_has_local_face_changes(op, np_):
                 status = "MODIFIED"
-                summary = (
-                    f"局部幾何變更（體積 {delta_vol:+.2f} mm³，"
-                    f"表面積 {delta_area:+.2f} mm²）"
-                )
+                mod_kind = "LOCAL_FACES"
             else:
                 status = "UNCHANGED"
-                summary = "無幾何與位置變更"
         else:
             status = "MODIFIED"
-            parts_msg: List[str] = []
-            if abs(delta_vol) >= 0.01:
-                parts_msg.append(f"體積 {delta_vol:+.2f} mm³ ({delta_vol_pct:+.2f}%)")
-            if abs(delta_area) >= 0.05:
-                parts_msg.append(f"表面積 {delta_area:+.2f} mm²")
-            if shift_mm > 0.1:
-                parts_msg.append(f"質心偏移 {shift_mm:.2f} mm")
-            summary = "幾何修改：" + "、".join(parts_msg) if parts_msg else "幾何拓撲變更"
 
-        parts_diff.append(
-            {
-                "name": np_.display_name,
-                "canonical_name": np_.canonical_name or op.canonical_name,
-                "old_name": op.display_name,
-                "new_name": np_.display_name,
-                "status": status,
-                "old_volume": round(op.volume, 4),
-                "new_volume": round(np_.volume, 4),
-                "delta_volume": round(delta_vol, 4),
-                "delta_volume_pct": round(delta_vol_pct, 2),
-                "old_area": round(op.area, 4),
-                "new_area": round(np_.area, 4),
-                "delta_area": round(delta_area, 4),
-                "old_bbox": [round(v, 4) for v in op.bbox],
-                "new_bbox": [round(v, 4) for v in np_.bbox],
-                "old_bbox_size": [round(v, 4) for v in op.bbox_size],
-                "new_bbox_size": [round(v, 4) for v in np_.bbox_size],
-                "old_centroid": [round(v, 4) for v in op.centroid],
-                "new_centroid": [round(v, 4) for v in np_.centroid],
-                "dx": round(dx, 4),
-                "dy": round(dy, 4),
-                "dz": round(dz, 4),
-                "shift_mm": round(shift_mm, 4),
-                "summary": summary,
-            }
-        )
+        part_record: Dict[str, Any] = {
+            "name": np_.display_name,
+            "part_name": np_.display_name,
+            "canonical_name": np_.canonical_name or op.canonical_name,
+            "canonical_key": np_.canonical_name or op.canonical_name,
+            "old_name": op.display_name,
+            "new_name": np_.display_name,
+            "status": status,
+            "old_volume": round(op.volume, 5),
+            "new_volume": round(np_.volume, 5),
+            "delta_volume": round(delta_vol, 5),
+            "delta_volume_pct": round(delta_vol_pct, 3),
+            "old_area": round(op.area, 5),
+            "new_area": round(np_.area, 5),
+            "delta_area": round(delta_area, 5),
+            "old_bbox": [round(v, 5) for v in op.bbox],
+            "new_bbox": [round(v, 5) for v in np_.bbox],
+            "old_bbox_size": [round(v, 5) for v in op.bbox_size],
+            "new_bbox_size": [round(v, 5) for v in np_.bbox_size],
+            "old_centroid": [round(v, 5) for v in op.centroid],
+            "new_centroid": [round(v, 5) for v in np_.centroid],
+            "dx": round(dx, 5),
+            "dy": round(dy, 5),
+            "dz": round(dz, 5),
+            "shift_mm": round(shift_mm, 5),
+            "shift_vec": [round(dx, 5), round(dy, 5), round(dz, 5)],
+            "face_count": np_.face_count,
+            "_mod_kind": mod_kind,
+            "_shift_tol_mm": thresholds.part_displacement_mm,
+        }
+        part_record["summary"] = _format_part_summary(part_record, dp)
+        part_record.pop("_mod_kind", None)
+        part_record.pop("_shift_tol_mm", None)
+        parts_diff.append(part_record)
 
     for op in old_parts:
         if op.index in used_old:
             continue
-        parts_diff.append(
-            {
-                "name": op.display_name,
-                "canonical_name": op.canonical_name,
-                "old_name": op.display_name,
-                "new_name": None,
-                "status": "REMOVED",
-                "old_volume": round(op.volume, 4),
-                "new_volume": 0.0,
-                "delta_volume": round(-op.volume, 4),
-                "delta_volume_pct": -100.0 if op.volume > 1e-6 else 0.0,
-                "old_area": round(op.area, 4),
-                "new_area": 0.0,
-                "delta_area": round(-op.area, 4),
-                "old_bbox": [round(v, 4) for v in op.bbox],
-                "new_bbox": None,
-                "old_bbox_size": [round(v, 4) for v in op.bbox_size],
-                "new_bbox_size": None,
-                "old_centroid": [round(v, 4) for v in op.centroid],
-                "new_centroid": None,
-                "dx": 0.0,
-                "dy": 0.0,
-                "dz": 0.0,
-                "shift_mm": 0.0,
-                "summary": f"移除零件（體積 {op.volume:.2f} mm³，{op.face_count} 個面）",
-            }
-        )
+        rem_record: Dict[str, Any] = {
+            "name": op.display_name,
+            "part_name": op.display_name,
+            "canonical_name": op.canonical_name,
+            "canonical_key": op.canonical_name,
+            "old_name": op.display_name,
+            "new_name": None,
+            "status": "REMOVED",
+            "old_volume": round(op.volume, 5),
+            "new_volume": 0.0,
+            "delta_volume": round(-op.volume, 5),
+            "delta_volume_pct": -100.0 if op.volume > 1e-6 else 0.0,
+            "old_area": round(op.area, 5),
+            "new_area": 0.0,
+            "delta_area": round(-op.area, 5),
+            "old_bbox": [round(v, 5) for v in op.bbox],
+            "new_bbox": None,
+            "old_bbox_size": [round(v, 5) for v in op.bbox_size],
+            "new_bbox_size": None,
+            "old_centroid": [round(v, 5) for v in op.centroid],
+            "new_centroid": None,
+            "dx": 0.0,
+            "dy": 0.0,
+            "dz": 0.0,
+            "shift_mm": 0.0,
+            "shift_vec": [0.0, 0.0, 0.0],
+            "face_count": op.face_count,
+        }
+        rem_record["summary"] = _format_part_summary(rem_record, dp)
+        parts_diff.append(rem_record)
 
     for np_ in new_parts:
         if np_.index in used_new:
             continue
-        parts_diff.append(
-            {
-                "name": np_.display_name,
-                "canonical_name": np_.canonical_name,
-                "old_name": None,
-                "new_name": np_.display_name,
-                "status": "ADDED",
-                "old_volume": 0.0,
-                "new_volume": round(np_.volume, 4),
-                "delta_volume": round(np_.volume, 4),
-                "delta_volume_pct": 100.0 if np_.volume > 1e-6 else 0.0,
-                "old_area": 0.0,
-                "new_area": round(np_.area, 4),
-                "delta_area": round(np_.area, 4),
-                "old_bbox": None,
-                "new_bbox": [round(v, 4) for v in np_.bbox],
-                "old_bbox_size": None,
-                "new_bbox_size": [round(v, 4) for v in np_.bbox_size],
-                "old_centroid": None,
-                "new_centroid": [round(v, 4) for v in np_.centroid],
-                "dx": 0.0,
-                "dy": 0.0,
-                "dz": 0.0,
-                "shift_mm": 0.0,
-                "summary": f"新增零件（體積 {np_.volume:.2f} mm³，{np_.face_count} 個面）",
-            }
-        )
+        add_record: Dict[str, Any] = {
+            "name": np_.display_name,
+            "part_name": np_.display_name,
+            "canonical_name": np_.canonical_name,
+            "canonical_key": np_.canonical_name,
+            "old_name": None,
+            "new_name": np_.display_name,
+            "status": "ADDED",
+            "old_volume": 0.0,
+            "new_volume": round(np_.volume, 5),
+            "delta_volume": round(np_.volume, 5),
+            "delta_volume_pct": 100.0 if np_.volume > 1e-6 else 0.0,
+            "old_area": 0.0,
+            "new_area": round(np_.area, 5),
+            "delta_area": round(np_.area, 5),
+            "old_bbox": None,
+            "new_bbox": [round(v, 5) for v in np_.bbox],
+            "old_bbox_size": None,
+            "new_bbox_size": [round(v, 5) for v in np_.bbox_size],
+            "old_centroid": None,
+            "new_centroid": [round(v, 5) for v in np_.centroid],
+            "dx": 0.0,
+            "dy": 0.0,
+            "dz": 0.0,
+            "shift_mm": 0.0,
+            "shift_vec": [0.0, 0.0, 0.0],
+            "face_count": np_.face_count,
+        }
+        add_record["summary"] = _format_part_summary(add_record, dp)
+        parts_diff.append(add_record)
 
     parts_diff.sort(
         key=lambda p: (
@@ -985,13 +1191,15 @@ def _extract_face_descriptors(shape: TopoDS_Shape) -> List[_FaceDesc]:
 def _match_faces_spatial_hash(
     old_faces: Sequence[_FaceDesc],
     new_faces: Sequence[_FaceDesc],
+    thresholds: Optional[_DiffThresholds] = None,
 ) -> Tuple[List[Tuple[int, int]], List[int], List[int]]:
     """O(N) spatial-grid-hashed face matcher with split-seam cylinder reconciliation.
 
     Returns:
         (matched_pairs[(old_idx, new_idx)], unmatched_old_indices, unmatched_new_indices)
     """
-    cell = FACE_GRID_CELL_MM
+    tol = thresholds or PRECISION_PROFILES[DEFAULT_PRECISION_MODE]
+    cell = max(FACE_GRID_CELL_MM, tol.face_centroid_mm * 2.0)
     grid: Dict[Tuple[str, int, int, int], List[int]] = defaultdict(list)
 
     for f in old_faces:
@@ -1027,30 +1235,30 @@ def _match_faces_spatial_hash(
                             continue
                         of = old_faces[oi]
 
-                        # 1. Centroid distance <= 0.12 mm
+                        # 1. Centroid distance <= face_centroid_mm
                         dist = _vec_dist(of.centroid, nf.centroid)
-                        if dist > 0.12:
+                        if dist > tol.face_centroid_mm:
                             continue
 
-                        # 2. Area match <= max(0.05, 1% of max area)
+                        # 2. Area match <= max(area_abs_mm2, area_rel * max area)
                         max_a = max(of.area, nf.area)
                         area_diff = abs(of.area - nf.area)
-                        if area_diff > max(0.05, 0.01 * max_a):
+                        if area_diff > max(tol.area_abs_mm2, tol.area_rel * max_a):
                             continue
 
-                        # 3. BBox span match <= 0.15 mm (and bounds within 0.25 mm)
+                        # 3. BBox span & bounds match
                         s0 = abs(of.bbox_size[0] - nf.bbox_size[0])
                         s1 = abs(of.bbox_size[1] - nf.bbox_size[1])
                         s2 = abs(of.bbox_size[2] - nf.bbox_size[2])
-                        if s0 > 0.15 or s1 > 0.15 or s2 > 0.15:
+                        if s0 > tol.bbox_span_mm or s1 > tol.bbox_span_mm or s2 > tol.bbox_span_mm:
                             continue
                         if (
-                            abs(of.bbox[0] - nf.bbox[0]) > 0.25
-                            or abs(of.bbox[1] - nf.bbox[1]) > 0.25
-                            or abs(of.bbox[2] - nf.bbox[2]) > 0.25
-                            or abs(of.bbox[3] - nf.bbox[3]) > 0.25
-                            or abs(of.bbox[4] - nf.bbox[4]) > 0.25
-                            or abs(of.bbox[5] - nf.bbox[5]) > 0.25
+                            abs(of.bbox[0] - nf.bbox[0]) > tol.bbox_bound_mm
+                            or abs(of.bbox[1] - nf.bbox[1]) > tol.bbox_bound_mm
+                            or abs(of.bbox[2] - nf.bbox[2]) > tol.bbox_bound_mm
+                            or abs(of.bbox[3] - nf.bbox[3]) > tol.bbox_bound_mm
+                            or abs(of.bbox[4] - nf.bbox[4]) > tol.bbox_bound_mm
+                            or abs(of.bbox[5] - nf.bbox[5]) > tol.bbox_bound_mm
                         ):
                             continue
 
@@ -1059,23 +1267,26 @@ def _match_faces_spatial_hash(
                             if of.normal is not None and nf.normal is not None:
                                 if abs(_vec_dot(of.normal, nf.normal)) < 0.995:
                                     continue
+                                plane_shift = abs(_vec_dot(of.normal, _vec_sub(nf.centroid, of.centroid)))
+                                if plane_shift > tol.plane_offset_mm:
+                                    continue
                         elif nf.surf_type in ("CYLINDER", "CONE"):
                             if of.radius is not None and nf.radius is not None:
-                                if abs(of.radius - nf.radius) > 0.05:
+                                if abs(of.radius - nf.radius) > tol.cylinder_radius_mm:
                                     continue
                             if of.axis_dir is not None and nf.axis_dir is not None:
                                 if abs(_vec_dot(of.axis_dir, nf.axis_dir)) < 0.995:
                                     continue
                         elif nf.surf_type == "SPHERE":
                             if of.radius is not None and nf.radius is not None:
-                                if abs(of.radius - nf.radius) > 0.05:
+                                if abs(of.radius - nf.radius) > tol.cylinder_radius_mm:
                                     continue
                         elif nf.surf_type == "TORUS":
                             if of.radius is not None and nf.radius is not None:
-                                if abs(of.radius - nf.radius) > 0.05:
+                                if abs(of.radius - nf.radius) > tol.cylinder_radius_mm:
                                     continue
                             if of.minor_radius is not None and nf.minor_radius is not None:
-                                if abs(of.minor_radius - nf.minor_radius) > 0.05:
+                                if abs(of.minor_radius - nf.minor_radius) > tol.cylinder_radius_mm:
                                     continue
 
                         score = dist + 0.5 * (area_diff / max(max_a, 1.0)) + (s0 + s1 + s2)
@@ -1093,7 +1304,14 @@ def _match_faces_spatial_hash(
     rem_new_cyls = [i for i in range(len(new_faces)) if i not in matched_new and new_faces[i].surf_type == "CYLINDER"]
     if rem_old_cyls and rem_new_cyls:
         _reconcile_split_seam_cylinders(
-            old_faces, new_faces, rem_old_cyls, rem_new_cyls, matched_old, matched_new, matched_pairs
+            old_faces,
+            new_faces,
+            rem_old_cyls,
+            rem_new_cyls,
+            matched_old,
+            matched_new,
+            matched_pairs,
+            thresholds=tol,
         )
 
     unmatched_old = [i for i in range(len(old_faces)) if i not in matched_old]
@@ -1104,6 +1322,7 @@ def _match_faces_spatial_hash(
 def _group_coaxial_same_radius_cyls(
     faces: Sequence[_FaceDesc],
     indices: Sequence[int],
+    thresholds: _DiffThresholds,
 ) -> List[List[int]]:
     """Group cylinder faces sharing the exact same axis line, radius, and axial extent."""
     groups: List[List[int]] = []
@@ -1114,16 +1333,16 @@ def _group_coaxial_same_radius_cyls(
         placed = False
         for g in groups:
             ref = faces[g[0]]
-            if abs(f.radius - ref.radius) > 0.05:
+            if abs(f.radius - ref.radius) > thresholds.cylinder_radius_mm:
                 continue
             if abs(_vec_dot(f.axis_dir, ref.axis_dir)) < 0.998:
                 continue
-            if _point_to_line_dist(f.axis_origin, ref.axis_origin, ref.axis_dir) > 0.05:
+            if _point_to_line_dist(f.axis_origin, ref.axis_origin, ref.axis_dir) > thresholds.cylinder_radius_mm:
                 continue
             # Check axial span overlap/alignment
             t_f = _vec_dot(_vec_sub(f.centroid, ref.axis_origin), ref.axis_dir)
             t_ref = _vec_dot(_vec_sub(ref.centroid, ref.axis_origin), ref.axis_dir)
-            if abs(t_f - t_ref) > 0.15:
+            if abs(t_f - t_ref) > thresholds.bbox_span_mm:
                 continue
             g.append(idx)
             placed = True
@@ -1141,10 +1360,11 @@ def _reconcile_split_seam_cylinders(
     matched_old: set[int],
     matched_new: set[int],
     matched_pairs: List[Tuple[int, int]],
+    thresholds: _DiffThresholds,
 ) -> None:
     """Match identical cylinders that were split at a different seam angle (e.g. 2x180° vs 1x360°)."""
-    old_groups = _group_coaxial_same_radius_cyls(old_faces, rem_old_cyls)
-    new_groups = _group_coaxial_same_radius_cyls(new_faces, rem_new_cyls)
+    old_groups = _group_coaxial_same_radius_cyls(old_faces, rem_old_cyls, thresholds)
+    new_groups = _group_coaxial_same_radius_cyls(new_faces, rem_new_cyls, thresholds)
     used_ng: set[int] = set()
 
     for og in old_groups:
@@ -1157,17 +1377,17 @@ def _reconcile_split_seam_cylinders(
             if len(og) == 1 and len(ng) == 1:
                 continue  # Already tested in primary exact match
             n_ref = new_faces[ng[0]]
-            if abs(o_ref.radius - n_ref.radius) > 0.05:
+            if abs(o_ref.radius - n_ref.radius) > thresholds.cylinder_radius_mm:
                 continue
             if abs(_vec_dot(o_ref.axis_dir, n_ref.axis_dir)) < 0.998:
                 continue
-            if _point_to_line_dist(n_ref.axis_origin, o_ref.axis_origin, o_ref.axis_dir) > 0.05:
+            if _point_to_line_dist(n_ref.axis_origin, o_ref.axis_origin, o_ref.axis_dir) > thresholds.cylinder_radius_mm:
                 continue
             n_area = sum(new_faces[i].area for i in ng)
-            if abs(o_area - n_area) > max(0.05, 0.01 * max(o_area, n_area)):
+            if abs(o_area - n_area) > max(thresholds.area_abs_mm2, thresholds.area_rel * max(o_area, n_area)):
                 continue
             n_bbox = _merge_bboxes(new_faces[i].bbox for i in ng)
-            if any(abs(o_bbox[k] - n_bbox[k]) > 0.25 for k in range(6)):
+            if any(abs(o_bbox[k] - n_bbox[k]) > thresholds.bbox_bound_mm for k in range(6)):
                 continue
 
             # Exact seam-split match!
@@ -1215,7 +1435,10 @@ class _UnionFind:
             self.rank[ra] += 1
 
 
-def _mark_coplanar_carrier_planes(tagged: Sequence[_TaggedFace]) -> None:
+def _mark_coplanar_carrier_planes(
+    tagged: Sequence[_TaggedFace],
+    thresholds: _DiffThresholds,
+) -> None:
     """Identify opposite-side overlapping coplanar planes (host faces trimmed by a hole/boss/wall).
 
     Preventing these large coplanar host faces from acting as transitive clustering bridges
@@ -1237,9 +1460,9 @@ def _mark_coplanar_carrier_planes(tagged: Sequence[_TaggedFace]) -> None:
             assert rn is not None
             if abs(_vec_dot(an, rn)) < 0.998:
                 continue
-            # Perpendicular distance between planes <= 0.05 mm
+            # Perpendicular distance between planes <= plane_offset_mm
             plane_gap = abs(_vec_dot(an, _vec_sub(ap.desc.centroid, rp.desc.centroid)))
-            if plane_gap > 0.05:
+            if plane_gap > thresholds.plane_offset_mm:
                 continue
             if _bboxes_overlap(ap.desc.bbox, rp.desc.bbox, pad=0.1):
                 ap.is_coplanar_carrier = True
@@ -1340,11 +1563,110 @@ def _axis_label_and_delta(
     return "沿法線方向", _vec_dot(vec, normal)
 
 
+def _format_region_text(
+    feature_type: str,
+    raw_metrics: Dict[str, Any],
+    decimal_places: int,
+) -> Tuple[str, str]:
+    dp = normalize_decimal_places(decimal_places)
+    if feature_type == "HOLE_DIAMETER_CHANGE":
+        d_old = float(raw_metrics["old_diameter_mm"])
+        d_new = float(raw_metrics["new_diameter_mm"])
+        delta_d = float(raw_metrics["delta_diameter_mm"])
+        extra_pairs = raw_metrics.get("extra_diam_pairs") or []
+        total_cnt = int(raw_metrics.get("pair_count", 1) or 1)
+        title = f"孔徑／圓柱變更：Ø{_fmt_num(d_old, dp)} → Ø{_fmt_num(d_new, dp)} mm"
+        if total_cnt <= 1:
+            desc = (
+                f"孔徑／圓柱變更：Ø{_fmt_num(d_old, dp)} → Ø{_fmt_num(d_new, dp)} mm "
+                f"({_fmt_num(delta_d, dp, True)} mm)"
+            )
+        else:
+            extra = "、".join(
+                f"Ø{_fmt_num(float(a), dp)}→Ø{_fmt_num(float(b), dp)}" for a, b in extra_pairs[:2]
+            )
+            desc = (
+                f"孔徑／圓柱變更：Ø{_fmt_num(d_old, dp)} → Ø{_fmt_num(d_new, dp)} mm "
+                f"({_fmt_num(delta_d, dp, True)} mm)（另含 {extra} 等共 {total_cnt} 處）"
+            )
+        return title, desc
+
+    if feature_type == "PLANAR_SHIFT":
+        signed_delta = float(raw_metrics["plane_offset_mm"])
+        axis_label = str(raw_metrics.get("axis_label") or "沿法線方向")
+        area_ref = float(raw_metrics.get("affected_area_mm2", 0.0) or 0.0)
+        title = f"平面位置偏移：{_fmt_num(signed_delta, dp, True)} mm（{axis_label}）"
+        desc = (
+            f"平面位置偏移：{_fmt_num(signed_delta, dp, True)} mm（{axis_label}），"
+            f"受影響面積 {_fmt_num(area_ref, dp)} mm²"
+        )
+        return title, desc
+
+    if feature_type == "CYLINDER_MOVED":
+        diam = float(raw_metrics["diameter_mm"])
+        shift = float(raw_metrics["shift_mm"])
+        title = f"圓孔／圓柱位置偏移：Ø{_fmt_num(diam, dp)} mm"
+        desc = f"圓孔／圓柱位置偏移：Ø{_fmt_num(diam, dp)} mm，軸心位移 {_fmt_num(shift, dp)} mm"
+        return title, desc
+
+    if feature_type == "ADDED_CYLINDER":
+        diam = float(raw_metrics["diameter_mm"])
+        n_add = int(raw_metrics.get("added_face_count", 0) or 0)
+        add_a = float(raw_metrics.get("added_area_mm2", 0.0) or 0.0)
+        title = f"新增圓柱／圓孔特徵（Ø{_fmt_num(diam, dp)} mm）"
+        desc = f"新增圓柱／圓孔特徵（Ø{_fmt_num(diam, dp)} mm，共 {n_add} 面，面積 {_fmt_num(add_a, dp)} mm²）"
+        return title, desc
+
+    if feature_type == "REMOVED_CYLINDER":
+        diam = float(raw_metrics["diameter_mm"])
+        n_rem = int(raw_metrics.get("removed_face_count", 0) or 0)
+        rem_a = float(raw_metrics.get("removed_area_mm2", 0.0) or 0.0)
+        title = f"移除圓柱／圓孔特徵（Ø{_fmt_num(diam, dp)} mm）"
+        desc = f"移除圓柱／圓孔特徵（Ø{_fmt_num(diam, dp)} mm，共 {n_rem} 面，面積 {_fmt_num(rem_a, dp)} mm²）"
+        return title, desc
+
+    if feature_type == "ADDED_GEOMETRY":
+        n_add = int(raw_metrics.get("added_face_count", 0) or 0)
+        add_a = float(raw_metrics.get("added_area_mm2", 0.0) or 0.0)
+        return (
+            f"新增幾何特徵（{n_add} 個曲面）",
+            f"新增幾何特徵（{n_add} 個曲面，面積 {_fmt_num(add_a, dp)} mm²）",
+        )
+
+    if feature_type == "REMOVED_GEOMETRY":
+        n_rem = int(raw_metrics.get("removed_face_count", 0) or 0)
+        rem_a = float(raw_metrics.get("removed_area_mm2", 0.0) or 0.0)
+        return (
+            f"移除幾何特徵（{n_rem} 個曲面）",
+            f"移除幾何特徵（{n_rem} 個曲面，面積 {_fmt_num(rem_a, dp)} mm²）",
+        )
+
+    if feature_type == "COPLANAR_BOUNDARY_UPDATE":
+        n_add = int(raw_metrics.get("added_face_count", 0) or 0)
+        n_rem = int(raw_metrics.get("removed_face_count", 0) or 0)
+        net_a = float(raw_metrics.get("net_area_mm2", 0.0) or 0.0)
+        return (
+            f"相鄰共面邊界修剪（+{n_add} / -{n_rem} 面）",
+            f"局部幾何修改：相鄰共面邊界修剪／延伸（新增 {n_add} 面 / 移除 {n_rem} 面，淨面積變化 {_fmt_num(net_a, dp, True)} mm²）",
+        )
+
+    n_add = int(raw_metrics.get("added_face_count", 0) or 0)
+    n_rem = int(raw_metrics.get("removed_face_count", 0) or 0)
+    tot_a = float(raw_metrics.get("total_area_mm2", 0.0) or 0.0)
+    return (
+        f"局部幾何修改（+{n_add} / -{n_rem} 面）",
+        f"局部幾何修改（新增 {n_add} 面 / 移除 {n_rem} 面，變動面積 {_fmt_num(tot_a, dp)} mm²）",
+    )
+
+
 def _describe_cluster(
     cluster: Sequence[_TaggedFace],
     total_model_area: float,
+    thresholds: _DiffThresholds,
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
 ) -> Dict[str, Any]:
     """Inspect old & new faces in a cluster and synthesize Traditional Chinese engineering text."""
+    dp = normalize_decimal_places(decimal_places)
     added_faces = [t.desc for t in cluster if t.side == "ADDED"]
     removed_faces = [t.desc for t in cluster if t.side == "REMOVED"]
     added_area = sum(f.area for f in added_faces)
@@ -1378,6 +1700,14 @@ def _describe_cluster(
     feature_type = "GENERAL"
     detected_delta_mm: Optional[float] = None
     priority_boost = 0.0
+    raw_metrics: Dict[str, Any] = {
+        "added_face_count": len(added_faces),
+        "removed_face_count": len(removed_faces),
+        "added_area_mm2": round(added_area, 5),
+        "removed_area_mm2": round(removed_area, 5),
+        "net_area_mm2": round(added_area - removed_area, 5),
+        "total_area_mm2": round(total_area, 5),
+    }
 
     # --- 1. Coaxial Hole / Cylinder Diameter Change ---
     old_cyls = [f for f in removed_faces if f.surf_type == "CYLINDER" and f.radius is not None and f.axis_dir is not None]
@@ -1406,29 +1736,30 @@ def _describe_cluster(
             d_new = 2.0 * best_nc.radius
             delta_d = d_new - d_old
             coax_tol = max(0.5, 0.25 * max(oc.radius, best_nc.radius))
-            if best_axis_dist <= coax_tol and abs(delta_d) >= 0.05:
-                key = (round(d_old, 2), round(d_new, 2))
+            if best_axis_dist <= coax_tol and abs(delta_d) >= thresholds.cylinder_radius_mm:
+                key = (round(d_old, 4), round(d_new, 4))
                 if key not in seen_diam_pairs:
                     seen_diam_pairs.add(key)
                     diam_changes.append((oc.area + best_nc.area, d_old, d_new, delta_d))
-            elif best_axis_dist > 0.1 and abs(delta_d) <= 0.05:
+            elif best_axis_dist > thresholds.face_centroid_mm and abs(delta_d) <= thresholds.cylinder_radius_mm:
                 moved_cyls.append((oc.area + best_nc.area, d_old, best_axis_dist))
 
     if diam_changes:
         diam_changes.sort(key=lambda t: (-t[0], -abs(t[3])))
         _, d_old, d_new, delta_d = diam_changes[0]
         feature_type = "HOLE_DIAMETER_CHANGE"
-        detected_delta_mm = round(delta_d, 4)
+        detected_delta_mm = round(delta_d, 5)
         priority_boost = 500.0
-        title = f"孔徑／圓柱變更：Ø{d_old:.2f} → Ø{d_new:.2f} mm"
-        if len(diam_changes) == 1:
-            description = f"孔徑／圓柱變更：Ø{d_old:.2f} → Ø{d_new:.2f} mm ({delta_d:+.2f} mm)"
-        else:
-            extra = "、".join(f"Ø{a:.2f}→Ø{b:.2f}" for _, a, b, _ in diam_changes[1:3])
-            description = (
-                f"孔徑／圓柱變更：Ø{d_old:.2f} → Ø{d_new:.2f} mm ({delta_d:+.2f} mm)"
-                f"（另含 {extra} 等共 {len(diam_changes)} 處）"
-            )
+        raw_metrics.update(
+            {
+                "old_diameter_mm": round(d_old, 5),
+                "new_diameter_mm": round(d_new, 5),
+                "delta_diameter_mm": round(delta_d, 5),
+                "pair_count": len(diam_changes),
+                "extra_diam_pairs": [[round(a, 5), round(b, 5)] for _, a, b, _ in diam_changes[1:3]],
+            }
+        )
+        title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # --- 2. Planar Face Shift (parallel non-coplanar planes) ---
     if not description and kind == "MODIFIED":
@@ -1450,7 +1781,7 @@ def _describe_cluster(
                     continue
                 v = _vec_sub(np_.centroid, op.centroid)
                 normal_shift = abs(_vec_dot(v, op.normal))
-                if normal_shift < 0.05:
+                if normal_shift < thresholds.plane_offset_mm:
                     continue
                 # Check that the two planes overlap laterally (projected along plane normal)
                 lateral_vec = _vec_sub(v, tuple(c * _vec_dot(v, op.normal) for c in op.normal))
@@ -1464,25 +1795,28 @@ def _describe_cluster(
                     best_shift = cand
 
         if best_shift is not None:
-            area_ref, signed_delta, axis_label, abs_shift = best_shift
+            area_ref, signed_delta, axis_label, _ = best_shift
             feature_type = "PLANAR_SHIFT"
-            detected_delta_mm = round(signed_delta, 4)
+            detected_delta_mm = round(signed_delta, 5)
             priority_boost = 300.0
-            title = f"平面位置偏移：{signed_delta:+.2f} mm（{axis_label}）"
-            description = (
-                f"平面位置偏移：{signed_delta:+.2f} mm（{axis_label}），"
-                f"受影響面積 {area_ref:.1f} mm²"
+            raw_metrics.update(
+                {
+                    "plane_offset_mm": round(signed_delta, 5),
+                    "axis_label": axis_label,
+                    "affected_area_mm2": round(area_ref, 5),
+                }
             )
+            title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # --- 3. Moved Cylinder / Hole ---
     if not description and moved_cyls:
         moved_cyls.sort(key=lambda t: -t[0])
         _, diam, shift = moved_cyls[0]
         feature_type = "CYLINDER_MOVED"
-        detected_delta_mm = round(shift, 4)
+        detected_delta_mm = round(shift, 5)
         priority_boost = 250.0
-        title = f"圓孔／圓柱位置偏移：Ø{diam:.2f} mm"
-        description = f"圓孔／圓柱位置偏移：Ø{diam:.2f} mm，軸心位移 {shift:.2f} mm"
+        raw_metrics.update({"diameter_mm": round(diam, 5), "shift_mm": round(shift, 5)})
+        title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # --- 4. Added Cylinder / Hole ---
     if not description and kind == "ADDED" and new_cyls:
@@ -1491,8 +1825,8 @@ def _describe_cluster(
         diam = 2.0 * dom.radius
         feature_type = "ADDED_CYLINDER"
         priority_boost = 150.0
-        title = f"新增圓柱／圓孔特徵（Ø{diam:.2f} mm）"
-        description = f"新增圓柱／圓孔特徵（Ø{diam:.2f} mm，共 {len(added_faces)} 面，面積 {added_area:.1f} mm²）"
+        raw_metrics.update({"diameter_mm": round(diam, 5)})
+        title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # --- 5. Removed Cylinder / Hole ---
     if not description and kind == "REMOVED" and old_cyls:
@@ -1501,35 +1835,19 @@ def _describe_cluster(
         diam = 2.0 * dom.radius
         feature_type = "REMOVED_CYLINDER"
         priority_boost = 150.0
-        title = f"移除圓柱／圓孔特徵（Ø{diam:.2f} mm）"
-        description = f"移除圓柱／圓孔特徵（Ø{diam:.2f} mm，共 {len(removed_faces)} 面，面積 {removed_area:.1f} mm²）"
+        raw_metrics.update({"diameter_mm": round(diam, 5)})
+        title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # --- 6. General fallback ---
     if not description:
         if kind == "ADDED":
             feature_type = "ADDED_GEOMETRY"
-            title = f"新增幾何特徵（{len(added_faces)} 個曲面）"
-            description = f"新增幾何特徵（{len(added_faces)} 個曲面，面積 {added_area:.1f} mm²）"
         elif kind == "REMOVED":
             feature_type = "REMOVED_GEOMETRY"
-            title = f"移除幾何特徵（{len(removed_faces)} 個曲面）"
-            description = f"移除幾何特徵（{len(removed_faces)} 個曲面，面積 {removed_area:.1f} mm²）"
         else:
             all_carriers = all(t.is_coplanar_carrier for t in cluster)
-            if all_carriers:
-                feature_type = "COPLANAR_BOUNDARY_UPDATE"
-                title = f"相鄰共面邊界修剪（+{len(added_faces)} / -{len(removed_faces)} 面）"
-                description = (
-                    f"局部幾何修改：相鄰共面邊界修剪／延伸（新增 {len(added_faces)} 面 / "
-                    f"移除 {len(removed_faces)} 面，淨面積變化 {added_area - removed_area:+.1f} mm²）"
-                )
-            else:
-                feature_type = "LOCAL_MODIFICATION"
-                title = f"局部幾何修改（+{len(added_faces)} / -{len(removed_faces)} 面）"
-                description = (
-                    f"局部幾何修改（新增 {len(added_faces)} 面 / 移除 {len(removed_faces)} 面，"
-                    f"變動面積 {total_area:.1f} mm²）"
-                )
+            feature_type = "COPLANAR_BOUNDARY_UPDATE" if all_carriers else "LOCAL_MODIFICATION"
+        title, description = _format_region_text(feature_type, raw_metrics, dp)
 
     # Severity rating
     area_ratio = total_area / max(total_model_area, 1.0)
@@ -1560,16 +1878,17 @@ def _describe_cluster(
         "kind": kind,
         "title": title,
         "description": description,
-        "center": [round(center[0], 3), round(center[1], 3), round(center[2], 3)],
-        "bbox": [round(v, 3) for v in bbox],
-        "size": [round(size[0], 3), round(size[1], 3), round(size[2], 3)],
+        "center": [round(center[0], 5), round(center[1], 5), round(center[2], 5)],
+        "bbox": [round(v, 5) for v in bbox],
+        "size": [round(size[0], 5), round(size[1], 5), round(size[2], 5)],
         "added_face_count": len(added_faces),
         "removed_face_count": len(removed_faces),
-        "added_area_mm2": round(added_area, 2),
-        "removed_area_mm2": round(removed_area, 2),
+        "added_area_mm2": round(added_area, 5),
+        "removed_area_mm2": round(removed_area, 5),
         "severity": severity,
         "feature_type": feature_type,
         "delta_mm": detected_delta_mm,
+        "raw_metrics": raw_metrics,
         "_rank_score": total_area + priority_boost,
     }
 
@@ -1581,6 +1900,8 @@ def _build_diff_regions(
     unmatched_new_idx: Sequence[int],
     model_diag: float,
     total_model_area: float,
+    thresholds: _DiffThresholds,
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
 ) -> List[Dict[str, Any]]:
     """Cluster spatially adjacent changed faces into numbered 3D diff regions."""
     tagged: List[_TaggedFace] = []
@@ -1593,7 +1914,7 @@ def _build_diff_regions(
         return []
 
     prox = max(3.0, 0.03 * model_diag)
-    _mark_coplanar_carrier_planes(tagged)
+    _mark_coplanar_carrier_planes(tagged, thresholds=thresholds)
 
     primary_faces = [t for t in tagged if not t.is_coplanar_carrier]
     carrier_faces = [t for t in tagged if t.is_coplanar_carrier]
@@ -1653,7 +1974,15 @@ def _build_diff_regions(
         if leftover:
             clusters.append(leftover)
 
-    regions = [_describe_cluster(c, total_model_area=total_model_area) for c in clusters]
+    regions = [
+        _describe_cluster(
+            c,
+            total_model_area=total_model_area,
+            thresholds=thresholds,
+            decimal_places=decimal_places,
+        )
+        for c in clusters
+    ]
     regions.sort(
         key=lambda r: (
             _SEVERITY_SORT_ORDER.get(r["severity"], 9),
@@ -1701,15 +2030,22 @@ def _write_ecn_xlsx(
     stats: Dict[str, Any],
     parts_diff: Sequence[Dict[str, Any]],
     diff_regions: Sequence[Dict[str, Any]],
+    comparison_basis: Dict[str, Any],
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
 ) -> str:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
 
+    dp = normalize_decimal_places(decimal_places)
+    num_fmt = "0." + ("0" * dp)
+    signed_fmt = f"+{num_fmt};-{num_fmt};{num_fmt}"
+
     wb = Workbook()
 
     header_fill = PatternFill(start_color="1F2937", end_color="1F2937", fill_type="solid")
     section_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    basis_fill = PatternFill(start_color="EFF6FF", end_color="EFF6FF", fill_type="solid")
     zebra_fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
     header_font = Font(name="Microsoft JhengHei", size=10, bold=True, color="FFFFFF")
     section_font = Font(name="Microsoft JhengHei", size=10, bold=True, color="0F172A")
@@ -1738,7 +2074,7 @@ def _write_ecn_xlsx(
             cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
             cell.border = border
 
-    def _autofit_columns(ws: Any, min_w: int = 10, max_w: int = 56) -> None:
+    def _autofit_columns(ws: Any, min_w: int = 10, max_w: int = 60) -> None:
         for col in ws.columns:
             col_idx = col[0].column
             best = min_w
@@ -1775,22 +2111,63 @@ def _write_ecn_xlsx(
     for r in diff_regions:
         region_counts[r["severity"]] += 1
 
-    overview_rows: List[Tuple[str, Any, Any, Any, str, Optional[str]]] = [
-        ("比對檔案名稱", old_filename, new_filename, ENGINE_VERSION, f"產生時間：{timestamp_iso}", None),
-        ("模型體積 (mm³)", old_s["volume"], new_s["volume"], diff_s["volume"], f"變化率 {vol_pct:+.2f}%", "0.00"),
-        ("模型表面積 (mm²)", old_s["area"], new_s["area"], diff_s["area"], f"變化率 {area_pct:+.2f}%", "0.00"),
-        ("外包絡寬度 dX (mm)", old_s["bbox"][0], new_s["bbox"][0], diff_s["bbox"][0], "", "0.00"),
-        ("外包絡深度 dY (mm)", old_s["bbox"][1], new_s["bbox"][1], diff_s["bbox"][1], "", "0.00"),
-        ("外包絡高度 dZ (mm)", old_s["bbox"][2], new_s["bbox"][2], diff_s["bbox"][2], "", "0.00"),
-        ("B-Rep 總曲面數", face_s["total_old_faces"], face_s["total_new_faces"], face_s["total_new_faces"] - face_s["total_old_faces"], "", "0"),
-        ("未變更曲面數 / 面積相似度 (%)", face_s["unchanged_face_count"], f"{face_s['unchanged_area_pct']:.2f}%", f"{face_s['unchanged_area_pct']:.2f}%", "依 B-Rep 曲面精準配對計算", None),
-        ("新增 / 移除曲面數", face_s["removed_face_count"], face_s["added_face_count"], face_s["added_face_count"] + face_s["removed_face_count"], "左欄為舊版移除面數，右欄為新版新增面數", "0"),
-        ("組件零件總數", len([p for p in parts_diff if p["status"] != "ADDED"]), len([p for p in parts_diff if p["status"] != "REMOVED"]), len(parts_diff), f"新增 {part_counts['ADDED']} / 移除 {part_counts['REMOVED']} / 修改 {part_counts['MODIFIED']} / 位移 {part_counts['MOVED']} / 無變更 {part_counts['UNCHANGED']}", "0"),
-        ("3D 幾何差異熱區總數", "", "", len(diff_regions), f"高風險(HIGH) {region_counts['HIGH']} / 中(MEDIUM) {region_counts['MEDIUM']} / 低(LOW) {region_counts['LOW']}", "0"),
+    th_map = comparison_basis.get("thresholds_mm") or {}
+    align_vec = comparison_basis.get("alignment_translation_mm") or [0.0, 0.0, 0.0]
+    align_vec_str = (
+        f"({_fmt_num(float(align_vec[0]), dp, True)}, "
+        f"{_fmt_num(float(align_vec[1]), dp, True)}, "
+        f"{_fmt_num(float(align_vec[2]), dp, True)}) mm"
+    )
+    thresholds_str = (
+        f"質心 {_fmt_num(float(th_map.get('face_centroid_mm', 0.005)), dp)} / "
+        f"孔徑半徑 {_fmt_num(float(th_map.get('cylinder_radius_mm', 0.005)), dp)} / "
+        f"平面偏移 {_fmt_num(float(th_map.get('plane_offset_mm', 0.005)), dp)} / "
+        f"零件位移 {_fmt_num(float(th_map.get('part_displacement_mm', 0.005)), dp)} mm"
+    )
+
+    overview_rows: List[Tuple[str, Any, Any, Any, str, Optional[str], bool]] = [
+        ("比對檔案名稱", old_filename, new_filename, ENGINE_VERSION, f"產生時間：{timestamp_iso}", None, False),
+        (
+            "比對精度模式與小數位數",
+            comparison_basis.get("precision_label", ""),
+            f"小數 {dp} 位 ({10 ** (-dp):.{dp}f} mm)",
+            comparison_basis.get("precision_mode", "precision"),
+            thresholds_str,
+            None,
+            True,
+        ),
+        (
+            "比對座標系基準",
+            comparison_basis.get("coordinate_frame_label", ""),
+            comparison_basis.get("coordinate_frame", "WORLD_ORIGIN"),
+            align_vec_str,
+            "套用於新版模型之質心對齊平移向量（世界座標基準時為 0）",
+            None,
+            True,
+        ),
+        (
+            "比對判定依據說明",
+            comparison_basis.get("criteria_summary_zh", ""),
+            "",
+            "",
+            "供設計／品保／製造單位審核 ECN 依據",
+            None,
+            True,
+        ),
+        ("模型體積 (mm³)", old_s["volume"], new_s["volume"], diff_s["volume"], f"變化率 {vol_pct:+.{dp}f}%", num_fmt, False),
+        ("模型表面積 (mm²)", old_s["area"], new_s["area"], diff_s["area"], f"變化率 {area_pct:+.{dp}f}%", num_fmt, False),
+        ("外包絡寬度 dX (mm)", old_s["bbox"][0], new_s["bbox"][0], diff_s["bbox"][0], "", num_fmt, False),
+        ("外包絡深度 dY (mm)", old_s["bbox"][1], new_s["bbox"][1], diff_s["bbox"][1], "", num_fmt, False),
+        ("外包絡高度 dZ (mm)", old_s["bbox"][2], new_s["bbox"][2], diff_s["bbox"][2], "", num_fmt, False),
+        ("B-Rep 總曲面數", face_s["total_old_faces"], face_s["total_new_faces"], face_s["total_new_faces"] - face_s["total_old_faces"], "", "0", False),
+        ("未變更曲面數 / 面積相似度 (%)", face_s["unchanged_face_count"], f"{face_s['unchanged_area_pct']:.{dp}f}%", f"{face_s['unchanged_area_pct']:.{dp}f}%", "依 B-Rep 曲面精準配對計算", None, False),
+        ("新增 / 移除曲面數", face_s["removed_face_count"], face_s["added_face_count"], face_s["added_face_count"] + face_s["removed_face_count"], "左欄為舊版移除面數，右欄為新版新增面數", "0", False),
+        ("組件零件總數", len([p for p in parts_diff if p["status"] != "ADDED"]), len([p for p in parts_diff if p["status"] != "REMOVED"]), len(parts_diff), f"新增 {part_counts['ADDED']} / 移除 {part_counts['REMOVED']} / 修改 {part_counts['MODIFIED']} / 位移 {part_counts['MOVED']} / 無變更 {part_counts['UNCHANGED']}", "0", False),
+        ("3D 幾何差異熱區總數", "", "", len(diff_regions), f"高風險(HIGH) {region_counts['HIGH']} / 中(MEDIUM) {region_counts['MEDIUM']} / 低(LOW) {region_counts['LOW']}", "0", False),
     ]
 
-    for r_idx, (label, v_old, v_new, v_diff, note, fmt) in enumerate(overview_rows, start=2):
-        ws1.row_dimensions[r_idx].height = 21
+    for r_idx, (label, v_old, v_new, v_diff, note, fmt, is_basis_row) in enumerate(overview_rows, start=2):
+        ws1.row_dimensions[r_idx].height = 36 if label == "比對判定依據說明" else 22
         c1 = _set_safe_string_cell(ws1, r_idx, 1, label)
         c1.font = bold_font
         if fmt and isinstance(v_old, (int, float)):
@@ -1802,7 +2179,8 @@ def _write_ecn_xlsx(
         else:
             c3 = _set_safe_string_cell(ws1, r_idx, 3, v_new)
         if fmt and isinstance(v_diff, (int, float)):
-            c4 = _set_numeric_cell(ws1, r_idx, 4, v_diff, fmt)
+            diff_fmt = signed_fmt if fmt == num_fmt else fmt
+            c4 = _set_numeric_cell(ws1, r_idx, 4, v_diff, diff_fmt)
         else:
             c4 = _set_safe_string_cell(ws1, r_idx, 4, v_diff)
         c5 = _set_safe_string_cell(ws1, r_idx, 5, note)
@@ -1814,8 +2192,11 @@ def _write_ecn_xlsx(
             cell.alignment = Alignment(
                 horizontal="right" if (fmt and ci in (2, 3, 4) and isinstance(cell.value, (int, float))) else "left",
                 vertical="center",
+                wrap_text=is_basis_row,
             )
-            if r_idx % 2 == 1:
+            if is_basis_row:
+                cell.fill = basis_fill
+            elif r_idx % 2 == 1:
                 cell.fill = zebra_fill
 
     ws1.freeze_panes = "A2"
@@ -1849,13 +2230,13 @@ def _write_ecn_xlsx(
             _set_safe_string_cell(ws2, r_idx, 2, p["name"]),
             _set_safe_string_cell(ws2, r_idx, 3, p.get("canonical_name", "")),
             _set_safe_string_cell(ws2, r_idx, 4, p["status"]),
-            _set_numeric_cell(ws2, r_idx, 5, p["old_volume"], "0.00"),
-            _set_numeric_cell(ws2, r_idx, 6, p["new_volume"], "0.00"),
-            _set_numeric_cell(ws2, r_idx, 7, p["delta_volume"], "+0.00;-0.00;0.00"),
-            _set_numeric_cell(ws2, r_idx, 8, p["shift_mm"], "0.00"),
-            _set_numeric_cell(ws2, r_idx, 9, p["dx"], "+0.00;-0.00;0.00"),
-            _set_numeric_cell(ws2, r_idx, 10, p["dy"], "+0.00;-0.00;0.00"),
-            _set_numeric_cell(ws2, r_idx, 11, p["dz"], "+0.00;-0.00;0.00"),
+            _set_numeric_cell(ws2, r_idx, 5, p["old_volume"], num_fmt),
+            _set_numeric_cell(ws2, r_idx, 6, p["new_volume"], num_fmt),
+            _set_numeric_cell(ws2, r_idx, 7, p["delta_volume"], signed_fmt),
+            _set_numeric_cell(ws2, r_idx, 8, p["shift_mm"], num_fmt),
+            _set_numeric_cell(ws2, r_idx, 9, p["dx"], signed_fmt),
+            _set_numeric_cell(ws2, r_idx, 10, p["dy"], signed_fmt),
+            _set_numeric_cell(ws2, r_idx, 11, p["dz"], signed_fmt),
             _set_safe_string_cell(ws2, r_idx, 12, p["summary"]),
         ]
         for ci, cell in enumerate(cells, start=1):
@@ -1905,16 +2286,16 @@ def _write_ecn_xlsx(
             _set_safe_string_cell(ws3, r_idx, 3, reg["severity"]),
             _set_safe_string_cell(ws3, r_idx, 4, reg["title"]),
             _set_safe_string_cell(ws3, r_idx, 5, reg["description"]),
-            _set_numeric_cell(ws3, r_idx, 6, reg["center"][0], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 7, reg["center"][1], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 8, reg["center"][2], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 9, reg["size"][0], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 10, reg["size"][1], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 11, reg["size"][2], "0.00"),
+            _set_numeric_cell(ws3, r_idx, 6, reg["center"][0], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 7, reg["center"][1], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 8, reg["center"][2], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 9, reg["size"][0], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 10, reg["size"][1], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 11, reg["size"][2], num_fmt),
             _set_numeric_cell(ws3, r_idx, 12, reg["added_face_count"], "0"),
             _set_numeric_cell(ws3, r_idx, 13, reg["removed_face_count"], "0"),
-            _set_numeric_cell(ws3, r_idx, 14, reg["added_area_mm2"], "0.00"),
-            _set_numeric_cell(ws3, r_idx, 15, reg["removed_area_mm2"], "0.00"),
+            _set_numeric_cell(ws3, r_idx, 14, reg["added_area_mm2"], num_fmt),
+            _set_numeric_cell(ws3, r_idx, 15, reg["removed_area_mm2"], num_fmt),
         ]
         for ci, cell in enumerate(cells, start=1):
             cell.font = bold_font if ci in (1, 2, 3) else body_font
@@ -1954,7 +2335,10 @@ def _write_ecn_csv(
     csv_path: str,
     parts_diff: Sequence[Dict[str, Any]],
     diff_regions: Sequence[Dict[str, Any]],
+    comparison_basis: Dict[str, Any],
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
 ) -> str:
+    dp = normalize_decimal_places(decimal_places)
     fieldnames = [
         "記錄類型",
         "編號",
@@ -1968,9 +2352,37 @@ def _write_ecn_csv(
         "中心Z",
         "範圍或位移",
     ]
+    th_map = comparison_basis.get("thresholds_mm") or {}
+    align_vec = comparison_basis.get("alignment_translation_mm") or [0.0, 0.0, 0.0]
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
+        writer.writerow(
+            {
+                "記錄類型": "BASIS",
+                "編號": "B00",
+                "狀態": str(comparison_basis.get("precision_mode", "precision")).upper(),
+                "嚴重度": str(comparison_basis.get("coordinate_frame", "WORLD_ORIGIN")),
+                "名稱或標題": _sanitize_csv_text(
+                    f"{comparison_basis.get('precision_label', '')} | 小數 {dp} 位 | {comparison_basis.get('coordinate_frame_label', '')}"
+                ),
+                "工程說明": _sanitize_csv_text(comparison_basis.get("criteria_summary_zh", "")),
+                "體積或面積變化": (
+                    f"centroid={_fmt_num(float(th_map.get('face_centroid_mm', 0.005)), dp)}mm; "
+                    f"radius={_fmt_num(float(th_map.get('cylinder_radius_mm', 0.005)), dp)}mm; "
+                    f"plane={_fmt_num(float(th_map.get('plane_offset_mm', 0.005)), dp)}mm; "
+                    f"disp={_fmt_num(float(th_map.get('part_displacement_mm', 0.005)), dp)}mm"
+                ),
+                "中心X": _fmt_num(float(align_vec[0]), dp),
+                "中心Y": _fmt_num(float(align_vec[1]), dp),
+                "中心Z": _fmt_num(float(align_vec[2]), dp),
+                "範圍或位移": (
+                    f"align=({_fmt_num(float(align_vec[0]), dp, True)}, "
+                    f"{_fmt_num(float(align_vec[1]), dp, True)}, "
+                    f"{_fmt_num(float(align_vec[2]), dp, True)}) mm"
+                ),
+            }
+        )
         for idx, p in enumerate(parts_diff, start=1):
             c = p["new_centroid"] or p["old_centroid"] or [0.0, 0.0, 0.0]
             writer.writerow(
@@ -1981,11 +2393,11 @@ def _write_ecn_csv(
                     "嚴重度": "-" if p["status"] == "UNCHANGED" else "MEDIUM",
                     "名稱或標題": _sanitize_csv_text(p["name"]),
                     "工程說明": _sanitize_csv_text(p["summary"]),
-                    "體積或面積變化": f"{p['delta_volume']:+.2f} mm³",
-                    "中心X": f"{c[0]:.3f}",
-                    "中心Y": f"{c[1]:.3f}",
-                    "中心Z": f"{c[2]:.3f}",
-                    "範圍或位移": f"shift={p['shift_mm']:.2f} mm",
+                    "體積或面積變化": f"{_fmt_num(float(p['delta_volume']), dp, True)} mm³",
+                    "中心X": _fmt_num(float(c[0]), dp),
+                    "中心Y": _fmt_num(float(c[1]), dp),
+                    "中心Z": _fmt_num(float(c[2]), dp),
+                    "範圍或位移": f"shift={_fmt_num(float(p['shift_mm']), dp)} mm",
                 }
             )
         for reg in diff_regions:
@@ -1997,11 +2409,11 @@ def _write_ecn_csv(
                     "嚴重度": reg["severity"],
                     "名稱或標題": _sanitize_csv_text(reg["title"]),
                     "工程說明": _sanitize_csv_text(reg["description"]),
-                    "體積或面積變化": f"+{reg['added_area_mm2']:.1f}/-{reg['removed_area_mm2']:.1f} mm²",
-                    "中心X": f"{reg['center'][0]:.3f}",
-                    "中心Y": f"{reg['center'][1]:.3f}",
-                    "中心Z": f"{reg['center'][2]:.3f}",
-                    "範圍或位移": f"{reg['size'][0]:.2f}x{reg['size'][1]:.2f}x{reg['size'][2]:.2f} mm",
+                    "體積或面積變化": f"+{_fmt_num(float(reg['added_area_mm2']), dp)}/-{_fmt_num(float(reg['removed_area_mm2']), dp)} mm²",
+                    "中心X": _fmt_num(float(reg["center"][0]), dp),
+                    "中心Y": _fmt_num(float(reg["center"][1]), dp),
+                    "中心Z": _fmt_num(float(reg["center"][2]), dp),
+                    "範圍或位移": f"{_fmt_num(float(reg['size'][0]), dp)}x{_fmt_num(float(reg['size'][1]), dp)}x{_fmt_num(float(reg['size'][2]), dp)} mm",
                 }
             )
     return csv_path
@@ -2018,12 +2430,14 @@ def _write_ecn_json(
     tree_old: Dict[str, Any],
     tree_new: Dict[str, Any],
     mesh_files: Dict[str, Optional[str]],
+    comparison_basis: Dict[str, Any],
 ) -> str:
     payload = {
         "engine_version": ENGINE_VERSION,
         "generated_at": timestamp_iso,
         "old_file": old_filename,
         "new_file": new_filename,
+        "comparison_basis": comparison_basis,
         "stats": stats,
         "parts_diff": list(parts_diff),
         "diff_regions": list(diff_regions),
@@ -2036,6 +2450,80 @@ def _write_ecn_json(
     return json_path
 
 
+def reformat_ecn_reports(
+    output_dir: str,
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
+) -> Dict[str, str]:
+    """Re-export XLSX/CSV/JSON from cached high-precision diff_report.json using new decimal_places."""
+    dp = normalize_decimal_places(decimal_places)
+    json_path = os.path.join(output_dir, "diff_report.json")
+    if not os.path.isfile(json_path):
+        raise FileNotFoundError(f"diff_report.json not found in {output_dir}")
+    with open(json_path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    old_basis = payload.get("comparison_basis") or (payload.get("stats") or {}).get("comparison_basis") or {}
+    thresholds = get_precision_thresholds(old_basis.get("precision_mode"))
+    align_centroids = bool(old_basis.get("align_centroids", False))
+    raw_vec = old_basis.get("alignment_translation_mm") or [0.0, 0.0, 0.0]
+    align_vec = (float(raw_vec[0]), float(raw_vec[1]), float(raw_vec[2]))
+    new_basis = _build_comparison_basis(thresholds, dp, align_centroids, align_vec)
+
+    stats = payload.get("stats") or {}
+    stats["comparison_basis"] = new_basis
+
+    parts_diff = list(payload.get("parts_diff") or [])
+    for part in parts_diff:
+        part["summary"] = _format_part_summary(part, dp)
+
+    diff_regions = list(payload.get("diff_regions") or [])
+    for reg in diff_regions:
+        raw_metrics = reg.get("raw_metrics")
+        ftype = reg.get("feature_type")
+        if isinstance(raw_metrics, dict) and isinstance(ftype, str):
+            title, desc = _format_region_text(ftype, raw_metrics, dp)
+            reg["title"] = title
+            reg["description"] = desc
+
+    timestamp_iso = str(payload.get("generated_at") or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    old_name = str(payload.get("old_file") or "old.step")
+    new_name = str(payload.get("new_file") or "new.step")
+    meshes = payload.get("meshes") or {}
+
+    xlsx_path = _write_ecn_xlsx(
+        os.path.join(output_dir, "diff_report.xlsx"),
+        old_filename=old_name,
+        new_filename=new_name,
+        timestamp_iso=timestamp_iso,
+        stats=stats,
+        parts_diff=parts_diff,
+        diff_regions=diff_regions,
+        comparison_basis=new_basis,
+        decimal_places=dp,
+    )
+    csv_path = _write_ecn_csv(
+        os.path.join(output_dir, "diff_report.csv"),
+        parts_diff=parts_diff,
+        diff_regions=diff_regions,
+        comparison_basis=new_basis,
+        decimal_places=dp,
+    )
+    _write_ecn_json(
+        json_path,
+        old_filename=old_name,
+        new_filename=new_name,
+        timestamp_iso=timestamp_iso,
+        stats=stats,
+        parts_diff=parts_diff,
+        diff_regions=diff_regions,
+        tree_old=payload.get("tree_old") or {},
+        tree_new=payload.get("tree_new") or {},
+        mesh_files={k: (os.path.join(output_dir, v) if v else None) for k, v in meshes.items()},
+        comparison_basis=new_basis,
+    )
+    return {"xlsx": xlsx_path, "csv": csv_path, "json": json_path}
+
+
 # ---------------------------------------------------------------------------
 # Public Entry Point
 # ---------------------------------------------------------------------------
@@ -2046,13 +2534,21 @@ def compare_step_files_v2(
     new_step_path: str,
     output_dir: str,
     progress_callback: Optional[Callable[[str], None]] = None,
+    precision_mode: str = DEFAULT_PRECISION_MODE,
+    decimal_places: int = DEFAULT_DECIMAL_PLACES,
+    align_centroids: bool = False,
 ) -> Dict[str, Any]:
     """Compare two STEP models (single parts or assemblies) using B-Rep face & part diff.
 
     Returns a dictionary 100% backwards-compatible with `server.py` `/api/compare`
-    plus full V2 assembly part diff, 3D diff region hotspots, and ECN reports.
+    plus full V2 assembly part diff, 3D diff region hotspots, explicit `comparison_basis`,
+    configurable `precision_mode` ("precision" 0.005mm / "standard" 0.050mm),
+    3-4 decimal places formatting, optional centroid alignment, and ECN reports.
     """
     os.makedirs(output_dir, exist_ok=True)
+    thresholds = get_precision_thresholds(precision_mode)
+    dp = normalize_decimal_places(decimal_places)
+    use_centroid_align = bool(align_centroids)
 
     def _log(msg: str) -> None:
         if progress_callback:
@@ -2060,25 +2556,44 @@ def compare_step_files_v2(
 
     old_name = os.path.basename(old_step_path)
     new_name = os.path.basename(new_step_path)
-    _log(f"[V2] 讀取並解析 STEP 模型：{old_name} vs {new_name}")
+    _log(f"[V2] 讀取並解析 STEP 模型：{old_name} vs {new_name}（{thresholds.label}｜小數 {dp} 位）")
 
     shape_old = load_step(old_step_path)
-    shape_new = load_step(new_step_path)
-    if shape_old is None or shape_old.IsNull() or shape_new is None or shape_new.IsNull():
+    shape_new_raw = load_step(new_step_path)
+    if shape_old is None or shape_old.IsNull() or shape_new_raw is None or shape_new_raw.IsNull():
         raise ValueError("無法讀取 STEP 檔案中的有效 3D 幾何形狀")
 
-    # Tessellate both full shapes once so every face compound reuses cached triangulation
-    _log("[V2] 產生高效能雙版完整三角網格...")
-    _tessellate_shape(shape_old, DEFAULT_STL_DEFLECTION)
-    _tessellate_shape(shape_new, DEFAULT_STL_DEFLECTION)
-
-    old_full_path = _write_binary_stl(shape_old, os.path.join(output_dir, "old_full.stl"))
-    new_full_path = _write_binary_stl(shape_new, os.path.join(output_dir, "new_full.stl"))
-
-    # Model-level stats & combined envelope
-    _log("[V2] 計算整體體積、表面積與包絡框...")
+    # Compute exact analytical volume, area, bbox, centroid BEFORE tessellation
+    _log("[V2] 計算精準 B-Rep 體積、表面積、質心與包絡框...")
     old_stats_full = _compute_shape_props(shape_old)
-    new_stats_full = _compute_shape_props(shape_new)
+    new_stats_raw = _compute_shape_props(shape_new_raw)
+
+    alignment_vec: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    if use_centroid_align:
+        oc = old_stats_full["centroid"]
+        nc = new_stats_raw["centroid"]
+        alignment_vec = (
+            float(oc[0]) - float(nc[0]),
+            float(oc[1]) - float(nc[1]),
+            float(oc[2]) - float(nc[2]),
+        )
+        _log(
+            f"[V2] 套用質心對齊平移：Δ=({_fmt_num(alignment_vec[0], dp, True)}, "
+            f"{_fmt_num(alignment_vec[1], dp, True)}, {_fmt_num(alignment_vec[2], dp, True)}) mm"
+        )
+        shape_new = _translate_shape_exact(shape_new_raw, *alignment_vec)
+        new_stats_full = _compute_shape_props(shape_new)
+    else:
+        shape_new = shape_new_raw
+        new_stats_full = new_stats_raw
+
+    comparison_basis = _build_comparison_basis(
+        thresholds=thresholds,
+        decimal_places=dp,
+        align_centroids=use_centroid_align,
+        alignment_translation_mm=alignment_vec,
+    )
+
     combined_bbox = _merge_bboxes(
         (
             tuple(old_stats_full["bbox_bounds"]),
@@ -2086,22 +2601,42 @@ def compare_step_files_v2(
         )
     )
     model_center = [
-        round(0.5 * (combined_bbox[0] + combined_bbox[3]), 4),
-        round(0.5 * (combined_bbox[1] + combined_bbox[4]), 4),
-        round(0.5 * (combined_bbox[2] + combined_bbox[5]), 4),
+        round(0.5 * (combined_bbox[0] + combined_bbox[3]), 5),
+        round(0.5 * (combined_bbox[1] + combined_bbox[4]), 5),
+        round(0.5 * (combined_bbox[2] + combined_bbox[5]), 5),
     ]
     model_diag = math.sqrt(
         (combined_bbox[3] - combined_bbox[0]) ** 2
         + (combined_bbox[4] - combined_bbox[1]) ** 2
         + (combined_bbox[5] - combined_bbox[2]) ** 2
     )
-    model_radius = round(max(0.5 * model_diag, 1.0), 4)
+    model_radius = round(max(0.5 * model_diag, 1.0), 5)
+
+    # Tessellate both full shapes once so every face compound reuses cached triangulation
+    _log("[V2] 產生高效能雙版完整三角網格...")
+    _tessellate_shape(shape_old, thresholds.stl_deflection)
+    _tessellate_shape(shape_new, thresholds.stl_deflection)
+
+    old_full_path = _write_binary_stl(
+        shape_old,
+        os.path.join(output_dir, "old_full.stl"),
+        deflection=thresholds.stl_deflection,
+    )
+    new_full_path = _write_binary_stl(
+        shape_new,
+        os.path.join(output_dir, "new_full.stl"),
+        deflection=thresholds.stl_deflection,
+    )
 
     # Step 2: B-Rep Face-Level Geometric Diff
     _log("[V2] 執行 B-Rep 曲面特徵提取與 O(N) 空間雜湊比對...")
     old_faces = _extract_face_descriptors(shape_old)
     new_faces = _extract_face_descriptors(shape_new)
-    matched_pairs, unmatched_old_idx, unmatched_new_idx = _match_faces_spatial_hash(old_faces, new_faces)
+    matched_pairs, unmatched_old_idx, unmatched_new_idx = _match_faces_spatial_hash(
+        old_faces,
+        new_faces,
+        thresholds=thresholds,
+    )
 
     unchanged_face_objs = [new_faces[ni].face for _, ni in matched_pairs]
     added_face_objs = [new_faces[ni].face for ni in unmatched_new_idx]
@@ -2111,14 +2646,17 @@ def compare_step_files_v2(
     unchanged_path = _write_binary_stl(
         _build_face_compound(unchanged_face_objs),
         os.path.join(output_dir, "unchanged.stl"),
+        deflection=thresholds.stl_deflection,
     )
     added_faces_path = _write_binary_stl(
         _build_face_compound(added_face_objs),
         os.path.join(output_dir, "added_faces.stl"),
+        deflection=thresholds.stl_deflection,
     )
     removed_faces_path = _write_binary_stl(
         _build_face_compound(removed_face_objs),
         os.path.join(output_dir, "removed_faces.stl"),
+        deflection=thresholds.stl_deflection,
     )
 
     total_old_area = sum(f.area for f in old_faces)
@@ -2130,7 +2668,7 @@ def compare_step_files_v2(
     if len(unmatched_old_idx) == 0 and len(unmatched_new_idx) == 0:
         unchanged_area_pct = 100.0
     elif denom_area > 1e-6:
-        unchanged_area_pct = round(max(0.0, min(100.0, 100.0 * unchanged_area / denom_area)), 2)
+        unchanged_area_pct = round(max(0.0, min(100.0, 100.0 * unchanged_area / denom_area)), 4)
     else:
         unchanged_area_pct = 0.0
 
@@ -2141,9 +2679,9 @@ def compare_step_files_v2(
         "added_face_count": len(unmatched_new_idx),
         "removed_face_count": len(unmatched_old_idx),
         "unchanged_area_pct": unchanged_area_pct,
-        "unchanged_area_mm2": round(unchanged_area, 2),
-        "added_area_mm2": round(added_area, 2),
-        "removed_area_mm2": round(removed_area, 2),
+        "unchanged_area_mm2": round(unchanged_area, 5),
+        "added_area_mm2": round(added_area, 5),
+        "removed_area_mm2": round(removed_area, 5),
         "has_added_faces": added_faces_path is not None,
         "has_removed_faces": removed_faces_path is not None,
     }
@@ -2151,7 +2689,11 @@ def compare_step_files_v2(
     # Step 1: Assembly Part-Level Diff & Trees
     _log("[V2] 解析組件樹與零件級變更比對...")
     old_parts, tree_old = _extract_parts_and_tree(old_step_path, shape_old)
-    new_parts, tree_new = _extract_parts_and_tree(new_step_path, shape_new)
+    new_parts, tree_new = _extract_parts_and_tree(
+        new_step_path,
+        shape_new_raw,
+        translation=alignment_vec,
+    )
     unmatched_old_descs = [old_faces[i] for i in unmatched_old_idx]
     unmatched_new_descs = [new_faces[i] for i in unmatched_new_idx]
     parts_diff = _compare_parts(
@@ -2160,6 +2702,8 @@ def compare_step_files_v2(
         model_diag=model_diag,
         unmatched_old_faces=unmatched_old_descs,
         unmatched_new_faces=unmatched_new_descs,
+        thresholds=thresholds,
+        decimal_places=dp,
     )
 
     # Step 3: 3D Diff Region Clustering & Engineering Descriptions
@@ -2171,6 +2715,8 @@ def compare_step_files_v2(
         unmatched_new_idx,
         model_diag=model_diag,
         total_model_area=max(total_old_area, total_new_area, 1.0),
+        thresholds=thresholds,
+        decimal_places=dp,
     )
 
     old_stats_compat = {
@@ -2184,12 +2730,12 @@ def compare_step_files_v2(
         "bbox": new_stats_full["bbox"],
     }
     diff_stats_compat = {
-        "volume": round(new_stats_compat["volume"] - old_stats_compat["volume"], 4),
-        "area": round(new_stats_compat["area"] - old_stats_compat["area"], 4),
+        "volume": round(new_stats_compat["volume"] - old_stats_compat["volume"], 5),
+        "area": round(new_stats_compat["area"] - old_stats_compat["area"], 5),
         "bbox": [
-            round(new_stats_compat["bbox"][0] - old_stats_compat["bbox"][0], 4),
-            round(new_stats_compat["bbox"][1] - old_stats_compat["bbox"][1], 4),
-            round(new_stats_compat["bbox"][2] - old_stats_compat["bbox"][2], 4),
+            round(new_stats_compat["bbox"][0] - old_stats_compat["bbox"][0], 5),
+            round(new_stats_compat["bbox"][1] - old_stats_compat["bbox"][1], 5),
+            round(new_stats_compat["bbox"][2] - old_stats_compat["bbox"][2], 5),
         ],
     }
 
@@ -2200,6 +2746,7 @@ def compare_step_files_v2(
         "face_stats": face_stats,
         "model_center": model_center,
         "model_radius": model_radius,
+        "comparison_basis": comparison_basis,
     }
 
     # Step 4: ECN Diff Reports (XLSX + CSV + JSON)
@@ -2213,11 +2760,15 @@ def compare_step_files_v2(
         stats=stats,
         parts_diff=parts_diff,
         diff_regions=diff_regions,
+        comparison_basis=comparison_basis,
+        decimal_places=dp,
     )
     csv_path = _write_ecn_csv(
         os.path.join(output_dir, "diff_report.csv"),
         parts_diff=parts_diff,
         diff_regions=diff_regions,
+        comparison_basis=comparison_basis,
+        decimal_places=dp,
     )
     mesh_map = {
         "unchanged": unchanged_path,
@@ -2237,10 +2788,11 @@ def compare_step_files_v2(
         tree_old=tree_old,
         tree_new=tree_new,
         mesh_files=mesh_map,
+        comparison_basis=comparison_basis,
     )
 
     _log(
-        f"[V2] 比對完成：曲面相似度 {unchanged_area_pct:.1f}%，"
+        f"[V2] 比對完成（{thresholds.label}）：曲面相似度 {unchanged_area_pct:.2f}%，"
         f"差異熱區 {len(diff_regions)} 處，零件變更 {len([p for p in parts_diff if p['status'] != 'UNCHANGED'])} 項"
     )
 
@@ -2251,6 +2803,7 @@ def compare_step_files_v2(
         "old_full": old_full_path,
         "new_full": new_full_path,
         "stats": stats,
+        "comparison_basis": comparison_basis,
         "tree_old": tree_old,
         "tree_new": tree_new,
         "parts_diff": parts_diff,
@@ -2264,4 +2817,15 @@ def compare_step_files_v2(
     }
 
 
-__all__ = ["compare_step_files_v2", "normalize_part_name", "ENGINE_VERSION"]
+__all__ = [
+    "compare_step_files_v2",
+    "reformat_ecn_reports",
+    "normalize_part_name",
+    "normalize_precision_mode",
+    "normalize_decimal_places",
+    "get_precision_thresholds",
+    "PRECISION_PROFILES",
+    "DEFAULT_PRECISION_MODE",
+    "DEFAULT_DECIMAL_PLACES",
+    "ENGINE_VERSION",
+]

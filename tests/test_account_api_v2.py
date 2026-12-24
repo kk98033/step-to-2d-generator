@@ -1,3 +1,4 @@
+import atexit
 import os
 import tempfile
 from io import BytesIO
@@ -22,10 +23,22 @@ app.include_router(router)
 client = TestClient(app)
 
 
+def _cleanup_on_exit():
+    try:
+        store.close()
+    except Exception:
+        pass
+    try:
+        _tempdir.cleanup()
+    except Exception:
+        pass
+
+
+atexit.register(_cleanup_on_exit)
+
+
 def teardown_module():
     client.close()
-    store.close()
-    _tempdir.cleanup()
 
 
 def admin_client() -> TestClient:

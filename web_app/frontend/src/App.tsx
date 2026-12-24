@@ -3103,8 +3103,11 @@ function WorkspaceApp({
       <ModelDiffWorkbench
         apiBase={API_BASE}
         filename={results.filename || `${fileOld?.name || '舊版'} vs ${fileNew?.name || '新版'}`}
+        diffId={results.output_dir || undefined}
         diffUrls={results.diff_result}
         stats={results.stats || null}
+        comparisonBasis={results.comparison_basis || null}
+        durationMs={typeof results.duration_ms === 'number' ? results.duration_ms : null}
         partsDiff={results.parts_diff || []}
         diffRegions={results.diff_regions || []}
         reports={results.reports || null}
@@ -5336,10 +5339,10 @@ function WorkspaceApp({
 
   return <>
     {renderWorkspace()}
-    {user.role === 'ADMIN' && (
+    {user.role === 'ADMIN' && !results?.diff_result && (
       <button type="button" onClick={() => { setLibraryArtifactId(undefined); setCaseLibraryOpen(true); }} style={{ position: 'fixed', left: 18, bottom: 18, zIndex: 1050, display: 'flex', gap: 7, alignItems: 'center', background: '#262626', border: '1px solid #404040', borderRadius: 4, color: '#ddd', padding: '9px 12px', fontSize: 12 }}><Database size={15} />舊版推薦案例庫 [Archive]</button>
     )}
-    {user.role === 'ADMIN' && caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
+    {user.role === 'ADMIN' && !results?.diff_result && caseLibraryOpen && <CaseLibraryPanel initialArtifactId={libraryArtifactId} isAdmin onClose={() => setCaseLibraryOpen(false)} onChanged={refreshCaseCollections} />}
     {kbUploadOpen && <KbUploadModal isAdmin={user.role === 'ADMIN'} onClose={() => setKbUploadOpen(false)} />}
     {v3QueueJob && !(annotationJobId || annotationTask) && (() => {
       const isTerm = v3QueueJob.status === 'completed' || v3QueueJob.status === 'error';

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -8,17 +8,22 @@ import {
   BookOpen,
   Box,
   CheckCircle2,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
+  CircleDot,
   Columns2,
   Copy,
   Cpu,
+  Crosshair,
   Database,
   Download,
   Eye,
   ExternalLink,
   FileOutput,
   FileText,
+  Filter,
+  GitMerge,
   History,
   Info,
   Layers,
@@ -26,16 +31,21 @@ import {
   Lock,
   Maximize2,
   Moon,
+  MousePointerClick,
   Package,
   Plus,
   RefreshCw,
   RotateCcw,
+  Ruler,
   Save,
   Search,
   ShieldCheck,
   Sliders,
   Square,
   Sun,
+  Table,
+  Tag,
+  Target,
   Trash2,
   UserCheck,
   X,
@@ -67,18 +77,25 @@ import {
   pollV3RenderJobById,
   recommendV3Tolerances,
   renderV3DrawingQueued,
+  reportV3E2ETelemetry,
   saveV3DemonstrationRule,
   saveV3ToReferenceDb,
   type EngineId,
   type V3AnalysisResponse,
   type V3ApplyCompanyDrawingResponse,
+  type V3BalloonColorScheme,
+  type V3BalloonMode,
+  type V3BalloonNumberingMode,
   type V3CompanyMatchedItem,
   type V3CompanyUnmatchedCase,
   type V3CustomerItem,
+  type V3DimensionHotspot,
   type V3DimensionIntent,
   type V3FaceIndexedMesh,
+  type V3FaiBalloonRow,
   type V3GeneralToleranceRow,
   type V3HeatpipeThermalZones,
+  type V3Interactive2DEdge,
   type V3PersonalCaseItem,
   type V3ProcessCalloutItem,
   type V3ReferenceSourceMode,
@@ -266,6 +283,11 @@ interface PartCacheSnapshot {
   appliedViewAlignmentPlan: Record<string, any> | null;
   appliedUnmatchedCases: V3CompanyUnmatchedCase[];
   materialProcess: string;
+  balloonMode: V3BalloonMode;
+  balloonColorScheme: V3BalloonColorScheme;
+  balloonNumberingMode: V3BalloonNumberingMode;
+  showBomBalloons: boolean;
+  includeIso: boolean | null;
   renderResult: V3RenderResult | null;
   statusToast: string | null;
   v4Summary: {
@@ -293,6 +315,11 @@ function clonePartCacheSnapshot(s: PartCacheSnapshot): PartCacheSnapshot {
     appliedViewAlignmentPlan: s.appliedViewAlignmentPlan ? { ...s.appliedViewAlignmentPlan } : null,
     appliedUnmatchedCases: [...s.appliedUnmatchedCases],
     materialProcess: s.materialProcess,
+    balloonMode: s.balloonMode,
+    balloonColorScheme: s.balloonColorScheme,
+    balloonNumberingMode: s.balloonNumberingMode,
+    showBomBalloons: s.showBomBalloons,
+    includeIso: s.includeIso,
     renderResult: s.renderResult,
     statusToast: s.statusToast,
     v4Summary: { ...s.v4Summary },
@@ -751,6 +778,23 @@ function computeAppliedSnapshotState(
       ? `已套用${sourceLabel}視角 (${enabledViews.length} 視圖 · ${simPct}%)`
       : null;
 
+  const snapBalloonMode: V3BalloonMode | undefined =
+    sd.balloon_mode === 'all_sequential' || sd.balloon_mode === 'cpk_only' || sd.balloon_mode === 'off'
+      ? sd.balloon_mode
+      : undefined;
+  const snapBalloonColorScheme: V3BalloonColorScheme | undefined =
+    sd.balloon_color_scheme === 'dual' || sd.balloon_color_scheme === 'yellow'
+      ? sd.balloon_color_scheme
+      : undefined;
+  const snapBalloonNumberingMode: V3BalloonNumberingMode | undefined =
+    sd.balloon_numbering_mode === 'dual' || sd.balloon_numbering_mode === 'unified'
+      ? sd.balloon_numbering_mode
+      : undefined;
+  const snapShowBomBalloons: boolean | undefined =
+    typeof sd.show_bom_balloons === 'boolean' ? sd.show_bom_balloons : undefined;
+  const snapIncludeIso: boolean | null | undefined =
+    typeof sd.include_iso === 'boolean' || sd.include_iso === null ? sd.include_iso : undefined;
+
   return {
     selectedIds: nextSelected,
     overrides: nextOverrides,
@@ -765,6 +809,11 @@ function computeAppliedSnapshotState(
         : null,
     referenceDrawingFile,
     materialProcess,
+    balloonMode: snapBalloonMode,
+    balloonColorScheme: snapBalloonColorScheme,
+    balloonNumberingMode: snapBalloonNumberingMode,
+    showBomBalloons: snapShowBomBalloons,
+    includeIso: snapIncludeIso,
     viewTopologyBadge,
     appliedRefDrawing: sd,
     exactIdCount,
@@ -818,7 +867,7 @@ function buildRenderSelections(
         ? { ref_dimline_uv: ov.ref_dimline_uv }
         : {}),
       ...(ov.dim_companion_tag ? { dim_companion_tag: ov.dim_companion_tag } : {}),
-      intent: it.source_layer === 'USER_FACE_PICK' ? it : undefined,
+      intent: (it.source_layer === 'USER_FACE_PICK' || it.source_layer === 'USER_2D_PICK') ? it : undefined,
     };
   };
   const out: Array<ReturnType<typeof buildOne>> = [];
@@ -994,6 +1043,352 @@ function withRenderCacheBust(url: string | undefined, renderId: string): string 
     : `${url}?t=${encodeURIComponent(renderId)}`;
 }
 
+function escapeCsvCell(raw: string | number | boolean | null | undefined): string {
+  const s = raw == null ? '' : String(raw);
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+function downloadFaiBalloonCsv(partName: string, rows: V3FaiBalloonRow[]): void {
+  const header = ['球號', '符號', '類型 (CPK/FAI)', '形狀', '視圖', '特徵名稱', '標稱值(mm)', '公差', '關鍵CPK'];
+  const lines: string[] = [header.map(escapeCsvCell).join(',')];
+  for (const r of rows) {
+    const categoryLabel = r.category || (r.is_critical_cpk ? 'CPK' : 'FAI');
+    const shapeLabel =
+      r.shape === 'CAPSULE'
+        ? '膠囊框(CPK)'
+        : r.shape === 'HEX'
+          ? '六角框(CPK)'
+          : '圓框(FAI)';
+    const viewLabel = VIEW_SHORT_LABELS[String(r.view || '').toLowerCase()] || r.view || '';
+    lines.push(
+      [
+        r.balloon_no,
+        r.symbol,
+        categoryLabel,
+        shapeLabel,
+        viewLabel,
+        r.name,
+        typeof r.nominal_value === 'number' && Number.isFinite(r.nominal_value) ? r.nominal_value.toFixed(3) : '',
+        r.tolerance_str || '一般公差',
+        r.is_critical_cpk ? 'YES' : 'NO',
+      ]
+        .map(escapeCsvCell)
+        .join(','),
+    );
+  }
+  const csvContent = `\uFEFF${lines.join('\r\n')}\r\n`;
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const safePart = (partName || 'drawing').replace(/[<>:"/\\|?*]+/g, '_').slice(0, 64);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safePart}_FAI_balloons.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+function pointToSegmentDist2D(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-9) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function distanceToInteractiveEdgePaper(px: number, py: number, ed: V3Interactive2DEdge): number {
+  if (ed.kind === 'line' && ed.p1_paper_mm && ed.p2_paper_mm) {
+    return pointToSegmentDist2D(px, py, ed.p1_paper_mm[0], ed.p1_paper_mm[1], ed.p2_paper_mm[0], ed.p2_paper_mm[1]);
+  }
+  if (ed.kind === 'arc') {
+    const pts = ed.arc_points_paper_mm;
+    if (!Array.isArray(pts) || pts.length < 2) return Infinity;
+    let minD = Infinity;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      if (!a || !b) continue;
+      const d = pointToSegmentDist2D(px, py, a[0], a[1], b[0], b[1]);
+      if (d < minD) minD = d;
+    }
+    return minD;
+  }
+  if (ed.kind === 'circle' && ed.center_paper_mm && typeof ed.radius_paper_mm === 'number') {
+    const dc = Math.hypot(px - ed.center_paper_mm[0], py - ed.center_paper_mm[1]);
+    const rimDist = Math.abs(dc - ed.radius_paper_mm);
+    return ed.radius_paper_mm < 2.2 ? Math.min(rimDist, dc) : rimDist;
+  }
+  return Infinity;
+}
+
+function format2DEdgeLabel(ed: V3Interactive2DEdge): string {
+  const vLbl = VIEW_SHORT_LABELS[String(ed.view || '').toLowerCase()] || ed.view;
+  if (ed.kind === 'circle' || ed.kind === 'arc') {
+    const dMm = typeof ed.diameter_mm === 'number' ? ed.diameter_mm : (ed.radius_mm ?? 0) * 2;
+    const rMm = typeof ed.radius_mm === 'number' ? ed.radius_mm : dMm * 0.5;
+    return ed.kind === 'arc'
+      ? `圓弧 R${rMm.toFixed(2)} (Ø${dMm.toFixed(2)}) mm [${vLbl}]`
+      : `圓孔 Ø${dMm.toFixed(2)} mm [${vLbl}]`;
+  }
+  const orientLabel = ed.orientation === 'H' ? '水平邊' : ed.orientation === 'V' ? '垂直邊' : '斜邊';
+  return `${orientLabel} L=${(ed.length_mm ?? 0).toFixed(2)} mm [${vLbl}]`;
+}
+
+function inferCircleModelCenterFromEdges(
+  ed: V3Interactive2DEdge,
+  allEdges: V3Interactive2DEdge[],
+  fallbackScale: number,
+): [number, number] | null {
+  if (!ed.center_paper_mm) return null;
+  const refLine = allEdges.find(
+    (e) =>
+      e.view === ed.view &&
+      e.kind === 'line' &&
+      Array.isArray(e.p1_paper_mm) &&
+      Array.isArray(e.p1_model_mm),
+  );
+  if (!refLine || !refLine.p1_paper_mm || !refLine.p1_model_mm) return null;
+  let vs =
+    typeof ed.radius_paper_mm === 'number' && typeof ed.radius_mm === 'number' && ed.radius_mm > 0.01
+      ? ed.radius_paper_mm / ed.radius_mm
+      : 0;
+  if (vs <= 1e-4 && refLine.p2_paper_mm && refLine.p2_model_mm) {
+    const pLen = Math.hypot(
+      refLine.p2_paper_mm[0] - refLine.p1_paper_mm[0],
+      refLine.p2_paper_mm[1] - refLine.p1_paper_mm[1],
+    );
+    const mLen = Math.hypot(
+      refLine.p2_model_mm[0] - refLine.p1_model_mm[0],
+      refLine.p2_model_mm[1] - refLine.p1_model_mm[1],
+    );
+    if (mLen > 0.05 && pLen > 0.05) vs = pLen / mLen;
+  }
+  if (vs <= 1e-4) vs = fallbackScale > 0.01 ? fallbackScale : 1;
+  return [
+    refLine.p1_model_mm[0] + (ed.center_paper_mm[0] - refLine.p1_paper_mm[0]) / vs,
+    refLine.p1_model_mm[1] + (ed.center_paper_mm[1] - refLine.p1_paper_mm[1]) / vs,
+  ];
+}
+
+function computeParallelLineDistance2D(
+  ed1: V3Interactive2DEdge,
+  ed2: V3Interactive2DEdge,
+): {
+  parallel: boolean;
+  distMm: number;
+  a1: [number, number];
+  a2: [number, number];
+  defaultSide: 'RIGHT' | 'TOP';
+} {
+  if (!ed1.p1_model_mm || !ed1.p2_model_mm || !ed2.p1_model_mm || !ed2.p2_model_mm) {
+    return { parallel: false, distMm: 0, a1: [0, 0], a2: [0, 0], defaultSide: 'TOP' };
+  }
+  const [x1a, y1a] = ed1.p1_model_mm;
+  const [x1b, y1b] = ed1.p2_model_mm;
+  const [x2a, y2a] = ed2.p1_model_mm;
+  const [x2b, y2b] = ed2.p2_model_mm;
+  const l1 = Math.hypot(x1b - x1a, y1b - y1a);
+  const l2 = Math.hypot(x2b - x2a, y2b - y2a);
+  if (l1 < 1e-4 || l2 < 1e-4) {
+    return { parallel: false, distMm: 0, a1: [0, 0], a2: [0, 0], defaultSide: 'TOP' };
+  }
+  const u1x = (x1b - x1a) / l1;
+  const u1y = (y1b - y1a) / l1;
+  const u2x = (x2b - x2a) / l2;
+  const u2y = (y2b - y2a) / l2;
+  const cross = Math.abs(u1x * u2y - u1y * u2x);
+  if (cross > 0.12) {
+    return { parallel: false, distMm: 0, a1: [0, 0], a2: [0, 0], defaultSide: 'TOP' };
+  }
+  const nx = -u1y;
+  const ny = u1x;
+  const m1x = 0.5 * (x1a + x1b);
+  const m1y = 0.5 * (y1a + y1b);
+  const m2x = 0.5 * (x2a + x2b);
+  const m2y = 0.5 * (y2a + y2b);
+  const signedDist = (m2x - m1x) * nx + (m2y - m1y) * ny;
+  const distMm = Math.abs(signedDist);
+
+  // Project both segments onto u1 to place anchors at overlap midpoint on the real edges
+  const t1a = x1a * u1x + y1a * u1y;
+  const t1b = x1b * u1x + y1b * u1y;
+  const t2a = x2a * u1x + y2a * u1y;
+  const t2b = x2b * u1x + y2b * u1y;
+  const t1Min = Math.min(t1a, t1b);
+  const t1Max = Math.max(t1a, t1b);
+  const t2Min = Math.min(t2a, t2b);
+  const t2Max = Math.max(t2a, t2b);
+  const ovMin = Math.max(t1Min, t2Min);
+  const ovMax = Math.min(t1Max, t2Max);
+  const tMid = ovMin <= ovMax ? 0.5 * (ovMin + ovMax) : 0.5 * (t1Min + t1Max);
+  const n1Base = x1a * nx + y1a * ny;
+  const a1: [number, number] = [tMid * u1x + n1Base * nx, tMid * u1y + n1Base * ny];
+  const a2: [number, number] = [a1[0] + signedDist * nx, a1[1] + signedDist * ny];
+  const defaultSide: 'RIGHT' | 'TOP' = Math.abs(ny) > Math.abs(nx) ? 'RIGHT' : 'TOP';
+  return { parallel: true, distMm, a1, a2, defaultSide };
+}
+
+function findMatchingExistingCircleOrArcIntent(
+  ed: V3Interactive2DEdge,
+  allIntents: V3DimensionIntent[],
+): V3DimensionIntent | null {
+  const targetView = String(ed.view || '').toLowerCase();
+  const dMm = typeof ed.diameter_mm === 'number' ? ed.diameter_mm : (ed.radius_mm ?? 0) * 2;
+  const rMm = typeof ed.radius_mm === 'number' ? ed.radius_mm : dMm * 0.5;
+  const edFaces = new Set((ed.face_ids || []).filter(Boolean));
+  const preferType = ed.kind === 'arc' ? 'RADIUS' : 'DIAMETER';
+
+  let best: V3DimensionIntent | null = null;
+  let bestScore = -1e9;
+
+  for (const it of allIntents) {
+    const dt = String(it.dim_type || '').toUpperCase();
+    if (dt !== 'DIAMETER' && dt !== 'RADIUS') continue;
+    const avail = getAvailableViewsForIntent(it);
+    if (!avail.includes(targetView) && String(it.preferred_view || '').toLowerCase() !== targetView) {
+      continue;
+    }
+    const targetVal = dt === 'RADIUS' ? rMm : dMm;
+    const nomDiff = Math.abs(Number(it.nominal_value || 0) - targetVal);
+    const tol = Math.max(0.25, targetVal * 0.025);
+    const nomWithin = targetVal > 0.01 && nomDiff <= tol;
+    const sharedCount =
+      edFaces.size > 0 && Array.isArray(it.face_ids)
+        ? it.face_ids.filter((f) => edFaces.has(f)).length
+        : 0;
+    const sharedFaceCompatible =
+      sharedCount > 0 && (targetVal <= 0.01 || nomDiff <= Math.max(0.5, targetVal * 0.08));
+    if (!sharedFaceCompatible && !nomWithin) continue;
+
+    const score =
+      (sharedFaceCompatible ? 100 + sharedCount * 10 : 0) +
+      (nomWithin ? 50 : 0) +
+      (dt === preferType ? 20 : 0) -
+      nomDiff * 10;
+    if (score > bestScore) {
+      bestScore = score;
+      best = it;
+    }
+  }
+  return best;
+}
+
+function findMatchingExistingLinearIntent(
+  view: string,
+  targetDistMm: number,
+  faceIds: string[],
+  allIntents: V3DimensionIntent[],
+  modelPts?: [[number, number], [number, number]],
+): V3DimensionIntent | null {
+  if (!Number.isFinite(targetDistMm) || targetDistMm <= 0.01) return null;
+  const targetView = String(view || '').toLowerCase();
+  const tol = Math.max(0.25, targetDistMm * 0.025);
+  const faceSet = new Set(faceIds.filter(Boolean));
+  const anchorTol = Math.max(0.5, targetDistMm * 0.04);
+
+  let best: V3DimensionIntent | null = null;
+  let bestScore = -1e9;
+
+  for (const it of allIntents) {
+    if (String(it.dim_type || '').toUpperCase() !== 'LINEAR') continue;
+    const avail = getAvailableViewsForIntent(it);
+    if (!avail.includes(targetView) && String(it.preferred_view || '').toLowerCase() !== targetView) {
+      continue;
+    }
+    const nomDiff = Math.abs(Number(it.nominal_value || 0) - targetDistMm);
+    if (nomDiff > tol) continue;
+
+    const sharedCount =
+      faceSet.size > 0 && Array.isArray(it.face_ids)
+        ? it.face_ids.filter((f) => faceSet.has(f)).length
+        : 0;
+
+    let anchorMatch = false;
+    if (modelPts && it.anchors_by_view && typeof it.anchors_by_view === 'object') {
+      const anc = it.anchors_by_view[targetView];
+      if (anc && Array.isArray(anc.p1) && Array.isArray(anc.p2)) {
+        const [a1, a2] = modelPts;
+        const dDirect =
+          Math.hypot(anc.p1[0] - a1[0], anc.p1[1] - a1[1]) +
+          Math.hypot(anc.p2[0] - a2[0], anc.p2[1] - a2[1]);
+        const dSwap =
+          Math.hypot(anc.p1[0] - a2[0], anc.p1[1] - a2[1]) +
+          Math.hypot(anc.p2[0] - a1[0], anc.p2[1] - a1[1]);
+        if (Math.min(dDirect, dSwap) <= anchorTol * 2) {
+          anchorMatch = true;
+        }
+      }
+    }
+
+    if (faceSet.size > 0 && sharedCount === 0 && !anchorMatch) continue;
+    const score = sharedCount * 40 + (anchorMatch ? 30 : 0) - nomDiff * 10;
+    if (score > bestScore) {
+      bestScore = score;
+      best = it;
+    }
+  }
+  return best;
+}
+
+type Pick2DActionPopupState =
+  | {
+      kind: 'circle_arc_matched';
+      edge: V3Interactive2DEdge;
+      matchedIntent: V3DimensionIntent;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'circle_arc_new';
+      edge: V3Interactive2DEdge;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'line_first';
+      edge: V3Interactive2DEdge;
+      matchedSingleIntent: V3DimensionIntent | null;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'single_line_matched';
+      edge: V3Interactive2DEdge;
+      matchedIntent: V3DimensionIntent;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'parallel_matched';
+      edge1: V3Interactive2DEdge;
+      edge2: V3Interactive2DEdge;
+      distMm: number;
+      matchedIntent: V3DimensionIntent;
+      x: number;
+      y: number;
+    }
+  | {
+      kind: 'parallel_new';
+      edge1: V3Interactive2DEdge;
+      edge2: V3Interactive2DEdge;
+      distMm: number;
+      x: number;
+      y: number;
+    };
+
 function V4PanZoomPane({
   src,
   fallbackSrc,
@@ -1002,6 +1397,10 @@ function V4PanZoomPane({
   canvasBg,
   imgBg,
   emptyText,
+  onImageVisible,
+  overlayContent,
+  onNaturalSizeChange,
+  cursorOverride,
 }: {
   src: string;
   fallbackSrc?: string;
@@ -1010,8 +1409,14 @@ function V4PanZoomPane({
   canvasBg: string;
   imgBg: string;
   emptyText?: string;
+  onImageVisible?: () => void;
+  overlayContent?: ReactNode;
+  onNaturalSizeChange?: (size: { w: number; h: number } | null) => void;
+  cursorOverride?: string;
 }) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const dragOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const didDragRef = useRef<boolean>(false);
   const [zoomMode, setZoomMode] = useState<'fit' | 'actual'>('fit');
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -1032,6 +1437,7 @@ function V4PanZoomPane({
     setUseFallback(false);
     setLoadErr(false);
     setNaturalSize(null);
+    onNaturalSizeChange?.(null);
   }, [src, fallbackSrc]);
 
   useEffect(() => {
@@ -1072,8 +1478,11 @@ function V4PanZoomPane({
   const isActual100 = zoomMode === 'actual' && Math.abs(zoom - 1) < 0.005;
 
   // Compute exact CSS pixel dimensions so Chromium re-rasterizes vector SVGs at true
-  // zoomed resolution (razor-sharp up to 800%) instead of scaling a low-res bitmap texture.
-  const imgStyle = useMemo<CSSProperties>(() => {
+  // zoomed resolution (razor-sharp up to 800%) AND overlays align with 0.00 mm accuracy.
+  const hasExactPixelBox = Boolean(
+    naturalSize && naturalSize.w > 0 && naturalSize.h > 0 && containerSize && containerSize.w > 0 && containerSize.h > 0,
+  );
+  const stageStyle = useMemo<CSSProperties>(() => {
     if (naturalSize && naturalSize.w > 0 && naturalSize.h > 0 && containerSize && containerSize.w > 0 && containerSize.h > 0) {
       let baseW = naturalSize.w;
       let baseH = naturalSize.h;
@@ -1085,12 +1494,12 @@ function V4PanZoomPane({
         baseH = naturalSize.h * fitScale;
       }
       return {
+        position: 'relative',
         width: Math.max(1, Math.round(baseW * zoom)),
         height: Math.max(1, Math.round(baseH * zoom)),
         maxWidth: 'none',
         maxHeight: 'none',
         flexShrink: 0,
-        objectFit: 'contain',
         transform: `translate(${pan.x}px, ${pan.y}px)`,
         boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
         background: imgBg,
@@ -1098,11 +1507,10 @@ function V4PanZoomPane({
     }
     if (zoomMode === 'fit') {
       return {
+        position: 'relative',
+        display: 'inline-flex',
         maxWidth: '100%',
         maxHeight: '100%',
-        width: 'auto',
-        height: 'auto',
-        objectFit: 'contain',
         transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
         transformOrigin: 'center center',
         boxShadow: '0 6px 24px rgba(0,0,0,0.45)',
@@ -1110,10 +1518,10 @@ function V4PanZoomPane({
       };
     }
     return {
+      position: 'relative',
+      display: 'inline-flex',
       maxWidth: 'none',
       maxHeight: 'none',
-      width: 'auto',
-      height: 'auto',
       flexShrink: 0,
       transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
       transformOrigin: 'center center',
@@ -1137,6 +1545,7 @@ function V4PanZoomPane({
     >
       {/* Floating Fit / 100% / Zoom Controls */}
       <div
+        data-no-pan="true"
         style={{
           position: 'absolute',
           top: 8,
@@ -1249,15 +1658,39 @@ function V4PanZoomPane({
       <div
         ref={viewportRef}
         onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.closest?.('[data-no-pan="true"]')) return;
+          dragOriginRef.current = { x: e.clientX, y: e.clientY };
+          didDragRef.current = false;
           setDragging(true);
           setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
         }}
         onMouseMove={(e) => {
-          if (!dragging) return;
+          if (!dragging || !dragOriginRef.current) return;
+          const dist = Math.hypot(
+            e.clientX - dragOriginRef.current.x,
+            e.clientY - dragOriginRef.current.y,
+          );
+          if (!didDragRef.current && dist < 4) return;
+          didDragRef.current = true;
           setPan({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
         }}
-        onMouseUp={() => setDragging(false)}
-        onMouseLeave={() => setDragging(false)}
+        onMouseUp={() => {
+          setDragging(false);
+          dragOriginRef.current = null;
+        }}
+        onMouseLeave={() => {
+          setDragging(false);
+          dragOriginRef.current = null;
+        }}
+        onClickCapture={(e) => {
+          if (didDragRef.current) {
+            didDragRef.current = false;
+            e.stopPropagation();
+            e.preventDefault();
+          }
+        }}
         style={{
           flex: 1,
           minHeight: 0,
@@ -1268,7 +1701,7 @@ function V4PanZoomPane({
           justifyContent: 'center',
           padding: zoomMode === 'fit' && !naturalSize ? 12 : 0,
           boxSizing: 'border-box',
-          cursor: dragging ? 'grabbing' : 'grab',
+          cursor: dragging && didDragRef.current ? 'grabbing' : (cursorOverride || 'grab'),
           userSelect: 'none',
         }}
       >
@@ -1278,31 +1711,46 @@ function V4PanZoomPane({
             <span>{emptyText || '無法載入此圖面預覽'}</span>
           </div>
         ) : (
-          <img
-            src={effectiveSrc}
-            alt={alt}
-            draggable={false}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-                setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
+          <div style={stageStyle}>
+            <img
+              src={effectiveSrc}
+              alt={alt}
+              draggable={false}
+              onLoad={(e) => {
+                const img = e.currentTarget;
+                if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                  const sz = { w: img.naturalWidth, h: img.naturalHeight };
+                  setNaturalSize(sz);
+                  onNaturalSizeChange?.(sz);
+                }
+                onImageVisible?.();
+              }}
+              onError={() => {
+                if (!useFallback && fallbackSrc && fallbackSrc !== src) {
+                  setUseFallback(true);
+                  setNaturalSize(null);
+                  onNaturalSizeChange?.(null);
+                } else {
+                  setLoadErr(true);
+                }
+              }}
+              style={
+                hasExactPixelBox
+                  ? { display: 'block', width: '100%', height: '100%', objectFit: 'contain', pointerEvents: 'none' }
+                  : { display: 'block', maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto', objectFit: 'contain', pointerEvents: 'none' }
               }
-            }}
-            onError={() => {
-              if (!useFallback && fallbackSrc && fallbackSrc !== src) {
-                setUseFallback(true);
-                setNaturalSize(null);
-              } else {
-                setLoadErr(true);
-              }
-            }}
-            style={imgStyle}
-          />
+            />
+            {overlayContent}
+          </div>
         )}
       </div>
     </div>
   );
 }
+
+// Feature gate: hold back 2D raw edge picking (`pick_2d`) for further local polishing
+// while shipping stable 2D click-to-edit + inline smart tolerance recommendation (`inspect`).
+const ENABLE_2D_EDGE_PICK = false;
 
 function V4DrawingViewport2D({
   result,
@@ -1310,27 +1758,95 @@ function V4DrawingViewport2D({
   renderTheme,
   isRendering = false,
   historyItems = [],
+  allIntents = [],
+  selectedIntentIds = new Set(),
+  overrides = {},
+  recommendations = {},
+  isRecommending = false,
+  hoveredIntentId = null,
+  showBomBalloons = false,
+  onHoverIntent,
+  onToggleIntent,
+  onFocusIntents,
+  onHover2DEdgeFaces,
+  onQuickToleranceChange,
+  onRecommendToleranceForIntent,
+  onToggleIntentCpk,
+  onLocateIntentIn3D,
+  onRemoveIntentFrom2D,
+  onPick2DCircleOrArc,
+  onPick2DSingleLine,
+  onPick2DParallelLines,
+  onNotify,
+  onTriggerRender,
   onSelectHistoryItem,
   onDeleteHistoryItem,
   onOpenSaveRefModal,
   onChangeRenderTheme,
   onBackTo3D,
+  onDrawingImageVisible,
 }: {
   result: V3RenderResult;
   compareOptions?: V3CompareReferenceOption[];
   renderTheme: 'dark' | 'light';
   isRendering?: boolean;
   historyItems?: V3RenderHistoryItem[];
+  allIntents?: V3DimensionIntent[];
+  selectedIntentIds?: Set<string>;
+  overrides?: Record<string, IntentOverride>;
+  recommendations?: Record<string, V3ToleranceRecommendation>;
+  isRecommending?: boolean;
+  hoveredIntentId?: string | null;
+  showBomBalloons?: boolean;
+  onHoverIntent?: (id: string | null) => void;
+  onToggleIntent?: (intentId: string) => void;
+  onFocusIntents?: (intentIds: string[], sourceLabel?: string) => void;
+  onHover2DEdgeFaces?: (faceIds: string[]) => void;
+  onQuickToleranceChange?: (intentId: string, tol: V3ToleranceConfig) => void;
+  onRecommendToleranceForIntent?: (intentId: string) => Promise<boolean> | void;
+  onToggleIntentCpk?: (intentId: string) => void;
+  onLocateIntentIn3D?: (intentId: string) => void;
+  onRemoveIntentFrom2D?: (intentId: string) => void;
+  onPick2DCircleOrArc?: (edge: V3Interactive2DEdge) => Promise<void> | void;
+  onPick2DSingleLine?: (edge: V3Interactive2DEdge) => Promise<void> | void;
+  onPick2DParallelLines?: (edge1: V3Interactive2DEdge, edge2: V3Interactive2DEdge) => Promise<void> | void;
+  onNotify?: (msg: string) => void;
+  onTriggerRender?: () => void;
   onSelectHistoryItem?: (historyId: string) => void;
   onDeleteHistoryItem?: (historyId: string) => void;
   onOpenSaveRefModal?: () => void;
   onChangeRenderTheme: (theme: 'dark' | 'light') => void;
   onBackTo3D: () => void;
+  onDrawingImageVisible?: (renderId: string) => void;
 }) {
   const hasCompare = compareOptions.length > 0;
   const [compareMode, setCompareMode] = useState<boolean>(false);
   const [activeRefId, setActiveRefId] = useState<string>(compareOptions[0]?.id || '');
   const [historyMenuOpen, setHistoryMenuOpen] = useState<boolean>(false);
+  const [bomPopoverOpen, setBomPopoverOpen] = useState<boolean>(false);
+
+  // Stage 3B Direct 2D Interaction states
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const svgOverlayRef = useRef<SVGSVGElement | null>(null);
+  const [interaction2DMode, setInteraction2DMode] = useState<'inspect' | 'pick_2d'>('inspect');
+  const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [activePopover, setActivePopover] = useState<{
+    hotspot: V3DimensionHotspot;
+    x: number;
+    y: number;
+    dirty: boolean;
+  } | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [pickedLine1, setPickedLine1] = useState<V3Interactive2DEdge | null>(null);
+  const [pick2DActionPopup, setPick2DActionPopup] = useState<Pick2DActionPopupState | null>(null);
+  const [selectOtherPopup, setSelectOtherPopup] = useState<{
+    candidates: V3Interactive2DEdge[];
+    x: number;
+    y: number;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
+  const [isPicking2DBusy, setIsPicking2DBusy] = useState<boolean>(false);
 
   useEffect(() => {
     if (compareOptions.length > 0 && !compareOptions.some((o) => o.id === activeRefId)) {
@@ -1341,6 +1857,32 @@ function V4DrawingViewport2D({
     }
   }, [compareOptions, activeRefId, result.render_id]);
 
+  // Reset transient 2D popups on new render or mode change
+  useEffect(() => {
+    setActivePopover(null);
+    setPickedLine1(null);
+    setPick2DActionPopup(null);
+    setSelectOtherPopup(null);
+    setHoveredEdgeId(null);
+    setBomPopoverOpen(false);
+    onHover2DEdgeFaces?.([]);
+  }, [result.render_id, onHover2DEdgeFaces]);
+
+  useEffect(() => {
+    setActivePopover(null);
+    setPickedLine1(null);
+    setPick2DActionPopup(null);
+    setSelectOtherPopup(null);
+    setHoveredEdgeId(null);
+    onHover2DEdgeFaces?.([]);
+  }, [interaction2DMode, onHover2DEdgeFaces]);
+
+  useEffect(() => {
+    return () => {
+      onHover2DEdgeFaces?.([]);
+    };
+  }, [onHover2DEdgeFaces]);
+
   const activeRef = compareOptions.find((o) => o.id === activeRefId) || compareOptions[0] || null;
   const audit = result.audit;
   const scaleLabel = result.paper_scale_label || (result.paper_scale ? `${result.paper_scale}:1` : 'AUTO');
@@ -1348,6 +1890,407 @@ function V4DrawingViewport2D({
     Array.isArray(result.rendered_views) && result.rendered_views.length > 0
       ? result.rendered_views
       : result.views || [];
+  const faiRows = result.fai_balloon_table || [];
+  const bomRows = result.bom_balloon_table || [];
+  const hotspots = result.dimension_hotspots || [];
+  const interactiveEdges = result.interactive_2d_edges || [];
+  const sheetW = result.sheet_size_mm?.[0] || 420;
+  const sheetH = result.sheet_size_mm?.[1] || 297;
+
+  // Match ezdxf SVGBackend Page(0,0) tight border crop [4,4]..[416,293] (aspect 412/289 ≈ 1.4256)
+  // vs uncropped full A3 [0,0]..[420,297] (aspect 420/297 ≈ 1.4141) for 0.00 mm alignment!
+  const overlayViewBox = useMemo(() => {
+    if (imgNaturalSize && imgNaturalSize.w > 0 && imgNaturalSize.h > 0 && sheetW === 420 && sheetH === 297) {
+      const ratio = imgNaturalSize.w / imgNaturalSize.h;
+      const croppedRatio = 412 / 289;
+      const fullRatio = 420 / 297;
+      if (Math.abs(ratio - croppedRatio) < Math.abs(ratio - fullRatio)) {
+        return '4 4 412 289';
+      }
+    }
+    return `0 0 ${sheetW} ${sheetH}`;
+  }, [imgNaturalSize, sheetW, sheetH]);
+
+  const intentByIdMap = useMemo(() => {
+    const m = new Map<string, V3DimensionIntent>();
+    for (const it of allIntents) m.set(it.intent_id, it);
+    return m;
+  }, [allIntents]);
+
+  const computeClampedPopupPos = useCallback(
+    (clientX: number, clientY: number, popW: number, popH: number): { x: number; y: number } => {
+      const host = canvasHostRef.current;
+      if (!host) return { x: 16, y: 16 };
+      const rect = host.getBoundingClientRect();
+      const rawX = clientX - rect.left + 12;
+      const rawY = clientY - rect.top + 12;
+      const clampedX = Math.max(12, Math.min(rawX, Math.max(12, rect.width - popW - 12)));
+      const clampedY = Math.max(12, Math.min(rawY, Math.max(12, rect.height - popH - 12)));
+      return { x: clampedX, y: clampedY };
+    },
+    [],
+  );
+
+  const handleHover2DEdge = useCallback(
+    (ed: V3Interactive2DEdge | null) => {
+      setHoveredEdgeId(ed ? ed.edge_id : null);
+      onHover2DEdgeFaces?.(ed?.face_ids || []);
+    },
+    [onHover2DEdgeFaces],
+  );
+
+  const handleOpenHotspotPopover = useCallback(
+    (hs: V3DimensionHotspot, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const pos = computeClampedPopupPos(e.clientX, e.clientY, 324, 330);
+      setActivePopover({ hotspot: hs, x: pos.x, y: pos.y, dirty: false });
+      onHoverIntent?.(hs.intent_id);
+      onFocusIntents?.([hs.intent_id], '2D 點選既有標註');
+    },
+    [computeClampedPopupPos, onHoverIntent, onFocusIntents],
+  );
+
+  const processPicked2DEdge = useCallback(
+    (ed: V3Interactive2DEdge, clientX: number, clientY: number) => {
+      setSelectOtherPopup(null);
+
+      // Action A: Circle or Arc
+      if (ed.kind === 'circle' || ed.kind === 'arc') {
+        setPickedLine1(null);
+        const pos = computeClampedPopupPos(clientX, clientY, 318, 152);
+        const matched = findMatchingExistingCircleOrArcIntent(ed, allIntents);
+        if (matched) {
+          onFocusIntents?.([matched.intent_id], '2D 點選圓/弧');
+          setPick2DActionPopup({
+            kind: 'circle_arc_matched',
+            edge: ed,
+            matchedIntent: matched,
+            x: pos.x,
+            y: pos.y,
+          });
+        } else {
+          setPick2DActionPopup({
+            kind: 'circle_arc_new',
+            edge: ed,
+            x: pos.x,
+            y: pos.y,
+          });
+        }
+        return;
+      }
+
+      // Action B: 1st Straight Line (Single-edge length OR start parallel pair)
+      if (!pickedLine1 || pickedLine1.view !== ed.view) {
+        setPickedLine1(ed);
+        const pos = computeClampedPopupPos(clientX, clientY, 318, 156);
+        const lenMm =
+          typeof ed.length_mm === 'number' && ed.length_mm > 0.01
+            ? ed.length_mm
+            : ed.p1_model_mm && ed.p2_model_mm
+              ? Math.hypot(ed.p2_model_mm[0] - ed.p1_model_mm[0], ed.p2_model_mm[1] - ed.p1_model_mm[1])
+              : 0;
+        const modelPts: [[number, number], [number, number]] | undefined =
+          ed.p1_model_mm && ed.p2_model_mm ? [ed.p1_model_mm, ed.p2_model_mm] : undefined;
+        const matchedSingle = findMatchingExistingLinearIntent(
+          ed.view,
+          lenMm,
+          ed.face_ids || [],
+          allIntents,
+          modelPts,
+        );
+        setPick2DActionPopup({
+          kind: 'line_first',
+          edge: ed,
+          matchedSingleIntent: matchedSingle,
+          x: pos.x,
+          y: pos.y,
+        });
+        return;
+      }
+
+      // Clicking the same line cancels
+      if (pickedLine1.edge_id === ed.edge_id) {
+        setPickedLine1(null);
+        setPick2DActionPopup(null);
+        return;
+      }
+
+      // Action C: 2nd Parallel Line
+      const firstLine = pickedLine1;
+      const geom = computeParallelLineDistance2D(firstLine, ed);
+      if (!geom.parallel) {
+        onNotify?.('所選兩條線段不平行，請點選同視圖兩條平行線段以量測距離。');
+        return;
+      }
+      if (geom.distMm < 0.05) {
+        onNotify?.('所選兩條線段共線（間距約 0 mm），請選擇具實際間距的兩條平行線。');
+        return;
+      }
+      const pos = computeClampedPopupPos(clientX, clientY, 322, 160);
+      const combinedFaces = Array.from(new Set([...(firstLine.face_ids || []), ...(ed.face_ids || [])]));
+      const matchedParallel = findMatchingExistingLinearIntent(
+        ed.view,
+        geom.distMm,
+        combinedFaces,
+        allIntents,
+        [geom.a1, geom.a2],
+      );
+      if (matchedParallel) {
+        onFocusIntents?.([matchedParallel.intent_id], '2D 點選兩平行邊');
+        setPick2DActionPopup({
+          kind: 'parallel_matched',
+          edge1: firstLine,
+          edge2: ed,
+          distMm: geom.distMm,
+          matchedIntent: matchedParallel,
+          x: pos.x,
+          y: pos.y,
+        });
+      } else {
+        setPick2DActionPopup({
+          kind: 'parallel_new',
+          edge1: firstLine,
+          edge2: ed,
+          distMm: geom.distMm,
+          x: pos.x,
+          y: pos.y,
+        });
+      }
+    },
+    [pickedLine1, allIntents, computeClampedPopupPos, onFocusIntents, onNotify],
+  );
+
+  const handlePick2DCanvasClick = useCallback(
+    (e: React.MouseEvent<SVGSVGElement>) => {
+      if (interaction2DMode !== 'pick_2d' || interactiveEdges.length === 0) return;
+      const svgEl = svgOverlayRef.current;
+      if (!svgEl) return;
+      const ctm = svgEl.getScreenCTM();
+      if (!ctm) return;
+      const pt = svgEl.createSVGPoint();
+      pt.x = e.clientX;
+      pt.y = e.clientY;
+      const svgPt = pt.matrixTransform(ctm.inverse());
+      const paperX = svgPt.x;
+      const paperY = sheetH - svgPt.y;
+
+      const hits = interactiveEdges
+        .map((ed) => ({ ed, dist: distanceToInteractiveEdgePaper(paperX, paperY, ed) }))
+        .filter((h) => h.dist <= 2.6)
+        .sort((a, b) => a.dist - b.dist);
+
+      if (hits.length === 0) {
+        setSelectOtherPopup(null);
+        return;
+      }
+      if (hits.length === 1) {
+        processPicked2DEdge(hits[0].ed, e.clientX, e.clientY);
+        return;
+      }
+      const cands = hits.slice(0, 8).map((h) => h.ed);
+      const pos = computeClampedPopupPos(e.clientX, e.clientY, 276, Math.min(280, 56 + cands.length * 32));
+      setSelectOtherPopup({
+        candidates: cands,
+        x: pos.x,
+        y: pos.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    },
+    [interaction2DMode, interactiveEdges, sheetH, processPicked2DEdge, computeClampedPopupPos],
+  );
+
+  const pending2DEdgeIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (pickedLine1) ids.add(pickedLine1.edge_id);
+    if (pick2DActionPopup) {
+      if ('edge' in pick2DActionPopup) ids.add(pick2DActionPopup.edge.edge_id);
+      if ('edge1' in pick2DActionPopup) ids.add(pick2DActionPopup.edge1.edge_id);
+      if ('edge2' in pick2DActionPopup) ids.add(pick2DActionPopup.edge2.edge_id);
+    }
+    return ids;
+  }, [pickedLine1, pick2DActionPopup]);
+
+  const interactiveOverlaySvg = useMemo(() => {
+    if (hotspots.length === 0 && interactiveEdges.length === 0) return null;
+    return (
+      <svg
+        ref={svgOverlayRef}
+        viewBox={overlayViewBox}
+        preserveAspectRatio="none"
+        onClick={(e) => {
+          if (interaction2DMode === 'pick_2d') {
+            e.stopPropagation();
+            handlePick2DCanvasClick(e);
+          } else {
+            setActivePopover(null);
+          }
+        }}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          overflow: 'visible',
+          pointerEvents: 'auto',
+        }}
+      >
+        {interaction2DMode === 'inspect' &&
+          hotspots.map((hs, idx) => {
+            const [x0, y0, x1, y1] = hs.paper_bbox_mm;
+            const pad = 1.5;
+            const rx = x0 - pad;
+            const ry = sheetH - y1 - pad;
+            const rw = Math.max(0.5, x1 - x0 + 2 * pad);
+            const rh = Math.max(0.5, y1 - y0 + 2 * pad);
+            const isActive = activePopover?.hotspot.intent_id === hs.intent_id && activePopover?.hotspot.view === hs.view;
+            const isHov = hoveredIntentId === hs.intent_id;
+            return (
+              <rect
+                key={`hs-${hs.intent_id}-${hs.view}-${idx}`}
+                x={rx}
+                y={ry}
+                width={rw}
+                height={rh}
+                rx={0.9}
+                fill={
+                  isActive
+                    ? 'rgba(245, 158, 11, 0.20)'
+                    : isHov
+                      ? 'rgba(56, 189, 248, 0.14)'
+                      : 'transparent'
+                }
+                stroke={isActive ? '#f59e0b' : isHov ? '#38bdf8' : 'transparent'}
+                strokeWidth={isActive ? 0.65 : isHov ? 0.55 : 0}
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={() => onHoverIntent?.(hs.intent_id)}
+                onMouseLeave={() => onHoverIntent?.(null)}
+                onClick={(e) => handleOpenHotspotPopover(hs, e)}
+              >
+                <title>{`${hs.balloon_symbol ? `${hs.balloon_symbol} ` : ''}${hs.name} (${hs.nominal_value.toFixed(2)} mm) — 點擊編輯公差／CPK／3D 定位`}</title>
+              </rect>
+            );
+          })}
+
+        {interaction2DMode === 'pick_2d' &&
+          interactiveEdges.map((ed) => {
+            const isActiveEdge = pending2DEdgeIds.has(ed.edge_id);
+            const isHov = hoveredEdgeId === ed.edge_id;
+            if (ed.kind === 'line' && ed.p1_paper_mm && ed.p2_paper_mm) {
+              const x1 = ed.p1_paper_mm[0];
+              const y1 = sheetH - ed.p1_paper_mm[1];
+              const x2 = ed.p2_paper_mm[0];
+              const y2 = sheetH - ed.p2_paper_mm[1];
+              return (
+                <g key={ed.edge_id}>
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke={isActiveEdge ? '#f59e0b' : isHov ? '#38bdf8' : 'transparent'}
+                    strokeWidth={isActiveEdge ? 0.95 : isHov ? 0.8 : 0}
+                    strokeLinecap="round"
+                    style={{ pointerEvents: 'none' }}
+                  />
+                  <line
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="transparent"
+                    strokeWidth={2.8}
+                    strokeLinecap="round"
+                    style={{ cursor: 'crosshair' }}
+                    onMouseEnter={() => handleHover2DEdge(ed)}
+                    onMouseLeave={() => {
+                      if (hoveredEdgeId === ed.edge_id) handleHover2DEdge(null);
+                    }}
+                  />
+                </g>
+              );
+            }
+            if (ed.kind === 'arc') {
+              const pts = ed.arc_points_paper_mm;
+              if (!Array.isArray(pts) || pts.length < 2) return null;
+              const arcPtsStr = pts.map((pt) => `${pt[0]},${sheetH - pt[1]}`).join(' ');
+              return (
+                <g key={ed.edge_id}>
+                  <polyline
+                    points={arcPtsStr}
+                    fill="none"
+                    stroke={isActiveEdge ? '#f59e0b' : isHov ? '#38bdf8' : 'transparent'}
+                    strokeWidth={isActiveEdge ? 0.95 : isHov ? 0.85 : 0}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ pointerEvents: 'none' }}
+                  />
+                  <polyline
+                    points={arcPtsStr}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={2.8}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={{ cursor: 'crosshair' }}
+                    onMouseEnter={() => handleHover2DEdge(ed)}
+                    onMouseLeave={() => {
+                      if (hoveredEdgeId === ed.edge_id) handleHover2DEdge(null);
+                    }}
+                  />
+                </g>
+              );
+            }
+            if (ed.kind === 'circle' && ed.center_paper_mm && typeof ed.radius_paper_mm === 'number') {
+              const cx = ed.center_paper_mm[0];
+              const cy = sheetH - ed.center_paper_mm[1];
+              const r = ed.radius_paper_mm;
+              return (
+                <g key={ed.edge_id}>
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={r}
+                    fill="none"
+                    stroke={isActiveEdge ? '#f59e0b' : isHov ? '#38bdf8' : 'transparent'}
+                    strokeWidth={isActiveEdge ? 0.95 : isHov ? 0.85 : 0}
+                    style={{ pointerEvents: 'none' }}
+                  />
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={r}
+                    fill={r < 2.2 ? 'rgba(56,189,248,0.001)' : 'none'}
+                    stroke="transparent"
+                    strokeWidth={2.8}
+                    style={{ cursor: 'crosshair' }}
+                    onMouseEnter={() => handleHover2DEdge(ed)}
+                    onMouseLeave={() => {
+                      if (hoveredEdgeId === ed.edge_id) handleHover2DEdge(null);
+                    }}
+                  />
+                </g>
+              );
+            }
+            return null;
+          })}
+      </svg>
+    );
+  }, [
+    hotspots,
+    interactiveEdges,
+    overlayViewBox,
+    interaction2DMode,
+    sheetH,
+    activePopover,
+    hoveredIntentId,
+    pending2DEdgeIds,
+    hoveredEdgeId,
+    onHoverIntent,
+    handleHover2DEdge,
+    handleOpenHotspotPopover,
+    handlePick2DCanvasClick,
+  ]);
 
   const darkSvgUrl =
     result.svg_dark_url ||
@@ -1460,6 +2403,83 @@ function V4DrawingViewport2D({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+          {/* Stage 3B Direct 2D Mode Switcher: Click-to-Edit (always on) + Optional 2D Edge Pick (feature-gated) */}
+          {ENABLE_2D_EDGE_PICK ? (
+            (hotspots.length > 0 || interactiveEdges.length > 0) && (
+              <div
+                style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}
+                title="切換 2D 圖面直接互動模式：點選編輯既有標註，或直接點選 2D 邊線／圓孔新增標註"
+              >
+                <button
+                  type="button"
+                  onClick={() => setInteraction2DMode('inspect')}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '5px 8px',
+                    border: 'none',
+                    background: interaction2DMode === 'inspect' ? '#2563eb' : '#262626',
+                    color: interaction2DMode === 'inspect' ? '#ffffff' : '#d4d4d4',
+                    cursor: 'pointer',
+                    fontSize: 11,
+                    fontWeight: 600,
+                  }}
+                >
+                  <MousePointerClick size={12} />
+                  <span>點選編輯標註</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInteraction2DMode('pick_2d')}
+                  disabled={interactiveEdges.length === 0}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '5px 8px',
+                    border: 'none',
+                    borderLeft: '1px solid #404040',
+                    background: interaction2DMode === 'pick_2d' ? '#0891b2' : '#262626',
+                    color:
+                      interactiveEdges.length === 0
+                        ? '#737373'
+                        : interaction2DMode === 'pick_2d'
+                          ? '#ffffff'
+                          : '#d4d4d4',
+                    cursor: interactiveEdges.length === 0 ? 'not-allowed' : 'pointer',
+                    fontSize: 11,
+                    fontWeight: 600,
+                  }}
+                >
+                  <Ruler size={12} />
+                  <span>2D 選線新增標註</span>
+                </button>
+              </div>
+            )
+          ) : (
+            hotspots.length > 0 && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '5px 8px',
+                  border: '1px solid #1d4ed8',
+                  borderRadius: 4,
+                  background: '#172554',
+                  color: '#bfdbfe',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+                title="直接點擊圖面上任一尺寸文字即可原地編輯公差、套用智慧公差推薦、切換 CPK 或 3D 定位"
+              >
+                <MousePointerClick size={12} />
+                <span>點選標註原地編輯</span>
+              </div>
+            )
+          )}
+
           {/* Instant CAD Dark / Light Print Theme Toggle (Defaults to Dark) */}
           <div
             style={{ display: 'flex', border: '1px solid #404040', borderRadius: 4, overflow: 'hidden' }}
@@ -1725,105 +2745,1219 @@ function V4DrawingViewport2D({
               <span>檢視 PDF</span>
             </a>
           )}
+          {faiRows.length > 0 && (
+            <button
+              type="button"
+              onClick={() => downloadFaiBalloonCsv(result.part_name, faiRows)}
+              title={`下載 UTF-8 FAI / CPK 檢驗球號表 CSV（共 ${faiRows.length} 項）`}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                padding: '5px 9px',
+                background: '#262626',
+                border: '1px solid #404040',
+                borderRadius: 4,
+                color: '#38bdf8',
+                cursor: 'pointer',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            >
+              <Table size={13} />
+              <span>FAI 球號表 CSV ({faiRows.length})</span>
+            </button>
+          )}
+          {showBomBalloons && bomRows.length > 0 && (
+            <div style={{ position: 'relative' }}>
+              <button
+                type="button"
+                onClick={() => setBomPopoverOpen((prev) => !prev)}
+                title="檢視 BOM 組合件零件球號對照表"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 9px',
+                  background: bomPopoverOpen ? '#2563eb' : '#262626',
+                  border: `1px solid ${bomPopoverOpen ? '#2563eb' : '#404040'}`,
+                  borderRadius: 4,
+                  color: bomPopoverOpen ? '#ffffff' : '#fbbf24',
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  fontWeight: 600,
+                }}
+              >
+                <Package size={13} />
+                <span>BOM 球號對照 ({bomRows.length})</span>
+              </button>
+              {bomPopoverOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: 'calc(100% + 4px)',
+                    right: 0,
+                    width: 340,
+                    maxHeight: 300,
+                    overflowY: 'auto',
+                    background: '#171717',
+                    border: '1px solid #404040',
+                    borderRadius: 6,
+                    padding: 8,
+                    zIndex: 85,
+                    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 6, marginBottom: 6, borderBottom: '1px solid #262626' }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#f5f5f5' }}>BOM 球號對照表</span>
+                    <button
+                      type="button"
+                      onClick={() => setBomPopoverOpen(false)}
+                      style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 2, cursor: 'pointer' }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 11, color: '#e5e5e5' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid #333333', color: '#a3a3a3', textAlign: 'left' }}>
+                        <th style={{ padding: '4px 6px', width: 44 }}>項次</th>
+                        <th style={{ padding: '4px 6px' }}>零件名稱</th>
+                        <th style={{ padding: '4px 6px', width: 52, textAlign: 'center' }}>視圖</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bomRows.map((row) => (
+                        <tr key={`${row.item_no}-${row.solid_index}`} style={{ borderBottom: '1px solid #262626' }}>
+                          <td style={{ padding: '4px 6px', fontFamily: 'monospace', color: '#fbbf24', fontWeight: 700 }}>
+                            {row.item_no}
+                          </td>
+                          <td style={{ padding: '4px 6px', wordBreak: 'break-word' }}>{row.part_name}</td>
+                          <td style={{ padding: '4px 6px', textAlign: 'center', color: '#93c5fd' }}>
+                            {VIEW_SHORT_LABELS[String(row.view || '').toLowerCase()] || row.view}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Main 2D Canvas Area */}
-      {compareMode && activeRef ? (
-        <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', borderRight: '1px solid #333333', minWidth: 0, minHeight: 0 }}>
-            <div style={{ background: '#171717', borderBottom: '1px solid #262626', padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                  <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#262626', border: '1px solid #404040', color: '#f5f5f5', flexShrink: 0 }}>
-                    參考原圖 · {activeRef.badgeText}
-                  </span>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {activeRef.title}
-                  </span>
+      {/* Main 2D Canvas Area (with Direct 2D Popover, Select Other & Pick Status Pill) */}
+      <div ref={canvasHostRef} style={{ position: 'relative', flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
+        {compareMode && activeRef ? (
+          <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', borderRight: '1px solid #333333', minWidth: 0, minHeight: 0 }}>
+              <div style={{ background: '#171717', borderBottom: '1px solid #262626', padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#262626', border: '1px solid #404040', color: '#f5f5f5', flexShrink: 0 }}>
+                      參考原圖 · {activeRef.badgeText}
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {activeRef.title}
+                    </span>
+                  </div>
+                  {compareOptions.length > 1 && (
+                    <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                      {compareOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setActiveRefId(opt.id)}
+                          style={{
+                            padding: '2px 7px',
+                            borderRadius: 3,
+                            fontSize: 10,
+                            fontWeight: 600,
+                            border: activeRef.id === opt.id ? '1px solid #2563eb' : '1px solid #404040',
+                            background: activeRef.id === opt.id ? '#2563eb' : '#262626',
+                            color: activeRef.id === opt.id ? '#ffffff' : '#d4d4d4',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {opt.tabLabel}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                {compareOptions.length > 1 && (
-                  <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                    {compareOptions.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setActiveRefId(opt.id)}
+                <div style={{ fontSize: 11, color: '#a3a3a3', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {activeRef.subtitle}
+                </div>
+              </div>
+              <V4PanZoomPane
+                src={activeRef.url}
+                alt={activeRef.title}
+                resetKey={activeRef.id}
+                canvasBg="#0b0f14"
+                imgBg="#0b0f14"
+                emptyText="找不到此參考圖面的向量預覽"
+              />
+            </div>
+
+            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
+              <div style={{ background: '#171717', borderBottom: '1px solid #262626', padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#2563eb', color: '#ffffff' }}>
+                      自動出圖
+                    </span>
+                    <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>
+                      {result.part_name}（比例 {scaleLabel}）
+                    </span>
+                  </div>
+                  {audit && (
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: audit.passed ? '#22c55e' : '#ef4444', fontWeight: 600 }}>
+                      <ShieldCheck size={13} />
+                      <span>
+                        {audit.dimension_count} 標註 · {audit.text_collision_pairs.length}/{audit.leader_text_intersection_count}/{audit.dimensions_inside_body_count}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 11, color: '#a3a3a3' }}>
+                  視圖：{renderedViews.join(' / ')} · 預設適應全圖，滾輪縮放拖曳比對細節
+                </div>
+              </div>
+              <V4PanZoomPane
+                src={activeSrc}
+                fallbackSrc={activeFallbackSrc}
+                alt="Engineering Drawing"
+                resetKey={result.render_id}
+                canvasBg={canvasBg}
+                imgBg={imgBg}
+                overlayContent={interactiveOverlaySvg}
+                onNaturalSizeChange={setImgNaturalSize}
+                cursorOverride={interaction2DMode === 'pick_2d' ? 'crosshair' : undefined}
+                onImageVisible={() => onDrawingImageVisible?.(result.render_id)}
+              />
+            </div>
+          </div>
+        ) : (
+          <V4PanZoomPane
+            src={activeSrc}
+            fallbackSrc={activeFallbackSrc}
+            alt="Engineering Drawing"
+            resetKey={result.render_id}
+            canvasBg={canvasBg}
+            imgBg={imgBg}
+            overlayContent={interactiveOverlaySvg}
+            onNaturalSizeChange={setImgNaturalSize}
+            cursorOverride={interaction2DMode === 'pick_2d' ? 'crosshair' : undefined}
+            onImageVisible={() => onDrawingImageVisible?.(result.render_id)}
+          />
+        )}
+
+        {/* Stage 3B-2 Top-Center Status Pill for 2D Edge/Circle Picking */}
+        {interaction2DMode === 'pick_2d' && (
+          <div
+            data-no-pan="true"
+            style={{
+              position: 'absolute',
+              top: 10,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              zIndex: 35,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 12px',
+              background: '#171717',
+              border: `1px solid ${pickedLine1 ? '#f59e0b' : '#38bdf8'}`,
+              borderRadius: 4,
+              color: '#f5f5f5',
+              fontSize: 11,
+              fontWeight: 500,
+              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.55)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {isPicking2DBusy ? (
+              <>
+                <Loader2 size={13} color="#38bdf8" className="animate-spin" />
+                <span>正在計算 3D 實體量測特徵...</span>
+              </>
+            ) : pickedLine1 ? (
+              <>
+                <Ruler size={13} color="#f59e0b" />
+                <span>
+                  已選第 1 條線段（{VIEW_SHORT_LABELS[pickedLine1.view] || pickedLine1.view} · L={(pickedLine1.length_mm ?? 0).toFixed(2)} mm），可標註單邊長度或續選同視圖第 2 條平行線
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickedLine1(null);
+                    setPick2DActionPopup(null);
+                  }}
+                  style={{
+                    padding: '2px 7px',
+                    background: '#262626',
+                    border: '1px solid #525252',
+                    borderRadius: 3,
+                    color: '#e5e5e5',
+                    cursor: 'pointer',
+                    fontSize: 10,
+                    fontWeight: 600,
+                  }}
+                >
+                  取消
+                </button>
+              </>
+            ) : (
+              <>
+                <Crosshair size={13} color="#38bdf8" />
+                <span>2D 智慧標註模式：點選圓／弧可標註直徑或半徑，點選單邊可標註長度或續選平行線量測間距</span>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Stage 3B-1 Direct 2D Dimension Click-to-Edit Popover */}
+        {interaction2DMode === 'inspect' && activePopover && (() => {
+          const hs = activePopover.hotspot;
+          const intentObj = intentByIdMap.get(hs.intent_id);
+          const curOv = overrides[hs.intent_id] || {};
+          const curTolStr = formatV3Tolerance(curOv.tolerance_config);
+          const isCpk = Boolean(curOv.is_critical_cpk || curOv.cpk_symbol);
+          const curNormMode = normalizeV3ToleranceMode(curOv.tolerance_config?.mode);
+          const quickPresets: Array<{ id: string; label: string; cfg: V3ToleranceConfig; active: boolean }> = [
+            {
+              id: 'sym005',
+              label: '±0.05',
+              cfg: { mode: 'SYMMETRIC', dev: 0.05, upper_dev: 0.05, lower_dev: -0.05 },
+              active: curNormMode === 'SYMMETRIC' && Math.abs((curOv.tolerance_config?.dev ?? curOv.tolerance_config?.upper_dev ?? 0) - 0.05) < 1e-4,
+            },
+            {
+              id: 'sym010',
+              label: '±0.10',
+              cfg: { mode: 'SYMMETRIC', dev: 0.1, upper_dev: 0.1, lower_dev: -0.1 },
+              active: curNormMode === 'SYMMETRIC' && Math.abs((curOv.tolerance_config?.dev ?? curOv.tolerance_config?.upper_dev ?? 0) - 0.1) < 1e-4,
+            },
+            {
+              id: 'sym002',
+              label: '±0.02',
+              cfg: { mode: 'SYMMETRIC', dev: 0.02, upper_dev: 0.02, lower_dev: -0.02 },
+              active: curNormMode === 'SYMMETRIC' && Math.abs((curOv.tolerance_config?.dev ?? curOv.tolerance_config?.upper_dev ?? 0) - 0.02) < 1e-4,
+            },
+            {
+              id: 'h7',
+              label: 'H7',
+              cfg: {
+                mode: 'ISO_FIT',
+                fit_class: 'H7',
+                is_hole: true,
+                upper_dev: computeIsoH7UpperDev(hs.nominal_value),
+                lower_dev: 0,
+              },
+              active: curNormMode === 'ISO_FIT' && String(curOv.tolerance_config?.fit_class || '').toUpperCase() === 'H7',
+            },
+            {
+              id: 'ref',
+              label: '參考 ( )',
+              cfg: { mode: 'REFERENCE' },
+              active: curNormMode === 'REFERENCE',
+            },
+            {
+              id: 'none',
+              label: '一般公差',
+              cfg: { mode: 'NONE' },
+              active: curNormMode === 'NONE',
+            },
+          ];
+          return (
+            <div
+              data-no-pan="true"
+              style={{
+                position: 'absolute',
+                left: activePopover.x,
+                top: activePopover.y,
+                width: 312,
+                zIndex: 45,
+                background: '#171717',
+                border: '1px solid #38bdf8',
+                borderRadius: 6,
+                padding: 10,
+                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                color: '#f5f5f5',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {hs.balloon_symbol && (
+                      <span
                         style={{
-                          padding: '2px 7px',
+                          padding: '1px 5px',
                           borderRadius: 3,
                           fontSize: 10,
-                          fontWeight: 600,
-                          border: activeRef.id === opt.id ? '1px solid #2563eb' : '1px solid #404040',
-                          background: activeRef.id === opt.id ? '#2563eb' : '#262626',
-                          color: activeRef.id === opt.id ? '#ffffff' : '#d4d4d4',
-                          cursor: 'pointer',
+                          fontWeight: 700,
+                          fontFamily: 'monospace',
+                          background: hs.balloon_symbol.startsWith('<') ? '#78350f' : '#164e63',
+                          border: `1px solid ${hs.balloon_symbol.startsWith('<') ? '#f59e0b' : '#38bdf8'}`,
+                          color: hs.balloon_symbol.startsWith('<') ? '#fde68a' : '#bae6fd',
                         }}
                       >
-                        {opt.tabLabel}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div style={{ fontSize: 11, color: '#a3a3a3', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeRef.subtitle}
-              </div>
-            </div>
-            <V4PanZoomPane
-              src={activeRef.url}
-              alt={activeRef.title}
-              resetKey={activeRef.id}
-              canvasBg="#0b0f14"
-              imgBg="#0b0f14"
-              emptyText="找不到此參考圖面的向量預覽"
-            />
-          </div>
-
-          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 }}>
-            <div style={{ background: '#171717', borderBottom: '1px solid #262626', padding: '6px 10px', display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ padding: '2px 6px', borderRadius: 3, fontSize: 10, fontWeight: 700, background: '#2563eb', color: '#ffffff' }}>
-                    自動出圖
-                  </span>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>
-                    {result.part_name}（比例 {scaleLabel}）
-                  </span>
-                </div>
-                {audit && (
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, color: audit.passed ? '#22c55e' : '#ef4444', fontWeight: 600 }}>
-                    <ShieldCheck size={13} />
-                    <span>
-                      {audit.dimension_count} 標註 · {audit.text_collision_pairs.length}/{audit.leader_text_intersection_count}/{audit.dimensions_inside_body_count}
+                        {hs.balloon_symbol}
+                      </span>
+                    )}
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#f5f5f5', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {intentObj?.name || hs.name || hs.intent_id}
                     </span>
-                  </span>
-                )}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#a3a3a3', marginTop: 3, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ color: '#38bdf8', fontFamily: 'monospace', fontWeight: 700 }}>
+                      {hs.nominal_value.toFixed(2)} mm
+                    </span>
+                    <span>視圖：{VIEW_SHORT_LABELS[hs.view] || hs.view}</span>
+                    <span>公差：<strong style={{ color: '#e5e5e5' }}>{curTolStr}</strong></span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePopover(null)}
+                  style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 3, cursor: 'pointer' }}
+                  title="關閉"
+                >
+                  <X size={12} />
+                </button>
               </div>
-              <div style={{ fontSize: 11, color: '#a3a3a3' }}>
-                視圖：{renderedViews.join(' / ')} · 預設適應全圖，滾輪縮放拖曳比對細節
+
+              {/* Inline Smart Tolerance Recommendation */}
+              {(() => {
+                const rec = recommendations[hs.intent_id];
+                const recTolCfg = rec?.tolerance_config;
+                const recIsGeneralConfirmed =
+                  Boolean(rec?.is_general_tolerance_confirmed) &&
+                  (!recTolCfg || normalizeV3ToleranceMode(recTolCfg.mode) === 'NONE');
+                const recLabel = rec
+                  ? recIsGeneralConfirmed
+                    ? '一般公差 (原圖確認)'
+                    : formatV3Tolerance(recTolCfg)
+                  : null;
+                const recCanApply = Boolean(
+                  rec &&
+                    (recIsGeneralConfirmed ||
+                      (recTolCfg && normalizeV3ToleranceMode(recTolCfg.mode) !== 'NONE')),
+                );
+                const recMatchesCurrent = Boolean(rec && recLabel && curTolStr === formatV3Tolerance(recTolCfg));
+                return (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      padding: '6px 8px',
+                      borderRadius: 4,
+                      background: '#1e293b',
+                      border: '1px solid #334155',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 10, fontWeight: 700, color: '#93c5fd' }}>
+                        <Sliders size={11} />
+                        <span>智慧公差推薦</span>
+                      </div>
+                      {rec && recLabel && (
+                        <span
+                          style={{
+                            padding: '1px 5px',
+                            borderRadius: 3,
+                            fontSize: 10,
+                            fontWeight: 700,
+                            fontFamily: 'monospace',
+                            background: recIsGeneralConfirmed ? '#14291f' : '#172554',
+                            border: `1px solid ${recIsGeneralConfirmed ? '#15803d' : '#2563eb'}`,
+                            color: recIsGeneralConfirmed ? '#86efac' : '#bfdbfe',
+                          }}
+                        >
+                          {recLabel}
+                        </span>
+                      )}
+                    </div>
+                    {rec ? (
+                      <>
+                        {(rec.matched_reference_drawing || rec.reasoning) && (
+                          <div
+                            style={{
+                              fontSize: 10,
+                              color: '#cbd5e1',
+                              lineHeight: 1.35,
+                              overflow: 'hidden',
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                            }}
+                            title={[rec.matched_reference_drawing ? `來源：${rec.matched_reference_drawing}` : '', rec.reasoning || ''].filter(Boolean).join(' · ')}
+                          >
+                            {rec.matched_reference_drawing ? `來源：${rec.matched_reference_drawing} · ` : ''}
+                            {rec.reasoning || '依歷史圖庫與製程規則推論'}
+                          </div>
+                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {recCanApply && (
+                            <button
+                              type="button"
+                              disabled={isRecommending}
+                              onClick={() => {
+                                onQuickToleranceChange?.(
+                                  hs.intent_id,
+                                  recTolCfg || { mode: 'NONE' },
+                                );
+                                setActivePopover((prev) => (prev ? { ...prev, dirty: true } : prev));
+                              }}
+                              style={{
+                                flex: 1,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 4,
+                                padding: '4px 7px',
+                                borderRadius: 3,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                border: `1px solid ${recMatchesCurrent ? '#15803d' : '#2563eb'}`,
+                                background: recMatchesCurrent ? '#14532d' : '#2563eb',
+                                color: '#ffffff',
+                                cursor: isRecommending ? 'wait' : 'pointer',
+                              }}
+                            >
+                              <CheckCircle2 size={11} />
+                              <span>{recMatchesCurrent ? '已套用推薦公差' : `套用推薦 ${recLabel}`}</span>
+                            </button>
+                          )}
+                          {onRecommendToleranceForIntent && (
+                            <button
+                              type="button"
+                              disabled={isRecommending}
+                              onClick={async () => {
+                                const applied = await onRecommendToleranceForIntent(hs.intent_id);
+                                if (applied) {
+                                  setActivePopover((prev) => (prev ? { ...prev, dirty: true } : prev));
+                                }
+                              }}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 4,
+                                padding: '4px 7px',
+                                borderRadius: 3,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                border: '1px solid #404040',
+                                background: '#262626',
+                                color: '#d4d4d4',
+                                cursor: isRecommending ? 'wait' : 'pointer',
+                                flex: recCanApply ? undefined : 1,
+                              }}
+                              title="依最新參考來源重新推論並套用此特徵的智慧公差"
+                            >
+                              {isRecommending ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
+                              <span>{isRecommending ? '推薦中...' : '重新推薦'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      onRecommendToleranceForIntent && (
+                        <button
+                          type="button"
+                          disabled={isRecommending}
+                          onClick={async () => {
+                            const applied = await onRecommendToleranceForIntent(hs.intent_id);
+                            if (applied) {
+                              setActivePopover((prev) => (prev ? { ...prev, dirty: true } : prev));
+                            }
+                          }}
+                          style={{
+                            width: '100%',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 5,
+                            padding: '5px 8px',
+                            borderRadius: 3,
+                            fontSize: 10,
+                            fontWeight: 600,
+                            border: '1px solid #2563eb',
+                            background: '#2563eb',
+                            color: '#ffffff',
+                            cursor: isRecommending ? 'wait' : 'pointer',
+                          }}
+                        >
+                          {isRecommending ? <Loader2 size={11} className="animate-spin" /> : <Sliders size={11} />}
+                          <span>{isRecommending ? '正在查詢智慧公差推薦...' : '一鍵套用智慧公差推薦'}</span>
+                        </button>
+                      )
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Quick Tolerance Presets */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 600 }}>快速公差設定</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                  {quickPresets.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        onQuickToleranceChange?.(hs.intent_id, p.cfg);
+                        setActivePopover((prev) => (prev ? { ...prev, dirty: true } : prev));
+                      }}
+                      style={{
+                        padding: '4px 6px',
+                        borderRadius: 3,
+                        fontSize: 10,
+                        fontWeight: 600,
+                        border: `1px solid ${p.active ? '#2563eb' : '#404040'}`,
+                        background: p.active ? '#2563eb' : '#262626',
+                        color: p.active ? '#ffffff' : '#d4d4d4',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quick Actions */}
+              <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', borderTop: '1px solid #262626', paddingTop: 7 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleIntentCpk?.(hs.intent_id);
+                    setActivePopover((prev) => (prev ? { ...prev, dirty: true } : prev));
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 8px',
+                    borderRadius: 3,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    border: `1px solid ${isCpk ? '#f59e0b' : '#404040'}`,
+                    background: isCpk ? '#78350f' : '#262626',
+                    color: isCpk ? '#fef08a' : '#e5e5e5',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Tag size={11} />
+                  <span>{isCpk ? 'CPK 關鍵（已啟用）' : '切換 CPK'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePopover(null);
+                    onLocateIntentIn3D?.(hs.intent_id);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 8px',
+                    borderRadius: 3,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    border: '1px solid #2563eb',
+                    background: '#172554',
+                    color: '#93c5fd',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Target size={11} />
+                  <span>在 3D 中定位此特徵</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePopover(null);
+                    onRemoveIntentFrom2D?.(hs.intent_id);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 8px',
+                    borderRadius: 3,
+                    fontSize: 10,
+                    fontWeight: 600,
+                    border: '1px solid #7f1d1d',
+                    background: '#3f1d1d',
+                    color: '#fca5a5',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Trash2 size={11} />
+                  <span>移除此標註</span>
+                </button>
+              </div>
+
+              {activePopover.dirty && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '5px 7px',
+                    background: '#1e293b',
+                    border: '1px solid #334155',
+                    borderRadius: 3,
+                    fontSize: 10,
+                    color: '#cbd5e1',
+                  }}
+                >
+                  <span>已套用變更，請重新生成圖面</span>
+                  {onTriggerRender && (
+                    <button
+                      type="button"
+                      disabled={isRendering}
+                      onClick={() => {
+                        setActivePopover(null);
+                        onTriggerRender();
+                      }}
+                      style={{
+                        padding: '3px 7px',
+                        background: '#2563eb',
+                        border: 'none',
+                        borderRadius: 3,
+                        color: '#ffffff',
+                        fontSize: 10,
+                        fontWeight: 600,
+                        cursor: isRendering ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      生成工程圖
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Stage 3B-2 Overlap Disambiguation Popup (Select Other) */}
+        {interaction2DMode === 'pick_2d' && selectOtherPopup && (
+          <div
+            data-no-pan="true"
+            style={{
+              position: 'absolute',
+              left: selectOtherPopup.x,
+              top: selectOtherPopup.y,
+              width: 274,
+              zIndex: 50,
+              background: '#171717',
+              border: '1px solid #f59e0b',
+              borderRadius: 6,
+              padding: 8,
+              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: 4, borderBottom: '1px solid #262626' }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: '#fbbf24' }}>
+                重疊邊線選擇 (Select Other)
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectOtherPopup(null);
+                  handleHover2DEdge(null);
+                }}
+                style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 2, cursor: 'pointer' }}
+              >
+                <X size={11} />
+              </button>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 220, overflowY: 'auto' }}>
+              {selectOtherPopup.candidates.map((cand) => {
+                const isCandHov = hoveredEdgeId === cand.edge_id;
+                return (
+                  <button
+                    key={cand.edge_id}
+                    type="button"
+                    onMouseEnter={() => handleHover2DEdge(cand)}
+                    onMouseLeave={() => {
+                      if (hoveredEdgeId === cand.edge_id) handleHover2DEdge(null);
+                    }}
+                    onClick={() => processPicked2DEdge(cand, selectOtherPopup.clientX, selectOtherPopup.clientY)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      width: '100%',
+                      padding: '5px 8px',
+                      borderRadius: 3,
+                      border: `1px solid ${isCandHov ? '#38bdf8' : '#333333'}`,
+                      background: isCandHov ? '#1e3a8a' : '#262626',
+                      color: '#f5f5f5',
+                      fontSize: 11,
+                      textAlign: 'left',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {format2DEdgeLabel(cand)}
+                    </span>
+                    {cand.face_ids.length > 0 && (
+                      <span style={{ fontSize: 9, padding: '1px 4px', borderRadius: 2, background: '#14532d', color: '#86efac', flexShrink: 0 }}>
+                        3D
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* SolidWorks-Style Floating 2D Smart Dimension Action Popover */}
+        {interaction2DMode === 'pick_2d' && pick2DActionPopup && (() => {
+          const pop = pick2DActionPopup;
+          const closeAll = () => {
+            setPick2DActionPopup(null);
+            setPickedLine1(null);
+          };
+
+          if (
+            pop.kind === 'circle_arc_matched' ||
+            pop.kind === 'single_line_matched' ||
+            pop.kind === 'parallel_matched'
+          ) {
+            const matched = pop.matchedIntent;
+            const isSel = selectedIntentIds.has(matched.intent_id);
+            const focusSrc =
+              pop.kind === 'circle_arc_matched'
+                ? '2D 點選圓/弧'
+                : pop.kind === 'single_line_matched'
+                  ? '2D 點選單邊長度'
+                  : '2D 點選兩平行邊';
+            const viewKey =
+              pop.kind === 'parallel_matched' ? pop.edge2.view : pop.edge.view;
+            return (
+              <div
+                data-no-pan="true"
+                style={{
+                  position: 'absolute',
+                  left: pop.x,
+                  top: pop.y,
+                  width: 316,
+                  zIndex: 48,
+                  background: '#171717',
+                  border: '1px solid #f59e0b',
+                  borderRadius: 6,
+                  padding: 10,
+                  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  color: '#f5f5f5',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 3, background: '#78350f', border: '1px solid #f59e0b', color: '#fef08a', fontWeight: 700 }}>
+                        已對應既有 3D 特徵
+                      </span>
+                      <span style={{ fontSize: 10, color: '#93c5fd', fontFamily: 'monospace' }}>
+                        [{VIEW_SHORT_LABELS[viewKey] || viewKey}]
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#f5f5f5', marginTop: 4 }}>
+                      {formatCadTokens(matched.name)} ({Number(matched.nominal_value).toFixed(2)} mm)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeAll}
+                    style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 3, cursor: 'pointer' }}
+                    title="關閉"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleIntent?.(matched.intent_id);
+                      setPickedLine1(null);
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '5px 9px',
+                      borderRadius: 4,
+                      border: `1px solid ${isSel ? '#525252' : '#2563eb'}`,
+                      background: isSel ? '#262626' : '#2563eb',
+                      color: '#ffffff',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {isSel ? '取消勾選' : '勾選納入圖面'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFocusIntents?.([matched.intent_id], focusSrc);
+                      closeAll();
+                    }}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: 4,
+                      border: '1px solid #404040',
+                      background: '#262626',
+                      color: '#e5e5e5',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    查看右側
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (pop.kind === 'circle_arc_new') {
+            const ed = pop.edge;
+            const dMm = typeof ed.diameter_mm === 'number' ? ed.diameter_mm : (ed.radius_mm ?? 0) * 2;
+            const rMm = typeof ed.radius_mm === 'number' ? ed.radius_mm : dMm * 0.5;
+            const isArc = ed.kind === 'arc';
+            const has3D = Array.isArray(ed.face_ids) && ed.face_ids.length > 0;
+            return (
+              <div
+                data-no-pan="true"
+                style={{
+                  position: 'absolute',
+                  left: pop.x,
+                  top: pop.y,
+                  width: 312,
+                  zIndex: 48,
+                  background: '#171717',
+                  border: '1px solid #38bdf8',
+                  borderRadius: 6,
+                  padding: 10,
+                  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  color: '#f5f5f5',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 13, fontWeight: 700, fontFamily: 'monospace', color: '#38bdf8' }}>
+                        {isArc ? `R${rMm.toFixed(2)}` : `Ø${dMm.toFixed(2)}`} mm
+                      </span>
+                      <span style={{ fontSize: 10, color: '#a3a3a3' }}>
+                        [{VIEW_SHORT_LABELS[ed.view] || ed.view}]
+                      </span>
+                    </div>
+                    <div style={{ marginTop: 4 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          borderRadius: 3,
+                          background: has3D ? '#14532d' : '#262626',
+                          border: `1px solid ${has3D ? '#16a34a' : '#525252'}`,
+                          color: has3D ? '#86efac' : '#d4d4d4',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {has3D ? '3D 實體關聯·可跨模型學習' : '純 2D 補充·僅本件'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={closeAll}
+                    style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 3, cursor: 'pointer' }}
+                    title="關閉"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    disabled={isPicking2DBusy}
+                    onClick={async () => {
+                      if (!onPick2DCircleOrArc) return;
+                      setIsPicking2DBusy(true);
+                      try {
+                        await onPick2DCircleOrArc(ed);
+                      } finally {
+                        setIsPicking2DBusy(false);
+                        closeAll();
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '5px 10px',
+                      borderRadius: 4,
+                      border: 'none',
+                      background: '#2563eb',
+                      color: '#ffffff',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: isPicking2DBusy ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {isPicking2DBusy ? '處理中...' : '確認加入標註'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={closeAll}
+                    style={{
+                      padding: '5px 9px',
+                      borderRadius: 4,
+                      border: '1px solid #404040',
+                      background: '#262626',
+                      color: '#d4d4d4',
+                      fontSize: 11,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (pop.kind === 'line_first') {
+            const ed = pop.edge;
+            const lenMm =
+              typeof ed.length_mm === 'number' && ed.length_mm > 0.01
+                ? ed.length_mm
+                : ed.p1_model_mm && ed.p2_model_mm
+                  ? Math.hypot(ed.p2_model_mm[0] - ed.p1_model_mm[0], ed.p2_model_mm[1] - ed.p1_model_mm[1])
+                  : 0;
+            return (
+              <div
+                data-no-pan="true"
+                style={{
+                  position: 'absolute',
+                  left: pop.x,
+                  top: pop.y,
+                  width: 316,
+                  zIndex: 48,
+                  background: '#171717',
+                  border: '1px solid #f59e0b',
+                  borderRadius: 6,
+                  padding: 10,
+                  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                  color: '#f5f5f5',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#fbbf24' }}>
+                    已選取邊段 ({lenMm.toFixed(2)} mm) [{VIEW_SHORT_LABELS[ed.view] || ed.view}]
+                  </span>
+                  <button
+                    type="button"
+                    onClick={closeAll}
+                    style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 3, cursor: 'pointer' }}
+                    title="取消"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={isPicking2DBusy || lenMm <= 0.01}
+                  onClick={async () => {
+                    if (pop.matchedSingleIntent) {
+                      onFocusIntents?.([pop.matchedSingleIntent.intent_id], '2D 點選單邊長度');
+                      setPickedLine1(null);
+                      setPick2DActionPopup({
+                        kind: 'single_line_matched',
+                        edge: ed,
+                        matchedIntent: pop.matchedSingleIntent,
+                        x: pop.x,
+                        y: pop.y,
+                      });
+                      return;
+                    }
+                    if (!onPick2DSingleLine) return;
+                    setIsPicking2DBusy(true);
+                    try {
+                      await onPick2DSingleLine(ed);
+                    } finally {
+                      setIsPicking2DBusy(false);
+                      closeAll();
+                    }
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '6px 10px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: isPicking2DBusy || lenMm <= 0.01 ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {isPicking2DBusy ? '處理中...' : `標註此單邊長度 (${lenMm.toFixed(2)} mm)`}
+                </button>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ fontSize: 10, color: '#a3a3a3' }}>
+                    或直接點擊同視圖第 2 條平行線，量測兩邊間距
+                  </span>
+                  <button
+                    type="button"
+                    onClick={closeAll}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 3,
+                      border: '1px solid #404040',
+                      background: '#262626',
+                      color: '#d4d4d4',
+                      fontSize: 10,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          // parallel_new
+          const has3D =
+            (Array.isArray(pop.edge1.face_ids) && pop.edge1.face_ids.length > 0) ||
+            (Array.isArray(pop.edge2.face_ids) && pop.edge2.face_ids.length > 0);
+          return (
+            <div
+              data-no-pan="true"
+              style={{
+                position: 'absolute',
+                left: pop.x,
+                top: pop.y,
+                width: 318,
+                zIndex: 48,
+                background: '#171717',
+                border: '1px solid #38bdf8',
+                borderRadius: 6,
+                padding: 10,
+                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.72)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                color: '#f5f5f5',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 12, fontWeight: 700, color: '#38bdf8' }}>
+                      兩平行邊間距：<span style={{ fontFamily: 'monospace' }}>{pop.distMm.toFixed(2)} mm</span>
+                    </span>
+                    <span style={{ fontSize: 10, color: '#a3a3a3' }}>
+                      [{VIEW_SHORT_LABELS[pop.edge2.view] || pop.edge2.view}]
+                    </span>
+                  </div>
+                  <div style={{ marginTop: 4 }}>
+                    <span
+                      style={{
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 3,
+                        background: has3D ? '#14532d' : '#262626',
+                        border: `1px solid ${has3D ? '#16a34a' : '#525252'}`,
+                        color: has3D ? '#86efac' : '#d4d4d4',
+                        fontWeight: 600,
+                      }}
+                    >
+                      {has3D ? '3D 實體關聯·可跨模型學習' : '純 2D 補充·僅本件'}
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeAll}
+                  style={{ background: '#262626', border: '1px solid #404040', color: '#a3a3a3', borderRadius: 3, padding: 3, cursor: 'pointer' }}
+                  title="關閉"
+                >
+                  <X size={11} />
+                </button>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  disabled={isPicking2DBusy}
+                  onClick={async () => {
+                    if (!onPick2DParallelLines) return;
+                    setIsPicking2DBusy(true);
+                    try {
+                      await onPick2DParallelLines(pop.edge1, pop.edge2);
+                    } finally {
+                      setIsPicking2DBusy(false);
+                      closeAll();
+                    }
+                  }}
+                  style={{
+                    flex: 1,
+                    padding: '5px 10px',
+                    borderRadius: 4,
+                    border: 'none',
+                    background: '#2563eb',
+                    color: '#ffffff',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: isPicking2DBusy ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {isPicking2DBusy ? '處理中...' : '確認加入標註'}
+                </button>
+                <button
+                  type="button"
+                  onClick={closeAll}
+                  style={{
+                    padding: '5px 9px',
+                    borderRadius: 4,
+                    border: '1px solid #404040',
+                    background: '#262626',
+                    color: '#d4d4d4',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                  }}
+                >
+                  取消
+                </button>
               </div>
             </div>
-            <V4PanZoomPane
-              src={activeSrc}
-              fallbackSrc={activeFallbackSrc}
-              alt="Engineering Drawing"
-              resetKey={result.render_id}
-              canvasBg={canvasBg}
-              imgBg={imgBg}
-            />
-          </div>
-        </div>
-      ) : (
-        <V4PanZoomPane
-          src={activeSrc}
-          fallbackSrc={activeFallbackSrc}
-          alt="Engineering Drawing"
-          resetKey={result.render_id}
-          canvasBg={canvasBg}
-          imgBg={imgBg}
-        />
-      )}
+          );
+        })()}
+      </div>
 
       {/* Bottom QA Audit Telemetry Strip */}
       {audit && (
@@ -1883,6 +4017,49 @@ const FILTER_TABS: ReadonlyArray<[string, string]> = [
   ['datum_ring', '基準/同軸'],
   ['custom', '自由點面'],
 ];
+
+const VIEW_FILTER_CHIPS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'all', label: '全視圖' },
+  { id: 'front', label: '正' },
+  { id: 'right', label: '右' },
+  { id: 'top', label: '上' },
+  { id: 'back', label: '背' },
+  { id: 'left', label: '左' },
+  { id: 'bottom', label: '底' },
+  { id: 'section', label: '剖' },
+];
+
+type BatchTolerancePresetId = 'SYM_005' | 'SYM_010' | 'SYM_002' | 'ISO_H7' | 'REFERENCE' | 'NONE';
+
+const BATCH_TOLERANCE_PRESETS: ReadonlyArray<{
+  id: BatchTolerancePresetId;
+  label: string;
+  title: string;
+}> = [
+  { id: 'SYM_005', label: '±0.05', title: '批次套用對稱公差 ±0.05 mm' },
+  { id: 'SYM_010', label: '±0.10', title: '批次套用對稱公差 ±0.10 mm' },
+  { id: 'SYM_002', label: '±0.02', title: '批次套用對稱公差 ±0.02 mm' },
+  { id: 'ISO_H7', label: 'H7', title: '批次套用 ISO 286 H7 孔配合公差' },
+  { id: 'REFERENCE', label: '參考 ( )', title: '批次設為參考尺寸 ( )' },
+  { id: 'NONE', label: '還原一般公差', title: '清除個別公差並還原一般公差' },
+];
+
+function computeIsoH7UpperDev(nominal: number): number {
+  const n = Math.abs(Number(nominal) || 0);
+  if (n <= 3) return 0.01;
+  if (n <= 6) return 0.012;
+  if (n <= 10) return 0.015;
+  if (n <= 18) return 0.018;
+  if (n <= 30) return 0.021;
+  if (n <= 50) return 0.025;
+  if (n <= 80) return 0.03;
+  if (n <= 120) return 0.035;
+  if (n <= 180) return 0.04;
+  if (n <= 250) return 0.046;
+  if (n <= 315) return 0.052;
+  if (n <= 400) return 0.057;
+  return 0.063;
+}
 
 const TIER_COLORS: Record<string, { bg: string; border: string; text: string }> = {
   TIER_1_PERSONAL: { bg: '#14291f', border: '#15803d', text: '#86efac' },
@@ -2004,6 +4181,27 @@ export function V3AagWorkbenchPanel({
   const [similarSourceFilter, setSimilarSourceFilter] = useState<'all' | 'customer' | 'personal' | 'company'>('company');
   const [similarCustomerFilter, setSimilarCustomerFilter] = useState<string>('all');
   const lastSimilarResetKeyRef = useRef<string>('');
+  const pendingE2ETimingRef = useRef<{
+    eventType: string;
+    sentAt: number;
+    renderDoneAt: number | null;
+    operationId?: string | null;
+    renderId?: string | null;
+    modelId: string;
+    partId: string;
+    cacheHit?: boolean | null;
+    queueWaitMs?: number | null;
+    analysisMs?: number | null;
+    applyMs?: number | null;
+    renderMs?: number | null;
+    viewCount?: number | null;
+    dimensionCount?: number | null;
+    intentCount?: number | null;
+    faceCount?: number | null;
+    referenceSourceMode?: string | null;
+    matchedDrawing?: string | null;
+    reported?: boolean;
+  } | null>(null);
   const [companyApplyModal, setCompanyApplyModal] = useState<{
     sourceDrawing: V3SimilarDrawing;
     preview: V3ApplyCompanyDrawingResponse;
@@ -2039,6 +4237,21 @@ export function V3AagWorkbenchPanel({
   renderThemeRef.current = renderTheme;
   const simplifiedViewsRef = useRef(simplifiedViews);
   simplifiedViewsRef.current = simplifiedViews;
+  const [balloonMode, setBalloonMode] = useState<V3BalloonMode>('all_sequential');
+  const [balloonColorScheme, setBalloonColorScheme] = useState<V3BalloonColorScheme>('dual');
+  const [balloonNumberingMode, setBalloonNumberingMode] = useState<V3BalloonNumberingMode>('dual');
+  const [showBomBalloons, setShowBomBalloons] = useState<boolean>(false);
+  const [includeIso, setIncludeIso] = useState<boolean | null>(null);
+  const balloonModeRef = useRef<V3BalloonMode>(balloonMode);
+  balloonModeRef.current = balloonMode;
+  const balloonColorSchemeRef = useRef<V3BalloonColorScheme>(balloonColorScheme);
+  balloonColorSchemeRef.current = balloonColorScheme;
+  const balloonNumberingModeRef = useRef<V3BalloonNumberingMode>(balloonNumberingMode);
+  balloonNumberingModeRef.current = balloonNumberingMode;
+  const showBomBalloonsRef = useRef<boolean>(showBomBalloons);
+  showBomBalloonsRef.current = showBomBalloons;
+  const includeIsoRef = useRef<boolean | null>(includeIso);
+  includeIsoRef.current = includeIso;
   const partNameRef = useRef(partName);
   partNameRef.current = partName;
   const [customDrawingTitle, setCustomDrawingTitle] = useState<string>(partName || partId);
@@ -2074,6 +4287,11 @@ export function V3AagWorkbenchPanel({
     appliedViewAlignmentPlan: null,
     appliedUnmatchedCases: [],
     materialProcess: 'UNSPECIFIED',
+    balloonMode: 'all_sequential',
+    balloonColorScheme: 'dual',
+    balloonNumberingMode: 'dual',
+    showBomBalloons: false,
+    includeIso: null,
     renderResult: null,
     statusToast: null,
     v4Summary: { includedNotes: 0, pendingNotes: 0, derivedCount: 0 },
@@ -2095,6 +4313,11 @@ export function V3AagWorkbenchPanel({
     appliedViewAlignmentPlan,
     appliedUnmatchedCases,
     materialProcess,
+    balloonMode,
+    balloonColorScheme,
+    balloonNumberingMode,
+    showBomBalloons,
+    includeIso,
     renderResult,
     statusToast,
     v4Summary,
@@ -2142,6 +4365,10 @@ export function V3AagWorkbenchPanel({
         window.clearTimeout(toastTimeoutRef.current);
         toastTimeoutRef.current = null;
       }
+      if (focusScrollTimerRef.current !== null) {
+        window.clearTimeout(focusScrollTimerRef.current);
+        focusScrollTimerRef.current = null;
+      }
       reqSeqRef.current += 1;
       onBusyStateChangeRef.current?.(false);
     };
@@ -2164,6 +4391,8 @@ export function V3AagWorkbenchPanel({
   }>({});
   const [showDatumSymbols, setShowDatumSymbols] = useState<boolean>(true);
   const [showOverlayCircles, setShowOverlayCircles] = useState<boolean>(true);
+  const [syncedHighlightFaceIds, setSyncedHighlightFaceIds] = useState<Set<string>>(new Set());
+  const [hovered2DFaceIds, setHovered2DFaceIds] = useState<Set<string>>(new Set());
   const [refDatumCount, setRefDatumCount] = useState<number>(0);
   const [refOverlayCircleCount, setRefOverlayCircleCount] = useState<number>(0);
   const [showSurfaceZonesPanel, setShowSurfaceZonesPanel] = useState<boolean>(true);
@@ -2175,9 +4404,145 @@ export function V3AagWorkbenchPanel({
     }
   }, []);
 
-  // Right list filters
+  // Right list filters & UX-1 / UX-4 / UX-5 / V5.9.1 Track 2 & Track 3 state
   const [listFilter, setListFilter] = useState<string>('all');
+  const [viewFilter, setViewFilter] = useState<string>('all');
   const [searchText, setSearchText] = useState<string>('');
+  const [showTier3Extra, setShowTier3Extra] = useState<boolean>(false);
+  const [faceFilterId, setFaceFilterId] = useState<string | null>(null);
+  const [batchTolMode, setBatchTolMode] = useState<boolean>(false);
+  const [batchCheckedIds, setBatchCheckedIds] = useState<Set<string>>(new Set());
+  const [tierGroupBaselineIds, setTierGroupBaselineIds] = useState<Set<string>>(new Set());
+  const [focusedIntentId, setFocusedIntentId] = useState<string | null>(null);
+  const [focusedRelatedIds, setFocusedRelatedIds] = useState<Set<string>>(new Set());
+  const [focusedSourceLabel, setFocusedSourceLabel] = useState<string | null>(null);
+  const intentCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const focusScrollTimerRef = useRef<number | null>(null);
+  const focusFilterCtxRef = useRef<{
+    allIntents: V3DimensionIntent[];
+    overrides: Record<string, IntentOverride>;
+    faceFilterId: string | null;
+    viewFilter: string;
+    listFilter: string;
+    searchText: string;
+    selectedIntentIds: Set<string>;
+    tierGroupBaselineIds: Set<string>;
+    coreUnselectedIds: Set<string>;
+    extraUnselectedIds: Set<string>;
+  }>({
+    allIntents: [],
+    overrides: {},
+    faceFilterId: null,
+    viewFilter: 'all',
+    listFilter: 'all',
+    searchText: '',
+    selectedIntentIds: new Set(),
+    tierGroupBaselineIds: new Set(),
+    coreUnselectedIds: new Set(),
+    extraUnselectedIds: new Set(),
+  });
+
+  const handleHover2DEdgeFaces = useCallback((faceIds: string[]) => {
+    setHovered2DFaceIds(faceIds.length > 0 ? new Set(faceIds) : new Set());
+  }, []);
+
+  const handleFocusIntents = useCallback(
+    (ids: string[], sourceLabel?: string, knownIntent?: V3DimensionIntent) => {
+      const uniqueIds = Array.from(new Set((ids || []).filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      const primaryId = uniqueIds[0];
+      const ctx = focusFilterCtxRef.current;
+      const primaryIntent =
+        knownIntent && knownIntent.intent_id === primaryId
+          ? knownIntent
+          : ctx.allIntents.find((i) => i.intent_id === primaryId);
+
+      setRightTab('dimensions');
+      setFocusedIntentId(primaryId);
+      setFocusedRelatedIds(new Set(uniqueIds));
+      setFocusedSourceLabel(sourceLabel || null);
+
+      // Gently clear only conflicting filters so the focused card is guaranteed visible
+      if (ctx.faceFilterId) {
+        const matchesFace =
+          primaryIntent &&
+          Array.isArray(primaryIntent.face_ids) &&
+          primaryIntent.face_ids.includes(ctx.faceFilterId);
+        if (!matchesFace) setFaceFilterId(null);
+      }
+      if (ctx.viewFilter !== 'all') {
+        const activeViews = primaryIntent
+          ? getSelectedViewsForIntent(primaryIntent, ctx.overrides[primaryId])
+          : [];
+        if (!activeViews.includes(ctx.viewFilter)) setViewFilter('all');
+      }
+      if (ctx.listFilter !== 'all') {
+        let matchesListFilter = false;
+        if (primaryIntent) {
+          if (ctx.listFilter === 'selected') {
+            matchesListFilter = ctx.selectedIntentIds.has(primaryId) || Boolean(knownIntent);
+          } else if (ctx.listFilter === 'custom') {
+            matchesListFilter =
+              primaryIntent.source_layer === 'USER_FACE_PICK' ||
+              primaryIntent.source_layer === 'USER_2D_PICK' ||
+              primaryIntent.source_layer === 'DEMONSTRATED_RULE';
+          } else if (ctx.listFilter === 'chamfer') {
+            matchesListFilter =
+              primaryIntent.category === 'chamfer' || primaryIntent.category === 'fillet';
+          } else if (ctx.listFilter === 'datum_ring') {
+            matchesListFilter =
+              primaryIntent.intent_id.startsWith('ref_pp::') ||
+              primaryIntent.intent_id.startsWith('ref_ring::') ||
+              primaryIntent.feature_family === 'DATUM_STEP' ||
+              primaryIntent.feature_family === 'COAXIAL_RING';
+          } else {
+            matchesListFilter = primaryIntent.category === ctx.listFilter;
+          }
+        }
+        if (!matchesListFilter) setListFilter('all');
+      }
+      const q = ctx.searchText.trim().toLowerCase();
+      if (q) {
+        const matchesQuery =
+          primaryIntent &&
+          (primaryIntent.name.toLowerCase().includes(q) ||
+            primaryIntent.intent_id.toLowerCase().includes(q) ||
+            primaryIntent.measurement_role.toLowerCase().includes(q) ||
+            String(primaryIntent.nominal_value).includes(q));
+        if (!matchesQuery) setSearchText('');
+      }
+
+      // Auto-expand Tier 3 if focused item lives in extraUnselected
+      if (
+        ctx.extraUnselectedIds.has(primaryId) ||
+        (!knownIntent &&
+          !ctx.tierGroupBaselineIds.has(primaryId) &&
+          !ctx.coreUnselectedIds.has(primaryId))
+      ) {
+        setShowTier3Extra(true);
+      }
+
+      const scrollToCard = () => {
+        const el = intentCardRefs.current[primaryId];
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      };
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          scrollToCard();
+        });
+      });
+      if (focusScrollTimerRef.current !== null) {
+        window.clearTimeout(focusScrollTimerRef.current);
+      }
+      focusScrollTimerRef.current = window.setTimeout(() => {
+        focusScrollTimerRef.current = null;
+        scrollToCard();
+      }, 80);
+    },
+    [],
+  );
 
   // Reference SVG modal (with interactive Pan/Zoom) & Personal memory drawer
   const [previewRefModal, setPreviewRefModal] = useState<{
@@ -2300,6 +4665,11 @@ export function V3AagWorkbenchPanel({
           setCompanyApplyModal(null);
           setPickedFaceIds([]);
           setLivePickedPreview([]);
+          setViewFilter('all');
+          setShowTier3Extra(false);
+          setFaceFilterId(null);
+          setBatchTolMode(false);
+          setBatchCheckedIds(new Set());
           setAutoGenStep(0);
           setLoadStageLabel(null);
           setAutoRouteNotice(null);
@@ -2308,6 +4678,10 @@ export function V3AagWorkbenchPanel({
           setAnalysis(cached.analysis);
           setMesh(cached.mesh);
           setSelectedIntentIds(new Set(cached.selectedIntentIds));
+          setTierGroupBaselineIds(new Set(cached.selectedIntentIds));
+          setFocusedIntentId(null);
+          setFocusedRelatedIds(new Set());
+          setFocusedSourceLabel(null);
           setOverrides({ ...cached.overrides });
           setRecommendations({ ...cached.recommendations });
           setCustomIntents([...cached.customIntents]);
@@ -2326,6 +4700,13 @@ export function V3AagWorkbenchPanel({
           setAppliedUnmatchedCases([...cached.appliedUnmatchedCases]);
           setShowAppliedUnmatched(false);
           setMaterialProcess(cached.materialProcess);
+          setBalloonMode(cached.balloonMode || 'all_sequential');
+          setBalloonColorScheme(cached.balloonColorScheme || 'dual');
+          setBalloonNumberingMode(cached.balloonNumberingMode || 'dual');
+          setShowBomBalloons(cached.showBomBalloons ?? false);
+          setIncludeIso(cached.includeIso ?? null);
+          setSyncedHighlightFaceIds(new Set());
+          setHovered2DFaceIds(new Set());
           setRenderResult(cached.renderResult);
           setV4Summary({ ...cached.v4Summary });
           if (cached.statusToast) {
@@ -2342,6 +4723,7 @@ export function V3AagWorkbenchPanel({
 
       abortCtrlRef.current?.abort();
       const controller = new AbortController();
+      const flowSentAt = performance.now();
       abortCtrlRef.current = controller;
       const seq = ++reqSeqRef.current;
       const isStale = () => controller.signal.aborted || seq !== reqSeqRef.current;
@@ -2366,10 +4748,21 @@ export function V3AagWorkbenchPanel({
       setRecommendations({});
       setCustomIntents([]);
       setSelectedIntentIds(new Set());
+      setTierGroupBaselineIds(new Set());
+      setFocusedIntentId(null);
+      setFocusedRelatedIds(new Set());
+      setFocusedSourceLabel(null);
       setPickedFaceIds([]);
       setLivePickedPreview([]);
+      setViewFilter('all');
+      setShowTier3Extra(false);
+      setFaceFilterId(null);
+      setBatchTolMode(false);
+      setBatchCheckedIds(new Set());
       setOverrides({});
       setMaterialProcess('UNSPECIFIED');
+      setSyncedHighlightFaceIds(new Set());
+      setHovered2DFaceIds(new Set());
       setIsLoadingAnalysis(true);
       setIsLoadingMesh(true);
       setAutoGenStep(1);
@@ -2664,6 +5057,11 @@ export function V3AagWorkbenchPanel({
       let finalThermalZones: V3HeatpipeThermalZones | null = res.heatpipe_thermal_zones || null;
       let finalDatumSymCount = 0;
       let finalOverlayCircleCount = 0;
+      let finalBalloonMode: V3BalloonMode = balloonModeRef.current || 'all_sequential';
+      let finalBalloonColorScheme: V3BalloonColorScheme = balloonColorSchemeRef.current || 'dual';
+      let finalBalloonNumberingMode: V3BalloonNumberingMode = balloonNumberingModeRef.current || 'dual';
+      let finalShowBomBalloons: boolean = showBomBalloonsRef.current ?? false;
+      let finalIncludeIso: boolean | null = includeIsoRef.current ?? null;
 
       if (canInstantRestoreHistory && prefetchedHistoryItem) {
         // Hydrate full workbench state (selections, tolerances, views, notes, surface zones, ref drawing)
@@ -2765,6 +5163,21 @@ export function V3AagWorkbenchPanel({
             finalAppliedRef = matchedSim;
           }
         }
+        if (reqP.balloon_mode === 'all_sequential' || reqP.balloon_mode === 'cpk_only' || reqP.balloon_mode === 'off') {
+          finalBalloonMode = reqP.balloon_mode;
+        }
+        if (reqP.balloon_color_scheme === 'dual' || reqP.balloon_color_scheme === 'yellow') {
+          finalBalloonColorScheme = reqP.balloon_color_scheme;
+        }
+        if (reqP.balloon_numbering_mode === 'dual' || reqP.balloon_numbering_mode === 'unified') {
+          finalBalloonNumberingMode = reqP.balloon_numbering_mode;
+        }
+        if (typeof reqP.show_bom_balloons === 'boolean') {
+          finalShowBomBalloons = reqP.show_bom_balloons;
+        }
+        if (typeof reqP.include_iso === 'boolean' || reqP.include_iso === null) {
+          finalIncludeIso = reqP.include_iso;
+        }
       } else {
         if (!resumableRenderJob) {
           setAutoGenStep(2);
@@ -2800,6 +5213,21 @@ export function V3AagWorkbenchPanel({
             finalDrawingNotes = snapApplied.drawingNotes;
             finalSurfaceZones = snapApplied.surfaceZones;
             finalSnapshotRefDrawingFile = snapApplied.referenceDrawingFile;
+            if (snapApplied.balloonMode) {
+              finalBalloonMode = snapApplied.balloonMode;
+            }
+            if (snapApplied.balloonColorScheme) {
+              finalBalloonColorScheme = snapApplied.balloonColorScheme;
+            }
+            if (snapApplied.balloonNumberingMode) {
+              finalBalloonNumberingMode = snapApplied.balloonNumberingMode;
+            }
+            if (typeof snapApplied.showBomBalloons === 'boolean') {
+              finalShowBomBalloons = snapApplied.showBomBalloons;
+            }
+            if (snapApplied.includeIso !== undefined) {
+              finalIncludeIso = snapApplied.includeIso;
+            }
             if (snapApplied.thermalZoneOverride) {
               finalThermalOverride = {
                 heating_len_mm:
@@ -2919,6 +5347,7 @@ export function V3AagWorkbenchPanel({
       setCustomIntents(finalSyntheticRefIntents);
       setAppliedRefDrawing(finalAppliedRef);
       setSelectedIntentIds(finalSelectedIds);
+      setTierGroupBaselineIds(new Set(finalSelectedIds));
       setOverrides(finalOverrides);
       setEnabledViews(finalEnabledViews);
       setViewTopologyBadge(finalViewTopologyBadge);
@@ -2936,6 +5365,11 @@ export function V3AagWorkbenchPanel({
       setRefOverlayCircleCount(finalOverlayCircleCount);
       setShowDatumSymbols(true);
       setShowOverlayCircles(true);
+      setBalloonMode(finalBalloonMode);
+      setBalloonColorScheme(finalBalloonColorScheme);
+      setBalloonNumberingMode(finalBalloonNumberingMode);
+      setShowBomBalloons(finalShowBomBalloons);
+      setIncludeIso(finalIncludeIso);
       if (res.reference_source_mode) {
         setReferenceSourceMode(res.reference_source_mode);
       }
@@ -2966,7 +5400,42 @@ export function V3AagWorkbenchPanel({
           setIsRendering(false);
           setActiveQueueJob(null);
           autoRenderRes = rendered;
+          pendingE2ETimingRef.current = {
+            eventType: 'RESUMED_RENDER_VISIBLE',
+            sentAt: flowSentAt,
+            renderDoneAt: performance.now(),
+            operationId: rendered.operation_id || null,
+            renderId: rendered.render_id || null,
+            modelId,
+            partId,
+            cacheHit: Boolean(rendered.cache_hit),
+            queueWaitMs: rendered.timing?.queue_wait_ms ?? null,
+            renderMs: rendered.timing?.render_ms ?? null,
+            viewCount: (rendered.rendered_views || rendered.views || []).length,
+            dimensionCount: rendered.audit?.dimension_count ?? null,
+            intentCount: intents.length,
+            faceCount: res.aag_summary?.face_count ?? null,
+            referenceSourceMode: effRefMode,
+            matchedDrawing: finalAppliedRef?.part_name || null,
+            reported: false,
+          };
           setRenderResult(rendered);
+          if (rendered.balloon_mode) {
+            finalBalloonMode = rendered.balloon_mode;
+            setBalloonMode(rendered.balloon_mode);
+          }
+          if (rendered.balloon_color_scheme === 'dual' || rendered.balloon_color_scheme === 'yellow') {
+            finalBalloonColorScheme = rendered.balloon_color_scheme;
+            setBalloonColorScheme(rendered.balloon_color_scheme);
+          }
+          if (rendered.balloon_numbering_mode === 'dual' || rendered.balloon_numbering_mode === 'unified') {
+            finalBalloonNumberingMode = rendered.balloon_numbering_mode;
+            setBalloonNumberingMode(rendered.balloon_numbering_mode);
+          }
+          if (typeof rendered.show_bom_balloons === 'boolean') {
+            finalShowBomBalloons = rendered.show_bom_balloons;
+            setShowBomBalloons(rendered.show_bom_balloons);
+          }
           listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
             .then((hRes) => {
               if (!isStale()) setPartRenderHistory(hRes.items || []);
@@ -2985,7 +5454,34 @@ export function V3AagWorkbenchPanel({
         }
       } else if (canInstantRestoreHistory && prefetchedHistoryItem?.result) {
         autoRenderRes = prefetchedHistoryItem.result;
+        pendingE2ETimingRef.current = {
+          eventType: 'HISTORY_RESTORE_VISIBLE',
+          sentAt: flowSentAt,
+          renderDoneAt: performance.now(),
+          operationId: autoRenderRes.operation_id || prefetchedHistoryItem.history_id || null,
+          renderId: autoRenderRes.render_id || null,
+          modelId,
+          partId,
+          cacheHit: true,
+          queueWaitMs: 0,
+          renderMs: 0,
+          viewCount: (autoRenderRes.rendered_views || autoRenderRes.views || []).length,
+          dimensionCount: autoRenderRes.audit?.dimension_count ?? null,
+          intentCount: intents.length,
+          faceCount: res.aag_summary?.face_count ?? null,
+          referenceSourceMode: effRefMode,
+          matchedDrawing: finalAppliedRef?.part_name || null,
+          reported: false,
+        };
         setRenderResult(autoRenderRes);
+        if (autoRenderRes.balloon_color_scheme === 'dual' || autoRenderRes.balloon_color_scheme === 'yellow') {
+          finalBalloonColorScheme = autoRenderRes.balloon_color_scheme;
+          setBalloonColorScheme(autoRenderRes.balloon_color_scheme);
+        }
+        if (autoRenderRes.balloon_numbering_mode === 'dual' || autoRenderRes.balloon_numbering_mode === 'unified') {
+          finalBalloonNumberingMode = autoRenderRes.balloon_numbering_mode;
+          setBalloonNumberingMode(autoRenderRes.balloon_numbering_mode);
+        }
         autoToastMsg = `已從自動暫存秒載上次標註結果（比例 ${autoRenderRes.paper_scale_label || '-'} · 保留手動調整 · 未消耗伺服器算力）。`;
         showToast(autoToastMsg);
       } else if (!allowAutoHistory && prefetchedHistoryItem) {
@@ -3073,6 +5569,11 @@ export function V3AagWorkbenchPanel({
                 approvedCalloutsPayload.length > 0 ? approvedCalloutsPayload : null,
               surface_zone_overrides: autoSzOverrides,
               thermal_zone_override: autoTzOverride,
+              balloon_mode: finalBalloonMode,
+              balloon_color_scheme: finalBalloonColorScheme,
+              balloon_numbering_mode: finalBalloonNumberingMode,
+              show_bom_balloons: finalShowBomBalloons,
+              include_iso: finalIncludeIso,
               simplified_views: simplifiedViewsRef.current,
               archive_to_personal: false,
               force_rerender: forceRefresh,
@@ -3087,7 +5588,44 @@ export function V3AagWorkbenchPanel({
           if (isStale()) return;
           setActiveQueueJob(null);
           autoRenderRes = rendered;
+          pendingE2ETimingRef.current = {
+            eventType: rendered.cache_hit ? 'AUTO_FLOW_CACHE_HIT' : 'AUTO_FLOW_VISIBLE',
+            sentAt: flowSentAt,
+            renderDoneAt: performance.now(),
+            operationId: rendered.operation_id || null,
+            renderId: rendered.render_id || null,
+            modelId,
+            partId,
+            cacheHit: Boolean(rendered.cache_hit),
+            queueWaitMs: rendered.timing?.queue_wait_ms ?? null,
+            analysisMs: rendered.timing?.analysis_ms ?? null,
+            applyMs: rendered.timing?.apply_ms ?? null,
+            renderMs: rendered.timing?.render_ms ?? null,
+            viewCount: (rendered.rendered_views || rendered.views || effectiveViews).length,
+            dimensionCount: rendered.audit?.dimension_count ?? selections.length,
+            intentCount: intents.length,
+            faceCount: res.aag_summary?.face_count ?? null,
+            referenceSourceMode: effRefMode,
+            matchedDrawing: refDrawingFile || finalAppliedRef?.part_name || null,
+            reported: false,
+          };
           setRenderResult(rendered);
+          if (rendered.balloon_mode) {
+            finalBalloonMode = rendered.balloon_mode;
+            setBalloonMode(rendered.balloon_mode);
+          }
+          if (rendered.balloon_color_scheme === 'dual' || rendered.balloon_color_scheme === 'yellow') {
+            finalBalloonColorScheme = rendered.balloon_color_scheme;
+            setBalloonColorScheme(rendered.balloon_color_scheme);
+          }
+          if (rendered.balloon_numbering_mode === 'dual' || rendered.balloon_numbering_mode === 'unified') {
+            finalBalloonNumberingMode = rendered.balloon_numbering_mode;
+            setBalloonNumberingMode(rendered.balloon_numbering_mode);
+          }
+          if (typeof rendered.show_bom_balloons === 'boolean') {
+            finalShowBomBalloons = rendered.show_bom_balloons;
+            setShowBomBalloons(rendered.show_bom_balloons);
+          }
           listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
             .then((hRes) => {
               if (!isStale()) setPartRenderHistory(hRes.items || []);
@@ -3143,6 +5681,11 @@ export function V3AagWorkbenchPanel({
         appliedViewAlignmentPlan: finalViewAlignmentPlan ? { ...finalViewAlignmentPlan } : null,
         appliedUnmatchedCases: [...finalUnmatchedCases],
         materialProcess: finalMaterialProcess,
+        balloonMode: finalBalloonMode,
+        balloonColorScheme: finalBalloonColorScheme,
+        balloonNumberingMode: finalBalloonNumberingMode,
+        showBomBalloons: finalShowBomBalloons,
+        includeIso: finalIncludeIso,
         renderResult: autoRenderRes,
         statusToast: autoToastMsg,
         v4Summary: { ...latestStateRef.current.v4Summary },
@@ -3187,6 +5730,7 @@ export function V3AagWorkbenchPanel({
     const initViews = getSelectedViewsForIntent(it);
     setCustomIntents((prev) => (prev.some((x) => x.intent_id === it.intent_id) ? prev : [...prev, it]));
     setSelectedIntentIds((prev) => new Set([...prev, it.intent_id]));
+    setTierGroupBaselineIds((prev) => new Set([...prev, it.intent_id]));
     setOverrides((prev) => ({
       ...prev,
       [it.intent_id]: prev[it.intent_id] || {
@@ -3298,6 +5842,81 @@ export function V3AagWorkbenchPanel({
       setIsRecommending(false);
     }
   }, [modelId, partId, overrides, customIntents, selectedCustomerId, materialProcess, includeCompanyCases, activeReferenceDrawingFile, showToast]);
+
+  const handleRecommendToleranceForIntent = useCallback(
+    async (intentId: string): Promise<boolean> => {
+      if (!modelId || !partId || !intentId) return false;
+      setIsRecommending(true);
+      setErrorMsg(null);
+      try {
+        const fitMap: Record<string, string> = {};
+        for (const [id, ov] of Object.entries(overrides)) {
+          if (ov.fit_function && ov.fit_function !== 'AUTO') {
+            fitMap[id] = ov.fit_function;
+          }
+        }
+        const res = await recommendV3Tolerances({
+          model_id: modelId,
+          part_id: partId,
+          extra_intents: customIntents,
+          customer_id: selectedCustomerId || null,
+          material_process: materialProcess,
+          fit_functions: fitMap,
+          include_company_cases: includeCompanyCases,
+          company_source: 'auto',
+          ...(activeReferenceDrawingFile ? { reference_drawing_file: activeReferenceDrawingFile } : {}),
+        });
+        const recMap = res.recommendations || {};
+        setRecommendations(recMap);
+        const rec = recMap[intentId];
+        const intentObj = allIntents.find((i) => i.intent_id === intentId);
+        const labelName = intentObj?.name || intentId;
+        if (!rec) {
+          showToast(`「${labelName}」目前查無額外專屬公差推薦，建議沿用一般公差表或手動設定。`);
+          return false;
+        }
+        const tolCfg = rec.tolerance_config;
+        const hasExplicit = Boolean(tolCfg && normalizeV3ToleranceMode(tolCfg.mode) !== 'NONE');
+        if (hasExplicit && tolCfg) {
+          setOverrides((prev) => ({
+            ...prev,
+            [intentId]: { ...(prev[intentId] || {}), tolerance_config: tolCfg },
+          }));
+          const srcTxt = rec.matched_reference_drawing ? `（來源：${rec.matched_reference_drawing}）` : '';
+          showToast(`已為「${labelName}」套用智慧公差推薦 ${formatV3Tolerance(tolCfg)}${srcTxt}，點擊「生成工程圖」更新圖面。`);
+          return true;
+        }
+        if (rec.is_general_tolerance_confirmed) {
+          setOverrides((prev) => ({
+            ...prev,
+            [intentId]: { ...(prev[intentId] || {}), tolerance_config: tolCfg || { mode: 'NONE' } },
+          }));
+          const srcTxt = rec.matched_reference_drawing ? `（原圖：${rec.matched_reference_drawing}）` : '';
+          showToast(`已確認「${labelName}」採一般公差表${srcTxt}，點擊「生成工程圖」更新圖面。`);
+          return true;
+        }
+        showToast(`「${labelName}」依目前圖庫建議維持一般公差。`);
+        return false;
+      } catch (err: any) {
+        setErrorMsg(extractApiError(err, '單項智慧公差推薦失敗'));
+        return false;
+      } finally {
+        setIsRecommending(false);
+      }
+    },
+    [
+      modelId,
+      partId,
+      overrides,
+      customIntents,
+      selectedCustomerId,
+      materialProcess,
+      includeCompanyCases,
+      activeReferenceDrawingFile,
+      allIntents,
+      showToast,
+    ],
+  );
 
   const openRefPreviewModal = useCallback((info: {
     title: string;
@@ -3419,6 +6038,7 @@ export function V3AagWorkbenchPanel({
       setEnabledViews(snapApplied.enabledViews);
       setViewTopologyBadge(snapApplied.viewTopologyBadge);
       setSelectedIntentIds(snapApplied.selectedIds);
+      setTierGroupBaselineIds(new Set(snapApplied.selectedIds));
       setAppliedRefDrawing(snapApplied.appliedRefDrawing);
       setAppliedDrawingNotes(snapApplied.drawingNotes);
       setAppliedGeneralTolTable(snapApplied.generalTolTable);
@@ -3442,6 +6062,21 @@ export function V3AagWorkbenchPanel({
       }
       if (snapApplied.materialProcess && snapApplied.materialProcess !== materialProcess) {
         setMaterialProcess(snapApplied.materialProcess);
+      }
+      if (snapApplied.balloonMode) {
+        setBalloonMode(snapApplied.balloonMode);
+      }
+      if (snapApplied.balloonColorScheme) {
+        setBalloonColorScheme(snapApplied.balloonColorScheme);
+      }
+      if (snapApplied.balloonNumberingMode) {
+        setBalloonNumberingMode(snapApplied.balloonNumberingMode);
+      }
+      if (typeof snapApplied.showBomBalloons === 'boolean') {
+        setShowBomBalloons(snapApplied.showBomBalloons);
+      }
+      if (snapApplied.includeIso !== undefined) {
+        setIncludeIso(snapApplied.includeIso);
       }
       setAppliedUnmatchedCases([]);
       setShowAppliedUnmatched(false);
@@ -3474,6 +6109,7 @@ export function V3AagWorkbenchPanel({
 
     setOverrides(computed.overrides);
     setSelectedIntentIds(computed.selectedIds);
+    setTierGroupBaselineIds(new Set(computed.selectedIds));
     setCustomIntents((prev) => {
       const keepPrev = mode === 'replace'
         ? prev.filter((c) => c.source_layer !== 'REF_PLANE_PAIR')
@@ -3541,6 +6177,7 @@ export function V3AagWorkbenchPanel({
       setErrorMsg('請至少勾選 1 個特徵再執行出圖。');
       return;
     }
+    const manualRenderSentAt = performance.now();
     setDisplaySurface('2d');
     setInteractionMode('feature');
     setAutoGenStep(3);
@@ -3609,6 +6246,11 @@ export function V3AagWorkbenchPanel({
           thermal_zone_override: tzOvPayload,
           show_datum_symbols: showDatumSymbols,
           show_overlay_circles: showOverlayCircles,
+          balloon_mode: balloonMode,
+          balloon_color_scheme: balloonColorScheme,
+          balloon_numbering_mode: balloonNumberingMode,
+          show_bom_balloons: showBomBalloons,
+          include_iso: includeIso,
           simplified_views: simplifiedViews,
           archive_to_personal: false,
           force_rerender: forceRerender,
@@ -3618,7 +6260,56 @@ export function V3AagWorkbenchPanel({
         },
       );
       setActiveQueueJob(null);
+      const prevDisplayedRenderId = latestStateRef.current.renderResult?.render_id;
+      const manualE2ERecord = {
+        eventType: res.cache_hit ? 'MANUAL_RENDER_CACHE_HIT' : 'MANUAL_RENDER_VISIBLE',
+        sentAt: manualRenderSentAt,
+        renderDoneAt: performance.now(),
+        operationId: res.operation_id || null,
+        renderId: res.render_id || null,
+        modelId,
+        partId,
+        cacheHit: Boolean(res.cache_hit),
+        queueWaitMs: res.timing?.queue_wait_ms ?? null,
+        analysisMs: res.timing?.analysis_ms ?? null,
+        applyMs: res.timing?.apply_ms ?? null,
+        renderMs: res.timing?.render_ms ?? null,
+        viewCount: (res.rendered_views || res.views || effectiveViews).length,
+        dimensionCount: res.audit?.dimension_count ?? selections.length,
+        intentCount: allIntents.length,
+        faceCount: analysis?.aag_summary?.face_count ?? null,
+        referenceSourceMode,
+        matchedDrawing: activeReferenceDrawingFile || appliedRefDrawing?.part_name || null,
+        reported: false,
+      };
+      if (prevDisplayedRenderId && res.render_id && prevDisplayedRenderId === res.render_id) {
+        // Same image URL stays mounted in DOM so <img onLoad> will not fire again -> emit immediately!
+        manualE2ERecord.reported = true;
+        const e2eNow = Math.max(0, Math.round((performance.now() - manualRenderSentAt) * 10) / 10);
+        void reportV3E2ETelemetry({
+          event_type: manualE2ERecord.eventType,
+          operation_id: manualE2ERecord.operationId,
+          render_id: manualE2ERecord.renderId,
+          model_id: modelId,
+          part_id: partId,
+          cache_hit: manualE2ERecord.cacheHit,
+          queue_wait_ms: manualE2ERecord.queueWaitMs,
+          render_ms: manualE2ERecord.renderMs,
+          e2e_visible_ms: e2eNow,
+          image_load_ms: 0,
+          total_client_ms: e2eNow,
+          view_count: manualE2ERecord.viewCount,
+          dimension_count: manualE2ERecord.dimensionCount,
+          intent_count: manualE2ERecord.intentCount,
+          face_count: manualE2ERecord.faceCount,
+          reference_source_mode: referenceSourceMode,
+          matched_drawing: manualE2ERecord.matchedDrawing,
+          status: 'completed',
+        });
+      }
+      pendingE2ETimingRef.current = manualE2ERecord;
       setRenderResult(res);
+      setTierGroupBaselineIds(new Set(selectedIntentIds));
       listV3RenderHistory({ model_id: modelId, part_id: partId, limit: 15 })
         .then((hRes) => setPartRenderHistory(hRes.items || []))
         .catch(() => { });
@@ -3635,8 +6326,20 @@ export function V3AagWorkbenchPanel({
       showToast(renderToastMsg);
     } catch (err: any) {
       setActiveQueueJob(null);
+      pendingE2ETimingRef.current = null;
       if (isRequestAborted(err)) return;
-      setErrorMsg(extractApiError(err, 'V5.8 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）'));
+      const errText = extractApiError(err, 'V5.8 出圖失敗（可能系統忙碌、已有執行中任務或維護中，請稍後重試）');
+      const failMs = Math.max(0, Math.round((performance.now() - manualRenderSentAt) * 10) / 10);
+      void reportV3E2ETelemetry({
+        event_type: 'MANUAL_RENDER_FAILED',
+        model_id: modelId,
+        part_id: partId,
+        e2e_visible_ms: failMs,
+        total_client_ms: failMs,
+        status: 'error',
+        error_reason: errText.slice(0, 240),
+      });
+      setErrorMsg(errText);
     } finally {
       setIsRendering(false);
       setAutoGenStep(0);
@@ -3658,6 +6361,13 @@ export function V3AagWorkbenchPanel({
     appliedGeneralTolTable,
     appliedProcessCallouts,
     approvedProcessCalloutKeys,
+    showDatumSymbols,
+    showOverlayCircles,
+    balloonMode,
+    balloonColorScheme,
+    balloonNumberingMode,
+    showBomBalloons,
+    includeIso,
     simplifiedViews,
     forceRerender,
     showToast,
@@ -3724,6 +6434,11 @@ export function V3AagWorkbenchPanel({
         view_alignment_plan: appliedViewAlignmentPlan || null,
         thermal_zone_override: tzPayload,
         reference_drawing_file: activeReferenceDrawingFile || null,
+        balloon_mode: balloonMode,
+        balloon_color_scheme: balloonColorScheme,
+        balloon_numbering_mode: balloonNumberingMode,
+        show_bom_balloons: showBomBalloons,
+        include_iso: includeIso,
       });
       setSaveRefModalOpen(false);
       if (activeRes) {
@@ -3802,9 +6517,317 @@ export function V3AagWorkbenchPanel({
     appliedViewAlignmentPlan,
     thermalOverride,
     activeReferenceDrawingFile,
+    balloonMode,
+    balloonColorScheme,
+    balloonNumberingMode,
+    showBomBalloons,
+    includeIso,
     refreshStatsAndCustomers,
     showToast,
   ]);
+
+  const handleQuickToleranceChangeFrom2D = useCallback(
+    (intentId: string, tol: V3ToleranceConfig) => {
+      setOverrides((prev) => ({
+        ...prev,
+        [intentId]: {
+          ...(prev[intentId] || {}),
+          tolerance_config: tol,
+        },
+      }));
+      showToast(`已更新標註公差為 ${formatV3Tolerance(tol)}，點擊「生成工程圖」即可更新圖面。`);
+    },
+    [showToast],
+  );
+
+  const handleToggleCpkFrom2D = useCallback(
+    (intentId: string) => {
+      setOverrides((prev) => {
+        const cur = prev[intentId] || {};
+        const nextFlag = !Boolean(cur.is_critical_cpk || cur.cpk_symbol);
+        return {
+          ...prev,
+          [intentId]: {
+            ...cur,
+            is_critical_cpk: nextFlag,
+            cpk_symbol: nextFlag ? (cur.cpk_symbol || null) : null,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleLocateIntentIn3D = useCallback(
+    (intentId: string) => {
+      const intentObj = allIntents.find((i) => i.intent_id === intentId);
+      const fids = new Set<string>(intentObj?.face_ids || []);
+      setSyncedHighlightFaceIds(fids);
+      setHoveredIntentId(intentId);
+      setInteractionMode('feature');
+      setDisplaySurface('3d');
+      const faceMsg = fids.size > 0 ? `（高亮 ${fids.size} 個 3D 實體面）` : '';
+      showToast(`已在 3D 模型中定位「${intentObj?.name || intentId}」${faceMsg}。`);
+    },
+    [allIntents, showToast],
+  );
+
+  const handleRemoveIntentFrom2D = useCallback(
+    (intentId: string) => {
+      const intentObj = allIntents.find((i) => i.intent_id === intentId);
+      setSelectedIntentIds((prev) => {
+        const next = new Set(prev);
+        next.delete(intentId);
+        return next;
+      });
+      showToast(`已移除標註「${intentObj?.name || intentId}」，請點擊「生成工程圖」更新圖面。`);
+    },
+    [allIntents, showToast],
+  );
+
+  const register2DPickedIntent = useCallback(
+    (it: V3DimensionIntent, targetView: string, sourceTag: string) => {
+      const normView = String(targetView || it.preferred_view || 'front').toLowerCase();
+      setCustomIntents((prev) => (prev.some((x) => x.intent_id === it.intent_id) ? prev : [...prev, it]));
+      setSelectedIntentIds((prev) => new Set([...prev, it.intent_id]));
+      setTierGroupBaselineIds((prev) => new Set([...prev, it.intent_id]));
+      setOverrides((prev) => ({
+        ...prev,
+        [it.intent_id]: {
+          ...(prev[it.intent_id] || {}),
+          view: normView,
+          views: [normView],
+          side: prev[it.intent_id]?.side || it.default_side,
+          fit_function: prev[it.intent_id]?.fit_function || 'AUTO',
+        },
+      }));
+      setEnabledViews((prev) => (prev.includes(normView) ? prev : sortCanonicalViews([...prev, normView])));
+      handleFocusIntents([it.intent_id], `2D 新增${sourceTag}標註`, it);
+      const vLbl = VIEW_SHORT_LABELS[normView] || normView;
+      showToast(`已新增 ${sourceTag}標註「${it.name}」[${vLbl}]，點擊「生成工程圖」更新 2D 圖面。`);
+    },
+    [handleFocusIntents, showToast],
+  );
+
+  const handlePick2DSingleLine = useCallback(
+    async (ed: V3Interactive2DEdge) => {
+      const targetView = String(ed.view || 'front').toLowerCase();
+      if (!ed.p1_model_mm || !ed.p2_model_mm) {
+        showToast('無法解析此邊段之 2D 模型座標，請切換至 3D 自由點面量測。');
+        return;
+      }
+      const p1 = ed.p1_model_mm;
+      const p2 = ed.p2_model_mm;
+      const lenMm =
+        typeof ed.length_mm === 'number' && ed.length_mm > 0.01
+          ? ed.length_mm
+          : Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      if (!Number.isFinite(lenMm) || lenMm < 0.05) {
+        showToast('所選邊段長度過短，無法建立線性標註。');
+        return;
+      }
+      const dx = Math.abs(p2[0] - p1[0]);
+      const dy = Math.abs(p2[1] - p1[1]);
+      const defaultSide: 'TOP' | 'RIGHT' = dx >= dy ? 'TOP' : 'RIGHT';
+      const intentId = `user2d_edge_${targetView}_${Date.now().toString(36)}`;
+      const singleLineIntent: V3DimensionIntent = {
+        intent_id: intentId,
+        rule_id: 'USER_2D_PICK',
+        name: `2D 單邊長度 ${lenMm.toFixed(2)} mm`,
+        category: 'thickness',
+        source_layer: 'USER_2D_PICK',
+        feature_family: 'USER_2D_PICK',
+        measurement_role: 'GENERAL_FACE_DISTANCE',
+        dim_type: 'LINEAR',
+        nominal_value: Number(lenMm.toFixed(3)),
+        unit: 'mm',
+        default_prefix: '',
+        label: `${lenMm.toFixed(2)}`,
+        face_ids: Array.isArray(ed.face_ids) ? [...ed.face_ids] : [],
+        preferred_view: targetView,
+        supported_views: [targetView],
+        available_views: [targetView],
+        default_views: [targetView],
+        default_side: defaultSide,
+        display_geometry: {},
+        anchors_by_view: {
+          [targetView]: {
+            mode: 'TRUE_LINEAR',
+            p1: [Number(p1[0].toFixed(4)), Number(p1[1].toFixed(4))],
+            p2: [Number(p2[0].toFixed(4)), Number(p2[1].toFixed(4))],
+            projected_length: Number(lenMm.toFixed(4)),
+          },
+        },
+        priority: 95,
+        verification: { status: 'AUTO_VERIFIED', checks: [] },
+      };
+      register2DPickedIntent(
+        singleLineIntent,
+        targetView,
+        Array.isArray(ed.face_ids) && ed.face_ids.length > 0 ? '3D 實體關聯' : '2D 手動',
+      );
+    },
+    [register2DPickedIntent, showToast],
+  );
+
+  const handlePick2DCircleOrArc = useCallback(
+    async (ed: V3Interactive2DEdge) => {
+      const targetView = String(ed.view || 'front').toLowerCase();
+      const dMm = typeof ed.diameter_mm === 'number' ? ed.diameter_mm : (ed.radius_mm ?? 0) * 2;
+      const rMm = typeof ed.radius_mm === 'number' ? ed.radius_mm : dMm * 0.5;
+      // Path A: 3D B-Rep topology-backed exact measurement via measureV3Faces
+      if (modelId && partId && Array.isArray(ed.face_ids) && ed.face_ids.length > 0) {
+        try {
+          const measured = await measureV3Faces(modelId, partId, ed.face_ids.slice(0, 2));
+          const targetType = ed.kind === 'arc' ? 'RADIUS' : 'DIAMETER';
+          const targetVal = ed.kind === 'arc' ? rMm : dMm;
+          const matched =
+            measured.find(
+              (m) =>
+                m.dim_type === targetType &&
+                Math.abs((m.nominal_value || 0) - targetVal) <= Math.max(0.25, targetVal * 0.03),
+            ) ||
+            measured.find((m) => m.dim_type === 'DIAMETER' || m.dim_type === 'RADIUS');
+          if (matched) {
+            register2DPickedIntent(matched, targetView, '3D 實體關聯');
+            return;
+          }
+        } catch {
+          // Fall through cleanly to Path B pure 2D model-coordinate fallback
+        }
+      }
+
+      // Path B: Pure 2D model-coordinate fallback (prefer exact ed.center_model_mm from backend!)
+      const curRes = latestStateRef.current.renderResult;
+      const allEdges = curRes?.interactive_2d_edges || [];
+      const modelCenter: [number, number] | null =
+        Array.isArray(ed.center_model_mm) && ed.center_model_mm.length >= 2
+          ? [Number(ed.center_model_mm[0]), Number(ed.center_model_mm[1])]
+          : inferCircleModelCenterFromEdges(ed, allEdges, curRes?.paper_scale || 1);
+      if (!modelCenter || rMm <= 0.01) {
+        showToast('無法解析此圓弧之 2D 座標，請切換至 3D 自由點面量測。');
+        return;
+      }
+      const [cx, cy] = modelCenter;
+      const isArc = ed.kind === 'arc';
+      const intentId = `user2d_${isArc ? 'rad' : 'dia'}_${targetView}_${Date.now().toString(36)}`;
+      const fallbackIntent: V3DimensionIntent = {
+        intent_id: intentId,
+        rule_id: 'USER_2D_PICK',
+        name: isArc ? `2D 手動半徑 R${rMm.toFixed(2)}` : `2D 手動孔徑 Ø${dMm.toFixed(2)}`,
+        category: isArc ? 'fillet' : 'hole',
+        source_layer: 'USER_2D_PICK',
+        feature_family: 'USER_2D_PICK',
+        measurement_role: isArc ? 'FILLET_RADIUS' : 'HOLE_DIAMETER',
+        dim_type: isArc ? 'RADIUS' : 'DIAMETER',
+        nominal_value: Number((isArc ? rMm : dMm).toFixed(3)),
+        unit: 'mm',
+        default_prefix: isArc ? 'R' : 'Ø',
+        label: isArc ? `R${rMm.toFixed(2)}` : `Ø${dMm.toFixed(2)}`,
+        face_ids: Array.isArray(ed.face_ids) ? [...ed.face_ids] : [],
+        preferred_view: targetView,
+        supported_views: [targetView],
+        available_views: [targetView],
+        default_views: [targetView],
+        default_side: 'TOP',
+        display_geometry: {},
+        anchors_by_view: {
+          [targetView]: isArc
+            ? {
+                mode: 'RADIUS',
+                center: [Number(cx.toFixed(4)), Number(cy.toFixed(4))],
+                radius: Number(rMm.toFixed(4)),
+                p1: [Number((cx + rMm).toFixed(4)), Number(cy.toFixed(4))],
+                p2: [Number(cx.toFixed(4)), Number(cy.toFixed(4))],
+                projected_length: Number(rMm.toFixed(4)),
+              }
+            : {
+                mode: 'CIRCULAR_DIAMETER',
+                center: [Number(cx.toFixed(4)), Number(cy.toFixed(4))],
+                radius: Number(rMm.toFixed(4)),
+                p1: [Number((cx - rMm).toFixed(4)), Number(cy.toFixed(4))],
+                p2: [Number((cx + rMm).toFixed(4)), Number(cy.toFixed(4))],
+                projected_length: Number((2 * rMm).toFixed(4)),
+              },
+        },
+        priority: 95,
+        verification: { status: 'AUTO_VERIFIED', checks: [] },
+      };
+      register2DPickedIntent(fallbackIntent, targetView, '2D 手動');
+    },
+    [modelId, partId, register2DPickedIntent, showToast],
+  );
+
+  const handlePick2DParallelLines = useCallback(
+    async (ed1: V3Interactive2DEdge, ed2: V3Interactive2DEdge) => {
+      const targetView = String(ed1.view || 'front').toLowerCase();
+      const geom = computeParallelLineDistance2D(ed1, ed2);
+      if (!geom.parallel) {
+        showToast('所選兩條線段不平行，請點選同視圖兩條平行線段以量測距離。');
+        return;
+      }
+      if (geom.distMm < 0.05) {
+        showToast('所選兩條線段共線（間距約 0 mm），請選擇具實際間距的兩條平行線。');
+        return;
+      }
+
+      // Path A: 3D B-Rep topology-backed exact face distance via measureV3Faces
+      const f1 = ed1.face_ids?.[0];
+      const f2 = ed2.face_ids?.find((f) => f && f !== f1);
+      if (modelId && partId && f1 && f2) {
+        try {
+          const measured = await measureV3Faces(modelId, partId, [f1, f2]);
+          const matched = measured.find(
+            (m) =>
+              m.dim_type === 'LINEAR' &&
+              Math.abs((m.nominal_value || 0) - geom.distMm) <= Math.max(0.2, geom.distMm * 0.025),
+          );
+          if (matched) {
+            register2DPickedIntent(matched, targetView, '3D 實體關聯');
+            return;
+          }
+        } catch {
+          // Fall through cleanly to Path B pure 2D fallback
+        }
+      }
+
+      // Path B: Pure 2D model-coordinate fallback
+      const intentId = `user2d_lin_${targetView}_${Date.now().toString(36)}`;
+      const fallbackIntent: V3DimensionIntent = {
+        intent_id: intentId,
+        rule_id: 'USER_2D_PICK',
+        name: `2D 手動間距 ${geom.distMm.toFixed(2)} mm`,
+        category: 'thickness',
+        source_layer: 'USER_2D_PICK',
+        feature_family: 'USER_2D_PICK',
+        measurement_role: 'GENERAL_FACE_DISTANCE',
+        dim_type: 'LINEAR',
+        nominal_value: Number(geom.distMm.toFixed(3)),
+        unit: 'mm',
+        default_prefix: '',
+        label: `${geom.distMm.toFixed(2)}`,
+        face_ids: Array.from(new Set([...(ed1.face_ids || []), ...(ed2.face_ids || [])])),
+        preferred_view: targetView,
+        supported_views: [targetView],
+        available_views: [targetView],
+        default_views: [targetView],
+        default_side: geom.defaultSide,
+        display_geometry: {},
+        anchors_by_view: {
+          [targetView]: {
+            mode: 'TRUE_LINEAR',
+            p1: [Number(geom.a1[0].toFixed(4)), Number(geom.a1[1].toFixed(4))],
+            p2: [Number(geom.a2[0].toFixed(4)), Number(geom.a2[1].toFixed(4))],
+            projected_length: Number(geom.distMm.toFixed(4)),
+          },
+        },
+        priority: 95,
+        verification: { status: 'AUTO_VERIFIED', checks: [] },
+      };
+      register2DPickedIntent(fallbackIntent, targetView, '2D 手動');
+    },
+    [modelId, partId, register2DPickedIntent, showToast],
+  );
 
   const handleSelectHistoryItem = useCallback(
     async (historyId: string) => {
@@ -3819,6 +6842,13 @@ export function V3AagWorkbenchPanel({
             saved_snapshot_id: detail.saved_snapshot_id || '',
           };
           setRenderResult(restored);
+          if (restored.balloon_mode) setBalloonMode(restored.balloon_mode);
+          const histScheme = restored.balloon_color_scheme || detail.request_payload?.balloon_color_scheme;
+          if (histScheme === 'dual' || histScheme === 'yellow') setBalloonColorScheme(histScheme);
+          const histNumMode = restored.balloon_numbering_mode || detail.request_payload?.balloon_numbering_mode;
+          if (histNumMode === 'dual' || histNumMode === 'unified') setBalloonNumberingMode(histNumMode);
+          if (typeof restored.show_bom_balloons === 'boolean') setShowBomBalloons(restored.show_bom_balloons);
+          if (restored.include_iso !== undefined) setIncludeIso(restored.include_iso);
           setDisplaySurface('2d');
           showToast(`已切換預覽歷史出圖（${new Date(detail.created_at).toLocaleString()}）。`);
         }
@@ -3923,11 +6953,52 @@ export function V3AagWorkbenchPanel({
     }
   };
 
+  const handleShiftClickFace = useCallback((fid: string) => {
+    setFaceFilterId(fid);
+    setListFilter('all');
+    setViewFilter('all');
+    setRightTab('dimensions');
+  }, []);
+
+  const availableViewChips = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of allIntents) {
+      const views = getSelectedViewsForIntent(it, overrides[it.intent_id]);
+      for (const v of views) {
+        counts.set(v, (counts.get(v) || 0) + 1);
+      }
+    }
+    return VIEW_FILTER_CHIPS.filter((chip) => chip.id === 'all' || (counts.get(chip.id) || 0) > 0).map((chip) => ({
+      ...chip,
+      count: chip.id === 'all' ? allIntents.length : counts.get(chip.id) || 0,
+    }));
+  }, [allIntents, overrides]);
+
+  useEffect(() => {
+    if (viewFilter !== 'all' && !availableViewChips.some((c) => c.id === viewFilter)) {
+      setViewFilter('all');
+    }
+  }, [viewFilter, availableViewChips]);
+
   const filteredIntents = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return allIntents.filter((it) => {
+      if (faceFilterId && !(Array.isArray(it.face_ids) && it.face_ids.includes(faceFilterId))) {
+        return false;
+      }
+      if (viewFilter !== 'all') {
+        const activeViews = getSelectedViewsForIntent(it, overrides[it.intent_id]);
+        if (!activeViews.includes(viewFilter)) return false;
+      }
       if (listFilter === 'selected' && !selectedIntentIds.has(it.intent_id)) return false;
-      if (listFilter === 'custom' && it.source_layer !== 'USER_FACE_PICK' && it.source_layer !== 'DEMONSTRATED_RULE') return false;
+      if (
+        listFilter === 'custom' &&
+        it.source_layer !== 'USER_FACE_PICK' &&
+        it.source_layer !== 'USER_2D_PICK' &&
+        it.source_layer !== 'DEMONSTRATED_RULE'
+      ) {
+        return false;
+      }
       if (listFilter !== 'all' && listFilter !== 'selected' && listFilter !== 'custom') {
         if (listFilter === 'chamfer') {
           if (it.category !== 'chamfer' && it.category !== 'fillet') return false;
@@ -3950,7 +7021,210 @@ export function V3AagWorkbenchPanel({
         String(it.nominal_value).includes(q)
       );
     });
-  }, [allIntents, listFilter, selectedIntentIds, searchText]);
+  }, [allIntents, overrides, faceFilterId, viewFilter, listFilter, selectedIntentIds, searchText]);
+
+  const isTierFoldingActive = searchText.trim() === '' && !faceFilterId;
+
+  const { selectedFiltered, coreUnselected, extraUnselected } = useMemo(() => {
+    const sel: V3DimensionIntent[] = [];
+    const unsel: V3DimensionIntent[] = [];
+    for (const it of filteredIntents) {
+      if (tierGroupBaselineIds.has(it.intent_id)) {
+        sel.push(it);
+      } else {
+        unsel.push(it);
+      }
+    }
+    unsel.sort((a, b) => {
+      const av = a.verification?.status === 'AUTO_VERIFIED' ? 1 : 0;
+      const bv = b.verification?.status === 'AUTO_VERIFIED' ? 1 : 0;
+      if (bv !== av) return bv - av;
+      const ap = Number(a.priority ?? 0);
+      const bp = Number(b.priority ?? 0);
+      if (bp !== ap) return bp - ap;
+      const ah = Number(a.selection_reason?.historical_presence_rate ?? -1);
+      const bh = Number(b.selection_reason?.historical_presence_rate ?? -1);
+      if (bh !== ah) return bh - ah;
+      const as = Number(a.selection_reason?.score ?? 0);
+      const bs = Number(b.selection_reason?.score ?? 0);
+      if (bs !== as) return bs - as;
+      return a.intent_id.localeCompare(b.intent_id);
+    });
+    return {
+      selectedFiltered: sel,
+      coreUnselected: unsel.slice(0, 25),
+      extraUnselected: unsel.slice(25),
+    };
+  }, [filteredIntents, tierGroupBaselineIds]);
+
+  const isTierGroupingDirty = useMemo(() => {
+    if (selectedIntentIds.size !== tierGroupBaselineIds.size) return true;
+    for (const id of selectedIntentIds) {
+      if (!tierGroupBaselineIds.has(id)) return true;
+    }
+    return false;
+  }, [selectedIntentIds, tierGroupBaselineIds]);
+
+  focusFilterCtxRef.current = {
+    allIntents,
+    overrides,
+    faceFilterId,
+    viewFilter,
+    listFilter,
+    searchText,
+    selectedIntentIds,
+    tierGroupBaselineIds,
+    coreUnselectedIds: new Set(coreUnselected.map((i) => i.intent_id)),
+    extraUnselectedIds: new Set(extraUnselected.map((i) => i.intent_id)),
+  };
+
+  const mergedExternalHighlightFaceIds = useMemo(() => {
+    if (hovered2DFaceIds.size === 0) return syncedHighlightFaceIds;
+    const merged = new Set(syncedHighlightFaceIds);
+    hovered2DFaceIds.forEach((fid) => merged.add(fid));
+    return merged;
+  }, [syncedHighlightFaceIds, hovered2DFaceIds]);
+
+  const mergeableHoleGroups = useMemo(() => {
+    const candidatesByView = new Map<string, V3DimensionIntent[]>();
+    for (const it of allIntents) {
+      if (!selectedIntentIds.has(it.intent_id)) continue;
+      if (String(it.dim_type || '').toUpperCase() !== 'DIAMETER') continue;
+      const nom = Number(it.nominal_value);
+      if (!Number.isFinite(nom) || nom <= 0) continue;
+      const ov = overrides[it.intent_id];
+      const effPat =
+        typeof ov?.pattern_count === 'number' && Number.isFinite(ov.pattern_count) && ov.pattern_count >= 1
+          ? Math.trunc(ov.pattern_count)
+          : typeof it.pattern_count === 'number' && Number.isFinite(it.pattern_count) && it.pattern_count >= 1
+            ? Math.trunc(it.pattern_count)
+            : 1;
+      if (effPat !== 1) continue;
+      const primaryView = getSelectedViewsForIntent(it, ov)[0] || 'front';
+      const arr = candidatesByView.get(primaryView) || [];
+      arr.push(it);
+      candidatesByView.set(primaryView, arr);
+    }
+    const groups: Array<{ key: string; view: string; diameter: number; items: V3DimensionIntent[] }> = [];
+    for (const [view, list] of candidatesByView.entries()) {
+      if (list.length < 2) continue;
+      const sorted = [...list].sort((a, b) => Number(a.nominal_value) - Number(b.nominal_value));
+      let cluster: V3DimensionIntent[] = [sorted[0]];
+      const flush = () => {
+        if (cluster.length >= 2) {
+          const ordered = [...cluster].sort((a, b) => Number(b.priority ?? 0) - Number(a.priority ?? 0));
+          const d = Number(ordered[0].nominal_value);
+          groups.push({
+            key: `${view}:${d.toFixed(2)}:${ordered[0].intent_id}`,
+            view,
+            diameter: d,
+            items: ordered,
+          });
+        }
+      };
+      for (let i = 1; i < sorted.length; i++) {
+        const item = sorted[i];
+        if (Math.abs(Number(item.nominal_value) - Number(cluster[0].nominal_value)) <= 0.05) {
+          cluster.push(item);
+        } else {
+          flush();
+          cluster = [item];
+        }
+      }
+      flush();
+    }
+    return groups;
+  }, [allIntents, selectedIntentIds, overrides]);
+
+  const handleMergeHoleGroup = useCallback(
+    (group: { view: string; diameter: number; items: V3DimensionIntent[] }) => {
+      if (group.items.length < 2) return;
+      const [primary, ...duplicates] = group.items;
+      const dupIds = new Set(duplicates.map((d) => d.intent_id));
+      const count = group.items.length;
+      setOverrides((prev) => ({
+        ...prev,
+        [primary.intent_id]: {
+          ...(prev[primary.intent_id] || {}),
+          pattern_count: count,
+        },
+      }));
+      setSelectedIntentIds((prev) => {
+        const next = new Set(prev);
+        for (const id of dupIds) next.delete(id);
+        next.add(primary.intent_id);
+        return next;
+      });
+      showToast(`已將 ${count} 個相同 Ø${group.diameter.toFixed(2)} 孔位合併為 ${count}x Ø${group.diameter.toFixed(2)}。`);
+    },
+    [showToast],
+  );
+
+  const handleToggleBatchTolMode = useCallback(() => {
+    setBatchTolMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setBatchCheckedIds(new Set(selectedIntentIds));
+      }
+      return next;
+    });
+  }, [selectedIntentIds]);
+
+  const handleToggleBatchItem = useCallback((intentId: string) => {
+    setBatchCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(intentId)) next.delete(intentId);
+      else next.add(intentId);
+      return next;
+    });
+  }, []);
+
+  const activeBatchTargetIds = useMemo(() => {
+    const validIds = new Set(allIntents.map((it) => it.intent_id));
+    return Array.from(batchCheckedIds).filter((id) => validIds.has(id));
+  }, [batchCheckedIds, allIntents]);
+
+  const handleApplyBatchTolerancePreset = useCallback(
+    (presetId: BatchTolerancePresetId) => {
+      if (activeBatchTargetIds.length === 0) {
+        showToast('請先勾選至少 1 項欲批次設定公差的特徵（或點擊「全選已勾選特徵」）。');
+        return;
+      }
+      const intentMap = new Map(allIntents.map((it) => [it.intent_id, it]));
+      const presetMeta = BATCH_TOLERANCE_PRESETS.find((p) => p.id === presetId);
+      setOverrides((prev) => {
+        const next = { ...prev };
+        for (const id of activeBatchTargetIds) {
+          const it = intentMap.get(id);
+          let tolConfig: V3ToleranceConfig;
+          if (presetId === 'SYM_005') {
+            tolConfig = { mode: 'CUSTOM_SYMMETRIC', dev: 0.05 };
+          } else if (presetId === 'SYM_010') {
+            tolConfig = { mode: 'CUSTOM_SYMMETRIC', dev: 0.1 };
+          } else if (presetId === 'SYM_002') {
+            tolConfig = { mode: 'CUSTOM_SYMMETRIC', dev: 0.02 };
+          } else if (presetId === 'ISO_H7') {
+            const up = computeIsoH7UpperDev(it?.nominal_value ?? 10);
+            tolConfig = {
+              mode: 'FIT',
+              fit_class: 'H7',
+              upper_dev: up,
+              lower_dev: 0,
+              is_hole: true,
+            };
+          } else if (presetId === 'REFERENCE') {
+            tolConfig = { mode: 'REFERENCE' };
+          } else {
+            tolConfig = { mode: 'NONE' };
+          }
+          next[id] = { ...(next[id] || {}), tolerance_config: tolConfig };
+        }
+        return next;
+      });
+      showToast(`已批次套用「${presetMeta?.label || presetId}」至 ${activeBatchTargetIds.length} 項特徵。`);
+    },
+    [activeBatchTargetIds, allIntents, showToast],
+  );
 
   const compareOptions = useMemo<V3CompareReferenceOption[]>(() => {
     const opts: V3CompareReferenceOption[] = [];
@@ -4064,12 +7338,7 @@ export function V3AagWorkbenchPanel({
         {displaySurface === '3d' ? (
           <>
             {currentPartRenderResult && (
-              <button
-                type="button"
-                onClick={() => {
-                  setInteractionMode('feature');
-                  setDisplaySurface('2d');
-                }}
+              <div
                 style={{
                   position: 'absolute',
                   top: 10,
@@ -4078,31 +7347,74 @@ export function V3AagWorkbenchPanel({
                   display: 'flex',
                   alignItems: 'center',
                   gap: 6,
-                  padding: '6px 11px',
-                  background: '#2563eb',
-                  border: '1px solid #2563eb',
-                  borderRadius: 4,
-                  color: '#ffffff',
-                  fontSize: 12,
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
                 }}
-                title="返回已生成的 2D 工程圖預覽"
               >
-                <FileText size={13} />
-                <span>返回 2D 圖面</span>
-              </button>
+                {syncedHighlightFaceIds.size > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSyncedHighlightFaceIds(new Set());
+                      setHoveredIntentId(null);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '6px 9px',
+                      background: '#78350f',
+                      border: '1px solid #f59e0b',
+                      borderRadius: 4,
+                      color: '#fef08a',
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                    title="清除從 2D 工程圖同步高亮的 3D 曲面"
+                  >
+                    <Target size={12} />
+                    <span>清除 2D 定位高亮 ({syncedHighlightFaceIds.size})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInteractionMode('feature');
+                    setSyncedHighlightFaceIds(new Set());
+                    setDisplaySurface('2d');
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 11px',
+                    background: '#2563eb',
+                    border: '1px solid #2563eb',
+                    borderRadius: 4,
+                    color: '#ffffff',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
+                  }}
+                  title="返回已生成的 2D 工程圖預覽"
+                >
+                  <FileText size={13} />
+                  <span>返回 2D 圖面</span>
+                </button>
+              </div>
             )}
             <V3Viewport3D
               mesh={mesh}
               intents={allIntents}
               selectedIntentIds={selectedIntentIds}
               hoveredIntentId={hoveredIntentId}
+              focusedIntentId={focusedIntentId}
+              focusedRelatedIds={focusedRelatedIds}
               categoryFilter={categoryFilter3D}
               interactionMode={interactionMode}
               pickedFaceIds={pickedFaceIds}
               livePickedPreview={livePickedPreview}
+              externalHighlightFaceIds={mergedExternalHighlightFaceIds}
               surfaceZones={surfaceZones}
               hoveredZoneId={hoveredZoneId}
               heatpipeThermalZones={heatpipeThermalZones}
@@ -4111,7 +7423,11 @@ export function V3AagWorkbenchPanel({
               onChangeCategory={setCategoryFilter3D}
               onHoverIntent={setHoveredIntentId}
               onToggleIntent={handleToggleIntent}
+              onFocusIntents={(ids, faceId) =>
+                handleFocusIntents(ids, faceId ? `3D 曲面 ${faceId}` : '3D 特徵')
+              }
               onTogglePickFace={handleTogglePickFace}
+              onShiftClickFace={handleShiftClickFace}
               onAddPreviewIntent={handleAddPreviewIntent}
               onConfirmMeasureFaces={handleConfirmMeasureFaces}
               onClearPickedFaces={() => { setPickedFaceIds([]); setLivePickedPreview([]); }}
@@ -4151,11 +7467,69 @@ export function V3AagWorkbenchPanel({
             renderTheme={renderTheme}
             isRendering={isRendering}
             historyItems={partRenderHistory}
+            allIntents={allIntents}
+            selectedIntentIds={selectedIntentIds}
+            overrides={overrides}
+            recommendations={recommendations}
+            isRecommending={isRecommending}
+            hoveredIntentId={hoveredIntentId}
+            showBomBalloons={showBomBalloons}
+            onHoverIntent={setHoveredIntentId}
+            onToggleIntent={handleToggleIntent}
+            onFocusIntents={handleFocusIntents}
+            onHover2DEdgeFaces={handleHover2DEdgeFaces}
+            onQuickToleranceChange={handleQuickToleranceChangeFrom2D}
+            onRecommendToleranceForIntent={handleRecommendToleranceForIntent}
+            onToggleIntentCpk={handleToggleCpkFrom2D}
+            onLocateIntentIn3D={handleLocateIntentIn3D}
+            onRemoveIntentFrom2D={handleRemoveIntentFrom2D}
+            onPick2DCircleOrArc={handlePick2DCircleOrArc}
+            onPick2DSingleLine={handlePick2DSingleLine}
+            onPick2DParallelLines={handlePick2DParallelLines}
+            onNotify={showToast}
+            onTriggerRender={handleRender}
             onSelectHistoryItem={handleSelectHistoryItem}
             onDeleteHistoryItem={handleDeleteHistoryItem}
             onOpenSaveRefModal={handleOpenSaveRefModal}
             onChangeRenderTheme={setRenderTheme}
-            onBackTo3D={() => setDisplaySurface('3d')}
+            onBackTo3D={() => {
+              setSyncedHighlightFaceIds(new Set());
+              setDisplaySurface('3d');
+            }}
+            onDrawingImageVisible={(rid) => {
+              const p = pendingE2ETimingRef.current;
+              if (!p || p.reported) return;
+              if (p.renderId && rid && p.renderId !== rid) return;
+              p.reported = true;
+              const now = performance.now();
+              const e2eMs = Math.max(0, Math.round((now - p.sentAt) * 10) / 10);
+              const imgLoadMs =
+                p.renderDoneAt != null
+                  ? Math.max(0, Math.round((now - p.renderDoneAt) * 10) / 10)
+                  : null;
+              void reportV3E2ETelemetry({
+                event_type: p.eventType,
+                operation_id: p.operationId,
+                render_id: p.renderId || rid || null,
+                model_id: p.modelId,
+                part_id: p.partId,
+                cache_hit: p.cacheHit,
+                queue_wait_ms: p.queueWaitMs,
+                analysis_ms: p.analysisMs,
+                apply_ms: p.applyMs,
+                render_ms: p.renderMs,
+                e2e_visible_ms: e2eMs,
+                image_load_ms: imgLoadMs,
+                total_client_ms: e2eMs,
+                view_count: p.viewCount,
+                dimension_count: p.dimensionCount,
+                intent_count: p.intentCount,
+                face_count: p.faceCount,
+                reference_source_mode: p.referenceSourceMode,
+                matched_drawing: p.matchedDrawing,
+                status: 'completed',
+              });
+            }}
           />
         ) : isGenerating2D ? (
           <div
@@ -5160,6 +8534,191 @@ export function V3AagWorkbenchPanel({
                   </div>
                 </div>
 
+                {/* Phase 2B Inspection Balloons (DEMO-1), BOM Balloons & 3D ISO View Toggle */}
+                <div
+                  style={{
+                    background: '#171717',
+                    border: '1px solid #262626',
+                    borderRadius: 4,
+                    padding: '7px 9px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: '#e5e5e5' }}>
+                      <CircleDot size={12} color="#38bdf8" />
+                      <span>檢驗球標</span>
+                    </div>
+                    <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden' }}>
+                      {(
+                        [
+                          ['all_sequential', '全圖連續 (01)'],
+                          ['cpk_only', '僅 CPK'],
+                          ['off', '關閉'],
+                        ] as const
+                      ).map(([modeId, lbl], idx) => {
+                        const active = balloonMode === modeId;
+                        return (
+                          <button
+                            key={modeId}
+                            type="button"
+                            onClick={() => setBalloonMode(modeId)}
+                            style={{
+                              padding: '3px 7px',
+                              border: 'none',
+                              borderLeft: idx > 0 ? '1px solid #404040' : 'none',
+                              background: active ? '#2563eb' : '#262626',
+                              color: active ? '#ffffff' : '#a3a3a3',
+                              fontSize: 10,
+                              fontWeight: active ? 600 : 500,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {balloonMode !== 'off' && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap', paddingTop: 2, borderTop: '1px solid #262626' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <span style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 600 }}>球標配色</span>
+                        <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden' }}>
+                          {(
+                            [
+                              ['dual', '紅圓+黃框', 'FAI 紅圓 + CPK 黃色膠囊框（力致主流配色）'],
+                              ['yellow', '全黃色', 'CPK 與 FAI 球標統一採用黃色配色'],
+                            ] as const
+                          ).map(([schemeId, lbl, tip], idx) => {
+                            const active = balloonColorScheme === schemeId;
+                            return (
+                              <button
+                                key={schemeId}
+                                type="button"
+                                title={tip}
+                                onClick={() => setBalloonColorScheme(schemeId)}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '2px 7px',
+                                  border: 'none',
+                                  borderLeft: idx > 0 ? '1px solid #404040' : 'none',
+                                  background: active ? '#2563eb' : '#262626',
+                                  color: active ? '#ffffff' : '#a3a3a3',
+                                  fontSize: 10,
+                                  fontWeight: active ? 600 : 500,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {schemeId === 'dual' ? (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                    <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#ef4444', display: 'inline-block' }} />
+                                    <span style={{ width: 6, height: 6, borderRadius: 1, background: '#f59e0b', display: 'inline-block' }} />
+                                  </span>
+                                ) : (
+                                  <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#f59e0b', display: 'inline-block' }} />
+                                )}
+                                <span>{lbl}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <span style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 600 }}>球標編號</span>
+                        <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden' }}>
+                          {(
+                            [
+                              ['dual', '雙軌連號', 'CPK <01> 與 FAI (01) 各自從 01 獨立連號（力致主流）'],
+                              ['unified', '統一連號', '全圖共用單一序號 01..N'],
+                            ] as const
+                          ).map(([numId, lbl, tip], idx) => {
+                            const active = balloonNumberingMode === numId;
+                            return (
+                              <button
+                                key={numId}
+                                type="button"
+                                title={tip}
+                                onClick={() => setBalloonNumberingMode(numId)}
+                                style={{
+                                  padding: '2px 7px',
+                                  border: 'none',
+                                  borderLeft: idx > 0 ? '1px solid #404040' : 'none',
+                                  background: active ? '#2563eb' : '#262626',
+                                  color: active ? '#ffffff' : '#a3a3a3',
+                                  fontSize: 10,
+                                  fontWeight: active ? 600 : 500,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {lbl}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        fontSize: 10,
+                        color: '#d4d4d4',
+                        cursor: 'pointer',
+                      }}
+                      title="於多零件組合件主視圖自動標註 BOM 零件球號"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={showBomBalloons}
+                        onChange={(e) => setShowBomBalloons(e.target.checked)}
+                        style={{ cursor: 'pointer' }}
+                      />
+                      <span>BOM 球標（組合件零件球號）</span>
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <span style={{ fontSize: 10, color: '#a3a3a3', fontWeight: 600 }}>3D ISO 視圖</span>
+                      <div style={{ display: 'flex', border: '1px solid #404040', borderRadius: 3, overflow: 'hidden' }}>
+                        {(
+                          [
+                            [null, '自動'],
+                            [true, '顯示'],
+                            [false, '隱藏'],
+                          ] as const
+                        ).map(([val, lbl], idx) => {
+                          const active = includeIso === val;
+                          return (
+                            <button
+                              key={String(val)}
+                              type="button"
+                              onClick={() => setIncludeIso(val)}
+                              style={{
+                                padding: '2px 6px',
+                                border: 'none',
+                                borderLeft: idx > 0 ? '1px solid #404040' : 'none',
+                                background: active ? '#2563eb' : '#262626',
+                                color: active ? '#ffffff' : '#a3a3a3',
+                                fontSize: 10,
+                                fontWeight: active ? 600 : 500,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 {/* V5.7 Surface Zones, Heatpipe Thermal Zones & Overlay Controls (Contextual — only shown when active/detected) */}
                 {(surfaceZones.length > 0 || heatpipeThermalZones || refDatumCount > 0 || refOverlayCircleCount > 0) && (
                   <div
@@ -5530,7 +9089,54 @@ export function V3AagWorkbenchPanel({
                   >
                     清空
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleBatchTolMode}
+                    title="開啟批次公差模式，一鍵套用常用公差至多項特徵"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 3,
+                      padding: '4px 7px',
+                      background: batchTolMode ? '#1e3a8a' : '#262626',
+                      border: `1px solid ${batchTolMode ? '#2563eb' : '#404040'}`,
+                      borderRadius: 3,
+                      color: batchTolMode ? '#ffffff' : '#d4d4d4',
+                      fontSize: 10,
+                      fontWeight: batchTolMode ? 600 : 500,
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <CheckSquare size={10} />
+                    <span>批次公差</span>
+                  </button>
                 </div>
+                {/* View Filter Chips (UX-1) */}
+                {availableViewChips.length > 1 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                    {availableViewChips.map((chip) => (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => setViewFilter(chip.id)}
+                        title={chip.id === 'all' ? `顯示全部視圖（${chip.count} 項）` : `僅顯示「${chip.label}」視向特徵（${chip.count} 項）`}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          borderRadius: 3,
+                          border: `1px solid ${viewFilter === chip.id ? '#2563eb' : '#334155'}`,
+                          background: viewFilter === chip.id ? '#2563eb' : '#1e293b',
+                          color: viewFilter === chip.id ? '#ffffff' : '#cbd5e1',
+                          fontWeight: viewFilter === chip.id ? 600 : 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                   {FILTER_TABS.map(([id, lbl]) => (
                     <button
@@ -5551,22 +9157,293 @@ export function V3AagWorkbenchPanel({
                     </button>
                   ))}
                 </div>
+
+                {/* Batch Tolerance Quick Preset Bar (UX-5) */}
+                {batchTolMode && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      padding: '6px 8px',
+                      background: '#1e293b',
+                      border: '1px solid #334155',
+                      borderRadius: 4,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 10, color: '#e2e8f0', fontWeight: 600 }}>
+                        批次公差目標：{activeBatchTargetIds.length} 項
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <button
+                          type="button"
+                          onClick={() => setBatchCheckedIds(new Set(selectedIntentIds))}
+                          style={{
+                            padding: '2px 6px',
+                            background: '#262626',
+                            border: '1px solid #404040',
+                            borderRadius: 3,
+                            color: '#93c5fd',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          全選已勾選特徵
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBatchCheckedIds(new Set())}
+                          style={{
+                            padding: '2px 6px',
+                            background: '#262626',
+                            border: '1px solid #404040',
+                            borderRadius: 3,
+                            color: '#a3a3a3',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          清空目標
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                      {BATCH_TOLERANCE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          title={preset.title}
+                          onClick={() => handleApplyBatchTolerancePreset(preset.id)}
+                          style={{
+                            padding: '3px 7px',
+                            background: preset.id === 'NONE' ? '#262626' : '#171717',
+                            border: `1px solid ${preset.id === 'NONE' ? '#525252' : '#2563eb'}`,
+                            borderRadius: 3,
+                            color: preset.id === 'NONE' ? '#d4d4d4' : '#e5e5e5',
+                            fontSize: 10,
+                            fontFamily: preset.id === 'NONE' || preset.id === 'REFERENCE' ? 'inherit' : 'monospace',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Focused Intent Quick-Action Banner (V5.9.1 Track 3 & Track 4 Sync) */}
+                {focusedIntentId && (() => {
+                  const focusedObj = allIntents.find((i) => i.intent_id === focusedIntentId);
+                  if (!focusedObj) return null;
+                  const isFocusedSel = selectedIntentIds.has(focusedObj.intent_id);
+                  const relatedList = Array.from(focusedRelatedIds);
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        padding: '6px 8px',
+                        background: '#2a2211',
+                        border: '1px solid #f59e0b',
+                        borderRadius: 4,
+                        fontSize: 11,
+                        color: '#fef3c7',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0, flex: 1 }}>
+                        <Target size={12} color="#f59e0b" style={{ flexShrink: 0 }} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          已定位「<strong style={{ color: '#ffffff' }}>{formatCadTokens(focusedObj.name)}</strong>」
+                        </span>
+                        {focusedSourceLabel && (
+                          <span style={{ fontSize: 9, color: '#fcd34d', flexShrink: 0 }}>
+                            ({focusedSourceLabel})
+                          </span>
+                        )}
+                        {relatedList.length > 1 && (
+                          <button
+                            type="button"
+                            title="點擊切換同面關聯之下一項特徵"
+                            onClick={() => {
+                              const curIdx = relatedList.indexOf(focusedObj.intent_id);
+                              const nextId = relatedList[(curIdx + 1) % relatedList.length];
+                              handleFocusIntents(
+                                [nextId, ...relatedList.filter((id) => id !== nextId)],
+                                focusedSourceLabel || undefined,
+                              );
+                            }}
+                            style={{
+                              fontSize: 9,
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: '#451a03',
+                              border: '1px solid #b45309',
+                              color: '#fde68a',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            同面共 {relatedList.length} 項
+                          </button>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleIntent(focusedObj.intent_id)}
+                          style={{
+                            padding: '2px 8px',
+                            background: isFocusedSel ? '#262626' : '#2563eb',
+                            border: `1px solid ${isFocusedSel ? '#525252' : '#3b82f6'}`,
+                            borderRadius: 3,
+                            color: '#ffffff',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {isFocusedSel ? '取消勾選' : '勾選此項'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusedIntentId(null);
+                            setFocusedRelatedIds(new Set());
+                            setFocusedSourceLabel(null);
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 2,
+                            padding: '2px 6px',
+                            background: '#262626',
+                            border: '1px solid #525252',
+                            borderRadius: 3,
+                            color: '#d4d4d4',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <X size={10} />
+                          <span>清除定位</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 3D Shift+Click Face Filter Pill Banner (UX-4) */}
+                {faceFilterId && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '5px 8px',
+                      background: '#172554',
+                      border: '1px solid #2563eb',
+                      borderRadius: 4,
+                      fontSize: 11,
+                      color: '#dbeafe',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <Filter size={12} color="#60a5fa" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        3D 曲面過濾：<strong style={{ fontFamily: 'monospace', color: '#ffffff' }}>{faceFilterId}</strong>
+                        （找到 {filteredIntents.length} 項相關特徵）
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFaceFilterId(null)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 3,
+                        padding: '2px 7px',
+                        background: '#1e3a8a',
+                        border: '1px solid #3b82f6',
+                        borderRadius: 3,
+                        color: '#ffffff',
+                        fontSize: 10,
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <X size={10} />
+                      <span>清除過濾</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* One-Click Nx ØD Same-Diameter Hole Pattern Merge Bar (UX-4) */}
+                {mergeableHoleGroups.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {mergeableHoleGroups.map((group) => (
+                      <div
+                        key={group.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '5px 8px',
+                          background: '#1e293b',
+                          border: '1px solid #334155',
+                          borderRadius: 4,
+                          fontSize: 10,
+                          color: '#e2e8f0',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <GitMerge size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            偵測到 {group.items.length} 個相同 Ø{group.diameter.toFixed(2)} 孔位
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleMergeHoleGroup(group)}
+                          style={{
+                            padding: '2px 8px',
+                            background: '#2563eb',
+                            border: 'none',
+                            borderRadius: 3,
+                            color: '#ffffff',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          一鍵合併為 {group.items.length}x Ø{group.diameter.toFixed(2)}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Intents List */}
               <div style={{ padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {isLoadingAnalysis ? (
-                  <div style={{ padding: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#a3a3a3', fontSize: 12 }}>
-                    <Loader2 size={16} className="animate-spin" color="#2563eb" />
-                    <span>正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...</span>
-                  </div>
-                ) : filteredIntents.length === 0 ? (
-                  <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
-                    沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。
-                  </div>
-                ) : (
-                  filteredIntents.map((it) => {
+                {(() => {
+                  const renderIntentCard = (it: V3DimensionIntent) => {
                     const isSel = selectedIntentIds.has(it.intent_id);
+                    const isBaselineSel = tierGroupBaselineIds.has(it.intent_id);
+                    const isNewlyChecked = isSel && !isBaselineSel;
+                    const isNewlyUnchecked = !isSel && isBaselineSel;
+                    const isFocused = focusedIntentId === it.intent_id;
+                    const isFocusedRelated = !isFocused && focusedRelatedIds.has(it.intent_id);
+                    const isBatchSel = batchTolMode && batchCheckedIds.has(it.intent_id);
                     const isHov = hoveredIntentId === it.intent_id;
                     const isExp = expandedIntentIds.has(it.intent_id);
                     const ov = overrides[it.intent_id] || {};
@@ -5575,6 +9452,17 @@ export function V3AagWorkbenchPanel({
                     const viewSummaryLabel = activeViews
                       .map((v) => VIEW_SHORT_LABELS[v] || v.toUpperCase())
                       .join('+');
+                    const effPatternCount =
+                      typeof ov.pattern_count === 'number' && Number.isFinite(ov.pattern_count) && ov.pattern_count >= 1
+                        ? Math.trunc(ov.pattern_count)
+                        : typeof it.pattern_count === 'number' && Number.isFinite(it.pattern_count) && it.pattern_count >= 1
+                          ? Math.trunc(it.pattern_count)
+                          : 1;
+                    const formattedPrefix = formatCadTokens(it.default_prefix);
+                    const patternPrefix =
+                      effPatternCount >= 2 && !/^\d+\s*[xX×-]/.test(formattedPrefix)
+                        ? `${effPatternCount}x `
+                        : '';
                     const cpkBadgeText = ov.cpk_symbol || (ov.is_critical_cpk ? 'CPK' : null);
                     const rec = recommendations[it.intent_id];
                     const tolCfg = ov.tolerance_config || rec?.tolerance_config;
@@ -5598,13 +9486,33 @@ export function V3AagWorkbenchPanel({
                     return (
                       <div
                         key={it.intent_id}
+                        ref={(el) => {
+                          intentCardRefs.current[it.intent_id] = el;
+                        }}
+                        data-intent-id={it.intent_id}
                         onMouseEnter={() => setHoveredIntentId(it.intent_id)}
                         onMouseLeave={() => setHoveredIntentId(null)}
                         style={{
-                          background: isHov ? '#202633' : isSel ? '#171d29' : '#171717',
-                          border: `1px solid ${isHov ? '#fbbf24' : isSel ? '#2563eb' : '#262626'}`,
+                          background: isFocused
+                            ? '#2a2211'
+                            : isFocusedRelated
+                              ? '#211c13'
+                              : isHov
+                                ? '#202633'
+                                : isNewlyChecked
+                                  ? '#172554'
+                                  : isSel
+                                    ? '#171d29'
+                                    : '#171717',
+                          border: isFocused
+                            ? '2px solid #f59e0b'
+                            : isFocusedRelated
+                              ? '1px solid #b45309'
+                              : `1px solid ${isHov ? '#fbbf24' : isBatchSel ? '#0891b2' : isNewlyChecked ? '#3b82f6' : isSel ? '#2563eb' : '#262626'}`,
+                          borderLeft: !isFocused && isBatchSel ? '3px solid #38bdf8' : undefined,
+                          opacity: isNewlyUnchecked && !isFocused ? 0.62 : 1,
                           borderRadius: 4,
-                          padding: '7px 9px',
+                          padding: isFocused ? '6px 8px' : '7px 9px',
                           display: 'flex',
                           flexDirection: 'column',
                           gap: 5,
@@ -5615,14 +9523,84 @@ export function V3AagWorkbenchPanel({
                             type="checkbox"
                             checked={isSel}
                             onChange={() => handleToggleIntent(it.intent_id)}
+                            title="勾選以納入 2D 工程圖標註"
                             style={{ accentColor: '#2563eb', cursor: 'pointer', flexShrink: 0 }}
                           />
+                          {batchTolMode && (
+                            <input
+                              type="checkbox"
+                              checked={isBatchSel}
+                              onChange={() => handleToggleBatchItem(it.intent_id)}
+                              title="勾選為批次公差套用目標"
+                              style={{ accentColor: '#0891b2', cursor: 'pointer', flexShrink: 0 }}
+                            />
+                          )}
                           <div style={{ flex: 1, minWidth: 0 }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                               <span style={{ fontSize: 12, fontWeight: 600, color: '#f5f5f5' }}>{formatCadTokens(it.name)}</span>
                               <span style={{ fontSize: 11, fontFamily: 'monospace', color: '#93c5fd', fontWeight: 600 }}>
-                                {formatCadTokens(it.default_prefix)}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
+                                {patternPrefix}{formattedPrefix}{Number(it.nominal_value).toFixed(2)}{it.unit === 'deg' ? '°' : ''}
                               </span>
+                              {isFocused && (
+                                <span
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#78350f',
+                                    border: '1px solid #f59e0b',
+                                    color: '#fef08a',
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  目前定位
+                                </span>
+                              )}
+                              {isFocusedRelated && (
+                                <span
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#451a03',
+                                    border: '1px solid #b45309',
+                                    color: '#fcd34d',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  同面關聯
+                                </span>
+                              )}
+                              {isNewlyChecked && (
+                                <span
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#1e3a8a',
+                                    border: '1px solid #3b82f6',
+                                    color: '#dbeafe',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  本次新勾選
+                                </span>
+                              )}
+                              {isNewlyUnchecked && (
+                                <span
+                                  style={{
+                                    fontSize: 9,
+                                    padding: '1px 5px',
+                                    borderRadius: 3,
+                                    background: '#262626',
+                                    border: '1px solid #525252',
+                                    color: '#a3a3a3',
+                                    fontWeight: 600,
+                                  }}
+                                >
+                                  本次取消
+                                </span>
+                              )}
                               {cpkBadgeText && (
                                 <span
                                   title="關鍵管控尺寸 (CPK / FAI)"
@@ -5806,12 +9784,22 @@ export function V3AagWorkbenchPanel({
                                   const mode = e.target.value;
                                   if (mode === 'NONE') {
                                     updateOverride(it.intent_id, { tolerance_config: { mode: 'NONE' } });
+                                  } else if (mode === 'REFERENCE') {
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'REFERENCE' } });
                                   } else if (mode === 'SYMMETRIC') {
-                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: 0.05 } });
+                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'CUSTOM_SYMMETRIC', dev: 0.05 } });
                                   } else if (mode === 'BILATERAL') {
                                     updateOverride(it.intent_id, { tolerance_config: { mode: 'BILATERAL', upper_dev: 0.0, lower_dev: -0.05 } });
                                   } else if (mode === 'ISO_FIT') {
-                                    updateOverride(it.intent_id, { tolerance_config: { mode: 'ISO_FIT', fit_class: 'H7' } });
+                                    updateOverride(it.intent_id, {
+                                      tolerance_config: {
+                                        mode: 'FIT',
+                                        fit_class: 'H7',
+                                        upper_dev: computeIsoH7UpperDev(it.nominal_value),
+                                        lower_dev: 0,
+                                        is_hole: true,
+                                      },
+                                    });
                                   }
                                 }}
                                 style={{ background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 10, padding: '3px 5px' }}
@@ -5820,6 +9808,7 @@ export function V3AagWorkbenchPanel({
                                 <option value="SYMMETRIC">對稱 (±)</option>
                                 <option value="BILATERAL">雙邊/單邊 (+ / -)</option>
                                 <option value="ISO_FIT">ISO 配合 (H7/g6)</option>
+                                <option value="REFERENCE">參考尺寸 ( )</option>
                               </select>
 
                               {normalizeV3ToleranceMode(tolCfg?.mode) === 'SYMMETRIC' && (
@@ -5827,7 +9816,7 @@ export function V3AagWorkbenchPanel({
                                   type="number"
                                   step="0.005"
                                   value={tolCfg?.dev ?? Math.abs(tolCfg?.upper_dev ?? 0.05)}
-                                  onChange={(e) => updateOverride(it.intent_id, { tolerance_config: { mode: 'SYMMETRIC', dev: parseFloat(e.target.value) || 0 } })}
+                                  onChange={(e) => updateOverride(it.intent_id, { tolerance_config: { mode: 'CUSTOM_SYMMETRIC', dev: parseFloat(e.target.value) || 0 } })}
                                   style={{ width: 68, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
                                 />
                               )}
@@ -5865,7 +9854,7 @@ export function V3AagWorkbenchPanel({
                                   value={tolCfg?.fit_class || 'H7'}
                                   onChange={(e) =>
                                     updateOverride(it.intent_id, {
-                                      tolerance_config: { ...tolCfg, mode: 'ISO_FIT', fit_class: e.target.value.trim() },
+                                      tolerance_config: { ...tolCfg, mode: 'FIT', fit_class: e.target.value.trim() },
                                     })
                                   }
                                   style={{ width: 62, background: '#262626', border: '1px solid #404040', borderRadius: 3, color: '#f5f5f5', fontSize: 11, padding: '2px 5px' }}
@@ -5976,8 +9965,136 @@ export function V3AagWorkbenchPanel({
                         )}
                       </div>
                     );
-                  })
-                )}
+                  };
+
+                  if (isLoadingAnalysis) {
+                    return (
+                      <div style={{ padding: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, color: '#a3a3a3', fontSize: 12 }}>
+                        <Loader2 size={16} className="animate-spin" color="#2563eb" />
+                        <span>正在執行 V3 B-Rep AAG 幾何拓樸特徵提取...</span>
+                      </div>
+                    );
+                  }
+                  if (filteredIntents.length === 0) {
+                    return (
+                      <div style={{ padding: 24, textAlign: 'center', color: '#737373', fontSize: 12 }}>
+                        沒有符合條件的特徵；可切換「自由點面量測」直接在 3D 模型上點選任意面。
+                      </div>
+                    );
+                  }
+                  if (!isTierFoldingActive) {
+                    return filteredIntents.map(renderIntentCard);
+                  }
+
+                  return (
+                    <>
+                      {/* Tier 1: Always Expanded Selected Features (Stable baseline grouping) */}
+                      {(selectedFiltered.length > 0 || selectedIntentIds.size > 0 || isTierGroupingDirty) && (
+                        <>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 6,
+                              padding: '3px 6px',
+                              background: '#172554',
+                              border: '1px solid #1d4ed8',
+                              borderRadius: 3,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color: '#bfdbfe',
+                            }}
+                          >
+                            <span>已選特徵 ({selectedIntentIds.size})</span>
+                            {isTierGroupingDirty && (
+                              <button
+                                type="button"
+                                onClick={() => setTierGroupBaselineIds(new Set(selectedIntentIds))}
+                                title="依目前勾選狀態重新歸類已選與候選清單"
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                  padding: '2px 7px',
+                                  background: '#2563eb',
+                                  border: '1px solid #3b82f6',
+                                  borderRadius: 3,
+                                  color: '#ffffff',
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                <RefreshCw size={10} />
+                                <span>重新整理分組</span>
+                              </button>
+                            )}
+                          </div>
+                          {selectedFiltered.map(renderIntentCard)}
+                        </>
+                      )}
+
+                      {/* Tier 2: Always Expanded Top-25 Core Candidates */}
+                      {coreUnselected.length > 0 && (
+                        <>
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '3px 6px',
+                              background: '#1e293b',
+                              border: '1px solid #334155',
+                              borderRadius: 3,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color: '#cbd5e1',
+                              marginTop: selectedFiltered.length > 0 ? 4 : 0,
+                            }}
+                          >
+                            <span>建議核心候選 ({coreUnselected.length})</span>
+                          </div>
+                          {coreUnselected.map(renderIntentCard)}
+                        </>
+                      )}
+
+                      {/* Tier 3: Collapsed by Default Extra Low-Priority Candidates */}
+                      {extraUnselected.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setShowTier3Extra((v) => !v)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 5,
+                              width: '100%',
+                              padding: '6px 10px',
+                              marginTop: 4,
+                              background: '#171717',
+                              border: '1px solid #334155',
+                              borderRadius: 4,
+                              color: '#93c5fd',
+                              fontSize: 11,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {showTier3Extra ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            <span>
+                              {showTier3Extra
+                                ? `收合更多候選特徵 (${extraUnselected.length})`
+                                : `顯示更多候選特徵 (+${extraUnselected.length})`}
+                            </span>
+                          </button>
+                          {showTier3Extra && extraUnselected.map(renderIntentCard)}
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             </div>
 

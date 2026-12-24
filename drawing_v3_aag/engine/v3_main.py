@@ -5146,7 +5146,9 @@ class V3EngineService:
             ):
                 cpk_sym_raw = cpk_mkr_raw
             cpk_sym: str | None = cpk_sym_raw or None
-            is_crit_cpk = bool(c.get("is_critical_cpk") or bool(cpk_sym))
+            _sym_is_cpk_hex = bool(cpk_sym and cpk_sym.startswith("<") and cpk_sym.endswith(">"))
+            _sym_is_fai_cir = bool(cpk_sym and cpk_sym.startswith(("(", "（")) and cpk_sym.endswith((")", "）")))
+            is_crit_cpk = bool(_sym_is_cpk_hex or (bool(c.get("is_critical_cpk")) and not _sym_is_fai_cir))
 
             # GAP-03 + V5-M4 Gate 4: Strict View Ownership — lock GT view whenever it is in recommended_views!
             if cube_so3_active:
@@ -6405,6 +6407,11 @@ class V3EngineService:
         thermal_zone_override: dict[str, Any] | None = None,
         show_datum_symbols: bool = True,
         show_overlay_circles: bool = True,
+        balloon_mode: str = "all_sequential",
+        balloon_color_scheme: str = "dual",
+        balloon_numbering_mode: str = "dual",
+        show_bom_balloons: bool = False,
+        include_iso: bool | None = None,
     ) -> dict[str, Any]:
         enriched_analysis = self.load_and_analyse(
             step_path, profile_id=profile_id, customer_id=customer_id
@@ -6736,6 +6743,11 @@ class V3EngineService:
             ("stepped_section_spec", eff_stepped_spec),
             ("auxiliary_views", eff_aux_views),
             ("gt_has_detail", eff_gt_has_detail),
+            ("balloon_mode", balloon_mode),
+            ("balloon_color_scheme", balloon_color_scheme),
+            ("balloon_numbering_mode", balloon_numbering_mode),
+            ("show_bom_balloons", show_bom_balloons),
+            ("include_iso", include_iso),
         ):
             if _kw_val is not None and (_kw_name in _sig_params or _has_var_kw):
                 render_kwargs[_kw_name] = _kw_val
@@ -6797,8 +6809,8 @@ class V3EngineService:
                 if not intent:
                     continue
                 tol_cfg = sel.get("tolerance_config")
-                # Save Learn-by-Demonstration topological rule whenever the user picked custom faces!
-                if intent.get("source_layer") in ("USER_FACE_PICK", "DEMONSTRATED_RULE"):
+                # Save Learn-by-Demonstration topological rule whenever the user picked custom faces or 2D edges!
+                if intent.get("source_layer") in ("USER_FACE_PICK", "USER_2D_PICK", "DEMONSTRATED_RULE"):
                     valid_fids = [fid for fid in (intent.get("face_ids") or []) if fid in aag.faces][:2]
                     if valid_fids:
                         face_sigs = [compute_face_signature(aag, fid) for fid in valid_fids]
@@ -6864,6 +6876,11 @@ class V3EngineService:
         view_alignment_plan: dict[str, Any] | None = None,
         thermal_zone_override: dict[str, Any] | None = None,
         reference_drawing_file: str | None = None,
+        balloon_mode: str | None = None,
+        balloon_color_scheme: str | None = None,
+        balloon_numbering_mode: str | None = None,
+        show_bom_balloons: bool | None = None,
+        include_iso: bool | None = None,
     ) -> dict[str, Any]:
         """Explicit engineer save to chosen target DB with Latest-Only Upsert (never stacks duplicates)."""
         from .personalization_store import compute_canonical_part_key
@@ -6961,6 +6978,11 @@ class V3EngineService:
             "thermal_zone_override": dict(thermal_zone_override) if isinstance(thermal_zone_override, dict) else None,
             "reference_drawing_file": str(reference_drawing_file).strip() if reference_drawing_file else None,
             "part_max_extent_mm": round(part_max_extent_mm, 3) if part_max_extent_mm > 0 else None,
+            "balloon_mode": str(balloon_mode).strip().lower() if balloon_mode else None,
+            "balloon_color_scheme": str(balloon_color_scheme).strip().lower() if balloon_color_scheme else None,
+            "balloon_numbering_mode": str(balloon_numbering_mode).strip().lower() if balloon_numbering_mode else None,
+            "show_bom_balloons": bool(show_bom_balloons) if show_bom_balloons is not None else None,
+            "include_iso": bool(include_iso) if include_iso is not None else None,
         }
 
         snap = self.store.save_drawing_snapshot(
@@ -6996,7 +7018,7 @@ class V3EngineService:
             if not intent:
                 continue
             tol_cfg = sel.get("tolerance_config")
-            if tdb in ("personal", "customer") and intent.get("source_layer") in ("USER_FACE_PICK", "DEMONSTRATED_RULE"):
+            if tdb in ("personal", "customer") and intent.get("source_layer") in ("USER_FACE_PICK", "USER_2D_PICK", "DEMONSTRATED_RULE"):
                 valid_fids = [fid for fid in (intent.get("face_ids") or []) if fid in aag.faces][:2]
                 if valid_fids:
                     face_sigs = [compute_face_signature(aag, fid) for fid in valid_fids]

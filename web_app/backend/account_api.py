@@ -22,8 +22,10 @@ from web_app.backend.identity_store import (
     canonical_company_email,
 )
 from web_app.backend.admin_log_service import (
+    build_telemetry_csv,
     get_operation_log,
     get_operation_reproduction,
+    get_telemetry_summary,
     list_operation_logs,
 )
 from web_app.backend.presence_service import presence_service
@@ -143,7 +145,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         if not path.startswith("/api/"):
             return
-        if path == "/api/presence/heartbeat" and status < 400:
+        if path in {"/api/presence/heartbeat", "/api/v3/telemetry/e2e"} and status < 400:
             return
         if not (request.method in {"POST", "PUT", "PATCH", "DELETE"}
                 or status >= 400 or "/download" in path or path.startswith("/api/files/")):
@@ -209,12 +211,30 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
                     action = "FILE_DOWNLOAD"
                 else:
                     action = "API_OPERATION"
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         details = {
             **metadata,
             "status_code": status,
             "result": "SUCCESS" if status < 400 else "FAILURE",
-            "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+            "duration_ms": elapsed_ms,
         }
+        if action == "FILE_DOWNLOAD":
+            details["queue_wait_ms"] = 0.0
+            details["total_server_ms"] = elapsed_ms
+            details["status"] = "completed" if status < 400 else "failed"
+            if path.startswith("/api/files/"):
+                segments = [seg for seg in path[len("/api/files/"):].split("/") if seg]
+                if segments:
+                    details["model_id"] = segments[0]
+                    details["file_name"] = segments[-1]
+                    if "." in segments[-1]:
+                        details["file_ext"] = "." + segments[-1].rsplit(".", 1)[-1].lower()
+                if "_v3_renders" in segments:
+                    idx = segments.index("_v3_renders")
+                    if idx + 1 < len(segments):
+                        details["render_id"] = segments[idx + 1]
+            if status >= 400:
+                details["error_or_abort_reason"] = f"HTTP {status}"
         attempted = getattr(request.state, "login_identifier", None)
         if attempted:
             details["attempted_identifier"] = attempted
@@ -974,6 +994,33 @@ def admin_delete_company_email_domain(
 @router.get("/admin/audit-events")
 def admin_audit_events(limit: int = 200, admin: CurrentUser = Depends(require_admin)):
     return {"status": "ok", "events": store.list_audit_events(limit)}
+
+
+@router.get("/admin/telemetry/summary")
+def admin_telemetry_summary(
+    days: int = 7,
+    admin: CurrentUser = Depends(require_admin),
+):
+    bounded_days = max(1, min(int(days), 365))
+    return get_telemetry_summary(store, days=bounded_days)
+
+
+@router.get("/admin/telemetry/export.csv")
+def admin_telemetry_export_csv(
+    days: int = 7,
+    admin: CurrentUser = Depends(require_admin),
+):
+    bounded_days = max(1, min(int(days), 365))
+    csv_content = build_telemetry_csv(store, days=bounded_days)
+    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    return Response(
+        content=csv_content.encode("utf-8"),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="drawbridge-telemetry-{bounded_days}d-{timestamp}.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/admin/system-api-graph")

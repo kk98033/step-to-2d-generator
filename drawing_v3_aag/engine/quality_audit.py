@@ -227,10 +227,11 @@ def _segment_to_box_dist(
 
 
 def _is_visible_layer(layer_name: Any) -> bool:
-    """Recognize primary ``VISIBLE`` and multi-solid ``VISIBLE_SOLID_*`` layers as visible part geometry."""
+    """Recognize primary ``VISIBLE``, ``VISIBLE_BLIND_HOLE``, and multi-solid ``VISIBLE_SOLID_*`` layers as visible part geometry."""
     lu = str(layer_name or "").upper()
     return (
         lu == "VISIBLE"
+        or lu == "VISIBLE_BLIND_HOLE"
         or lu.startswith("VISIBLE_SOLID_")
         or lu.startswith("SECTION_SOLID_")
         or lu == "REF_OVERLAY"
@@ -839,11 +840,13 @@ def audit_v3_dxf(
             **meta,
         })
 
-    # H2-6: Collect ALL standalone annotations (RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL, CUTLINE) into all_annotation_boxes!
+    # H2-6 + V5.9.1: Collect ALL standalone annotations (RADIUS_CHAMFER, CALLOUT, CPK_SYMBOL, FAI_BALLOON, BOM_BALLOON, CUTLINE) into all_annotation_boxes!
     radius_chamfer_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
     callout_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
     cpk_balloon_entries: list[tuple[str, tuple[float, float, float, float], str]] = []
-    cpk_texts_raw: list[tuple[str, tuple[float, float, float, float], str]] = []
+    cpk_texts_raw: list[tuple[str, tuple[float, float, float, float], str, str]] = []
+    bom_balloon_entries: list[tuple[str, tuple[float, float, float, float]]] = []
+    bom_texts_raw: list[tuple[str, tuple[float, float, float, float], str]] = []
 
     for e in msp:
         et = e.dxftype()
@@ -861,26 +864,38 @@ def audit_v3_dxf(
             elif lyr_u in ("CALLOUT", "CALLOUT_THROUGH", "CALLOUT_BLIND"):
                 all_annotation_boxes.append((e.dxf.handle, tb, "CALLOUT", vn_t, txt_p, e.dxf.handle))
                 callout_boxes.append((e.dxf.handle, tb))
-            elif lyr_u == "CPK_SYMBOL":
-                cpk_texts_raw.append((e.dxf.handle, tb, txt_p))
+            elif lyr_u in ("CPK_SYMBOL", "FAI_BALLOON"):
+                cpk_texts_raw.append((e.dxf.handle, tb, txt_p, lyr_u))
+            elif lyr_u == "BOM_BALLOON":
+                bom_texts_raw.append((e.dxf.handle, tb, txt_p))
             elif lyr_u == "CUTLINE":
                 all_annotation_boxes.append((e.dxf.handle, tb, "CUTLINE", vn_t, txt_p, e.dxf.handle))
-        elif lyr_u == "CPK_SYMBOL" and et in ("LWPOLYLINE", "CIRCLE"):
+        elif lyr_u in ("CPK_SYMBOL", "FAI_BALLOON") and et in ("LWPOLYLINE", "CIRCLE"):
             try:
                 ext_c = bbox.extents([e])
                 if ext_c.has_data:
                     cb = (float(ext_c.extmin.x), float(ext_c.extmin.y), float(ext_c.extmax.x), float(ext_c.extmax.y))
-                    cpk_balloon_entries.append((e.dxf.handle, cb, ""))
+                    cpk_balloon_entries.append((e.dxf.handle, cb, lyr_u))
+            except Exception:
+                pass
+        elif lyr_u == "BOM_BALLOON" and et == "CIRCLE":
+            try:
+                # Ignore tiny BOM anchor dot circles sitting on part body (r <= 1.0 * inv_s)
+                if float(getattr(e.dxf, "radius", 0.0) or 0.0) >= 1.2 * inv_s:
+                    ext_b = bbox.extents([e])
+                    if ext_b.has_data:
+                        bb_m = (float(ext_b.extmin.x), float(ext_b.extmin.y), float(ext_b.extmax.x), float(ext_b.extmax.y))
+                        bom_balloon_entries.append((e.dxf.handle, bb_m))
             except Exception:
                 pass
 
-    # Merge inner CPK_SYMBOL texts with their enclosing CPK balloon polygon/circle so they form 1 atomic CPK box
+    # Merge inner CPK_SYMBOL / FAI_BALLOON texts with their enclosing balloon polygon/circle into 1 atomic box
     merged_cpk_text_handles: set[str] = set()
     cpk_boxes_all: list[tuple[str, tuple[float, float, float, float], str]] = []
-    for bh, bb, _ in cpk_balloon_entries:
+    for bh, bb, b_lyr in cpk_balloon_entries:
         merged_box = bb
         lbl_parts: list[str] = []
-        for th, tb, tp in cpk_texts_raw:
+        for th, tb, tp, _t_lyr in cpk_texts_raw:
             tcx, tcy = 0.5 * (tb[0] + tb[2]), 0.5 * (tb[1] + tb[3])
             if bb[0] - 0.5 <= tcx <= bb[2] + 0.5 and bb[1] - 0.5 <= tcy <= bb[3] + 0.5:
                 merged_cpk_text_handles.add(th)
@@ -893,14 +908,40 @@ def audit_v3_dxf(
                 if tp:
                     lbl_parts.append(tp)
         vn_c = _infer_view_for_box(merged_box)
-        lbl_c = "".join(lbl_parts) or "CPK"
-        all_annotation_boxes.append((bh, merged_box, "CPK_SYMBOL", vn_c, lbl_c, bh))
+        kind_c = "FAI_BALLOON" if b_lyr == "FAI_BALLOON" else "CPK_SYMBOL"
+        lbl_c = "".join(lbl_parts) or ("FAI" if kind_c == "FAI_BALLOON" else "CPK")
+        all_annotation_boxes.append((bh, merged_box, kind_c, vn_c, lbl_c, bh))
         cpk_boxes_all.append((bh, merged_box, vn_c))
-    for th, tb, tp in cpk_texts_raw:
+    for th, tb, tp, t_lyr in cpk_texts_raw:
         if th not in merged_cpk_text_handles:
             vn_c = _infer_view_for_box(tb)
-            all_annotation_boxes.append((th, tb, "CPK_SYMBOL", vn_c, tp or "CPK", th))
+            kind_c = "FAI_BALLOON" if t_lyr == "FAI_BALLOON" else "CPK_SYMBOL"
+            all_annotation_boxes.append((th, tb, kind_c, vn_c, tp or kind_c, th))
             cpk_boxes_all.append((th, tb, vn_c))
+
+    # Merge BOM_BALLOON item texts with their enclosing outer BOM circle (outside part body)
+    merged_bom_text_handles: set[str] = set()
+    for bh, bb in bom_balloon_entries:
+        merged_box = bb
+        lbl_parts = []
+        for th, tb, tp in bom_texts_raw:
+            tcx, tcy = 0.5 * (tb[0] + tb[2]), 0.5 * (tb[1] + tb[3])
+            if bb[0] - 0.5 <= tcx <= bb[2] + 0.5 and bb[1] - 0.5 <= tcy <= bb[3] + 0.5:
+                merged_bom_text_handles.add(th)
+                merged_box = (
+                    min(merged_box[0], tb[0]),
+                    min(merged_box[1], tb[1]),
+                    max(merged_box[2], tb[2]),
+                    max(merged_box[3], tb[3]),
+                )
+                if tp:
+                    lbl_parts.append(tp)
+        vn_b = _infer_view_for_box(merged_box)
+        all_annotation_boxes.append((bh, merged_box, "BOM_BALLOON", vn_b, "".join(lbl_parts) or "BOM", bh))
+    for th, tb, tp in bom_texts_raw:
+        if th not in merged_bom_text_handles:
+            vn_b = _infer_view_for_box(tb)
+            all_annotation_boxes.append((th, tb, "BOM_BALLOON", vn_b, tp or "BOM", th))
 
     # Classify standalone DIM & CALLOUT lines into shoulders vs landings vs leaders, and add to all_leader_segments
     max_shoulder_len_mm = 0.0
@@ -1123,7 +1164,7 @@ def audit_v3_dxf(
 
         for aid, abox, akind, vn_a, tp_a, _oid in all_annotation_boxes:
             is_detail_lbl = (akind == "CUTLINE" and "DETAIL" in str(tp_a or "").upper())
-            if akind not in ("DIM", "RADIUS_CHAMFER", "CALLOUT", "CPK_SYMBOL") and not is_detail_lbl:
+            if akind not in ("DIM", "RADIUS_CHAMFER", "CALLOUT", "CPK_SYMBOL", "FAI_BALLOON", "BOM_BALLOON") and not is_detail_lbl:
                 continue
             for vn_p, pb_p in view_part_bboxes.items():
                 if _box_inside_part_body(abox, pb_p):

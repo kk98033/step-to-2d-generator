@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, type ThreeEvent, useThree } from '@react-three/fiber';
-import { OrbitControls } from '@react-three/drei';
+import { Line, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { Ban, Crosshair, Flame, Layers, Maximize2, MousePointerClick, Paintbrush, Ruler } from 'lucide-react';
+import { Ban, Crosshair, Filter, Flame, Layers, Maximize2, MousePointerClick, Paintbrush, Ruler } from 'lucide-react';
 import type {
   V3DimensionIntent,
   V3FaceIndexedMesh,
+  V3FaceRange,
   V3HeatpipeThermalZones,
   V3SurfaceZoneItem,
 } from './v3AagApi';
@@ -15,10 +16,13 @@ interface Props {
   intents: V3DimensionIntent[];
   selectedIntentIds: Set<string>;
   hoveredIntentId: string | null;
+  focusedIntentId?: string | null;
+  focusedRelatedIds?: Set<string>;
   categoryFilter: string;
   interactionMode: 'feature' | 'face_pick';
   pickedFaceIds: string[];
   livePickedPreview: V3DimensionIntent[];
+  externalHighlightFaceIds?: Set<string>;
   surfaceZones?: V3SurfaceZoneItem[];
   hoveredZoneId?: string | null;
   heatpipeThermalZones?: V3HeatpipeThermalZones | null;
@@ -27,7 +31,9 @@ interface Props {
   onChangeCategory: (cat: string) => void;
   onHoverIntent: (id: string | null) => void;
   onToggleIntent: (id: string) => void;
+  onFocusIntents?: (intentIds: string[], sourceFaceId?: string) => void;
   onTogglePickFace: (faceId: string) => void;
+  onShiftClickFace?: (faceId: string) => void;
   onAddPreviewIntent: (intent: V3DimensionIntent) => void;
   onConfirmMeasureFaces: () => void;
   onClearPickedFaces: () => void;
@@ -97,7 +103,9 @@ function CameraController({
 function SolidFaceMesh({
   mesh,
   highlightedFaceIds,
+  focusedFaceIds,
   pickedFaceIds,
+  externalHighlightFaceIds,
   hoveredFaceId,
   zoneFaceColorMap,
   hoveredZoneFaceIds,
@@ -107,13 +115,15 @@ function SolidFaceMesh({
 }: {
   mesh: V3FaceIndexedMesh;
   highlightedFaceIds: Set<string>;
+  focusedFaceIds?: Set<string>;
   pickedFaceIds: Set<string>;
+  externalHighlightFaceIds?: Set<string>;
   hoveredFaceId: string | null;
   zoneFaceColorMap: Map<string, [number, number, number]>;
   hoveredZoneFaceIds: Set<string>;
   showSurfaceZoneColors: boolean;
   onHoverFace: (fid: string | null) => void;
-  onClickFace: (fid: string) => void;
+  onClickFace: (fid: string, shiftKey: boolean) => void;
 }) {
   const center = useMemo(() => new THREE.Vector3(...mesh.center), [mesh.center]);
 
@@ -159,6 +169,8 @@ function SolidFaceMesh({
         cr = 0.06; cg = 0.73; cb = 0.85;
       } else if (hoveredFaceId === r.face_id || hoveredZoneFaceIds.has(r.face_id)) {
         cr = 0.98; cg = 0.75; cb = 0.14;
+      } else if (focusedFaceIds?.has(r.face_id) || externalHighlightFaceIds?.has(r.face_id)) {
+        cr = 0.96; cg = 0.62; cb = 0.04;
       } else if (showSurfaceZoneColors && zoneFaceColorMap.has(r.face_id)) {
         const zc = zoneFaceColorMap.get(r.face_id)!;
         cr = zc[0]; cg = zc[1]; cb = zc[2];
@@ -175,7 +187,7 @@ function SolidFaceMesh({
       }
     }
     colorAttr.needsUpdate = true;
-  }, [geometry, mesh.face_ranges, highlightedFaceIds, pickedFaceIds, hoveredFaceId, zoneFaceColorMap, hoveredZoneFaceIds, showSurfaceZoneColors]);
+  }, [geometry, mesh.face_ranges, highlightedFaceIds, focusedFaceIds, pickedFaceIds, externalHighlightFaceIds, hoveredFaceId, zoneFaceColorMap, hoveredZoneFaceIds, showSurfaceZoneColors]);
 
   const handleMove = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
@@ -187,7 +199,7 @@ function SolidFaceMesh({
   const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
     if (typeof e.faceIndex === 'number' && triToFace[e.faceIndex]) {
-      onClickFace(triToFace[e.faceIndex]);
+      onClickFace(triToFace[e.faceIndex], Boolean(e.shiftKey || e.nativeEvent?.shiftKey));
     }
   };
 
@@ -216,24 +228,36 @@ function FeatureOverlays({
   intents,
   selectedIntentIds,
   hoveredIntentId,
+  focusedIntentId,
+  focusedRelatedIds,
   categoryFilter,
   onHoverIntent,
   onToggleIntent,
+  onFocusIntents,
 }: {
   mesh: V3FaceIndexedMesh;
   intents: V3DimensionIntent[];
   selectedIntentIds: Set<string>;
   hoveredIntentId: string | null;
+  focusedIntentId?: string | null;
+  focusedRelatedIds?: Set<string>;
   categoryFilter: string;
   onHoverIntent: (id: string | null) => void;
   onToggleIntent: (id: string) => void;
+  onFocusIntents?: (intentIds: string[], sourceFaceId?: string) => void;
 }) {
   const center = useMemo(() => new THREE.Vector3(...mesh.center), [mesh.center]);
   const radiusScale = Math.max(mesh.diagonal * 0.008, 0.12);
 
   const visibleIntents = useMemo(() => {
     return intents.filter((it) => {
-      if (it.intent_id === hoveredIntentId) return true;
+      if (
+        it.intent_id === hoveredIntentId ||
+        it.intent_id === focusedIntentId ||
+        focusedRelatedIds?.has(it.intent_id)
+      ) {
+        return true;
+      }
       if (categoryFilter === 'all') return selectedIntentIds.has(it.intent_id);
       if (categoryFilter === 'chamfer') return it.category === 'chamfer' || it.category === 'fillet';
       if (categoryFilter === 'datum_ring') {
@@ -246,15 +270,34 @@ function FeatureOverlays({
       }
       return it.category === categoryFilter;
     });
-  }, [intents, hoveredIntentId, selectedIntentIds, categoryFilter]);
+  }, [intents, hoveredIntentId, focusedIntentId, focusedRelatedIds, selectedIntentIds, categoryFilter]);
+
+  const handleOverlayClick = (intentId: string) => {
+    if (onFocusIntents) {
+      onFocusIntents([intentId]);
+    } else {
+      onToggleIntent(intentId);
+    }
+  };
 
   return (
     <group>
       {visibleIntents.map((it) => {
         const dg = (it.display_geometry || {}) as Record<string, any>;
+        const isFocused = it.intent_id === focusedIntentId;
+        const isRelated = !isFocused && Boolean(focusedRelatedIds?.has(it.intent_id));
         const isHov = it.intent_id === hoveredIntentId;
         const isSel = selectedIntentIds.has(it.intent_id);
-        const color = isHov ? '#fbbf24' : isSel ? '#2563eb' : '#10b981';
+        const color = isFocused
+          ? '#f59e0b'
+          : isHov
+            ? '#fbbf24'
+            : isRelated
+              ? '#d97706'
+              : isSel
+                ? '#2563eb'
+                : '#10b981';
+        const isEmphasized = isFocused || isHov;
 
         const pStart = Array.isArray(dg.start) ? dg.start : Array.isArray(dg.p1) ? dg.p1 : null;
         const pEnd = Array.isArray(dg.end) ? dg.end : Array.isArray(dg.p2) ? dg.p2 : null;
@@ -266,7 +309,7 @@ function FeatureOverlays({
           if (len < 1e-4) return null;
           const mid = s.clone().add(e).multiplyScalar(0.5);
           const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
-          const r = radiusScale * (isHov ? 1.5 : 0.9);
+          const r = radiusScale * (isEmphasized ? 1.55 : isRelated ? 1.2 : 0.9);
           return (
             <mesh
               key={it.intent_id}
@@ -274,10 +317,10 @@ function FeatureOverlays({
               quaternion={q}
               onPointerOver={(ev) => { ev.stopPropagation(); onHoverIntent(it.intent_id); }}
               onPointerOut={() => onHoverIntent(null)}
-              onClick={(ev) => { ev.stopPropagation(); onToggleIntent(it.intent_id); }}
+              onClick={(ev) => { ev.stopPropagation(); handleOverlayClick(it.intent_id); }}
             >
               <cylinderGeometry args={[r, r, len, 12]} />
-              <meshBasicMaterial color={color} transparent opacity={isHov ? 0.95 : 0.72} depthTest={false} />
+              <meshBasicMaterial color={color} transparent opacity={isEmphasized ? 0.96 : 0.74} depthTest={false} />
             </mesh>
           );
         }
@@ -286,7 +329,7 @@ function FeatureOverlays({
           const cPos = new THREE.Vector3(dg.center[0], dg.center[1], dg.center[2]).sub(center);
           const axVec = new THREE.Vector3(dg.axis[0], dg.axis[1], dg.axis[2]).normalize();
           const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), axVec);
-          const tubeR = radiusScale * (isHov ? 1.4 : 0.85);
+          const tubeR = radiusScale * (isEmphasized ? 1.45 : isRelated ? 1.15 : 0.85);
           return (
             <mesh
               key={it.intent_id}
@@ -294,10 +337,10 @@ function FeatureOverlays({
               quaternion={q}
               onPointerOver={(ev) => { ev.stopPropagation(); onHoverIntent(it.intent_id); }}
               onPointerOut={() => onHoverIntent(null)}
-              onClick={(ev) => { ev.stopPropagation(); onToggleIntent(it.intent_id); }}
+              onClick={(ev) => { ev.stopPropagation(); handleOverlayClick(it.intent_id); }}
             >
               <torusGeometry args={[dg.radius, tubeR, 12, 48]} />
-              <meshBasicMaterial color={color} transparent opacity={isHov ? 0.95 : 0.8} depthTest={false} />
+              <meshBasicMaterial color={color} transparent opacity={isEmphasized ? 0.96 : 0.8} depthTest={false} />
             </mesh>
           );
         }
@@ -311,10 +354,10 @@ function FeatureOverlays({
                   position={[pt[0] - center.x, pt[1] - center.y, pt[2] - center.z]}
                   onPointerOver={(ev) => { ev.stopPropagation(); onHoverIntent(it.intent_id); }}
                   onPointerOut={() => onHoverIntent(null)}
-                  onClick={(ev) => { ev.stopPropagation(); onToggleIntent(it.intent_id); }}
+                  onClick={(ev) => { ev.stopPropagation(); handleOverlayClick(it.intent_id); }}
                 >
-                  <sphereGeometry args={[radiusScale * 2.2, 14, 14]} />
-                  <meshBasicMaterial color={color} transparent opacity={0.85} depthTest={false} />
+                  <sphereGeometry args={[radiusScale * (isEmphasized ? 2.7 : 2.2), 14, 14]} />
+                  <meshBasicMaterial color={color} transparent opacity={isEmphasized ? 0.98 : 0.85} depthTest={false} />
                 </mesh>
               ))}
             </group>
@@ -380,15 +423,57 @@ function HeatpipeThermalOverlays3D({
   );
 }
 
+function LiveMeasurePreview3D({
+  p1,
+  p2,
+  diagonal,
+}: {
+  p1: [number, number, number];
+  p2: [number, number, number];
+  diagonal: number;
+}) {
+  const endpointRadius = Math.max(diagonal * 0.011, 0.28);
+  const dashSize = Math.max(diagonal * 0.025, 0.8);
+  const gapSize = Math.max(diagonal * 0.015, 0.5);
+
+  return (
+    <group>
+      <Line
+        points={[p1, p2]}
+        color="#38bdf8"
+        lineWidth={2}
+        dashed
+        dashSize={dashSize}
+        gapSize={gapSize}
+        depthTest={false}
+        transparent
+        opacity={0.95}
+        renderOrder={999}
+      />
+      <mesh position={p1} renderOrder={1000}>
+        <sphereGeometry args={[endpointRadius, 14, 14]} />
+        <meshBasicMaterial color="#38bdf8" depthTest={false} />
+      </mesh>
+      <mesh position={p2} renderOrder={1000}>
+        <sphereGeometry args={[endpointRadius, 14, 14]} />
+        <meshBasicMaterial color="#38bdf8" depthTest={false} />
+      </mesh>
+    </group>
+  );
+}
+
 export function V3Viewport3D({
   mesh,
   intents,
   selectedIntentIds,
   hoveredIntentId,
+  focusedIntentId = null,
+  focusedRelatedIds,
   categoryFilter,
   interactionMode,
   pickedFaceIds,
   livePickedPreview,
+  externalHighlightFaceIds,
   surfaceZones = [],
   hoveredZoneId = null,
   heatpipeThermalZones = null,
@@ -397,7 +482,9 @@ export function V3Viewport3D({
   onChangeCategory,
   onHoverIntent,
   onToggleIntent,
+  onFocusIntents,
   onTogglePickFace,
+  onShiftClickFace,
   onAddPreviewIntent,
   onConfirmMeasureFaces,
   onClearPickedFaces,
@@ -407,6 +494,49 @@ export function V3Viewport3D({
   const [presetTick, setPresetTick] = useState(0);
   const [hoveredFaceId, setHoveredFaceId] = useState<string | null>(null);
   const [showSurfaceZoneColors, setShowSurfaceZoneColors] = useState(true);
+  const [planeCylinderLock, setPlaneCylinderLock] = useState(true);
+  const [skippedFilletHint, setSkippedFilletHint] = useState<string | null>(null);
+
+  const faceRangeMap = useMemo(() => {
+    const map = new Map<string, V3FaceRange>();
+    if (mesh) {
+      for (const r of mesh.face_ranges) {
+        map.set(r.face_id, r);
+      }
+    }
+    return map;
+  }, [mesh]);
+
+  const hasSurfTypeMeta = useMemo(() => {
+    if (!mesh) return false;
+    return mesh.face_ranges.some((r) => Boolean(r.surf_type || r.surface_type));
+  }, [mesh]);
+
+  useEffect(() => {
+    if (interactionMode !== 'face_pick' || !planeCylinderLock) {
+      setSkippedFilletHint(null);
+    }
+  }, [interactionMode, planeCylinderLock]);
+
+  const isFaceBlockedByLock = (fr: V3FaceRange | undefined): boolean => {
+    if (interactionMode !== 'face_pick' || !planeCylinderLock || !hasSurfTypeMeta || !fr) {
+      return false;
+    }
+    const surfType = String(fr.surf_type ?? fr.surface_type ?? '').toUpperCase();
+    if (surfType && surfType !== 'PLANE' && surfType !== 'CYLINDER') {
+      return true;
+    }
+    if (
+      surfType === 'CYLINDER' &&
+      typeof fr.radius === 'number' &&
+      fr.radius <= 1.2 &&
+      typeof fr.area === 'number' &&
+      fr.area < 4.0
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   const { zoneFaceColorMap, zoneFaceLabelMap, hoveredZoneFaceIds } = useMemo(() => {
     const colorMap = new Map<string, [number, number, number]>();
@@ -448,35 +578,113 @@ export function V3Viewport3D({
     return set;
   }, [intents, hoveredIntentId, selectedIntentIds]);
 
+  const focusedFaceIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!focusedIntentId && (!focusedRelatedIds || focusedRelatedIds.size === 0)) {
+      return set;
+    }
+    for (const it of intents) {
+      if (it.intent_id === focusedIntentId || focusedRelatedIds?.has(it.intent_id)) {
+        for (const fid of it.face_ids || []) set.add(fid);
+      }
+    }
+    return set;
+  }, [intents, focusedIntentId, focusedRelatedIds]);
+
   const pickedSet = useMemo(() => new Set(pickedFaceIds), [pickedFaceIds]);
 
   const handleFaceHover = (fid: string | null) => {
-    setHoveredFaceId(fid);
-    if (interactionMode === 'feature') {
-      if (fid) {
-        const matches = faceToIntents.get(fid);
-        onHoverIntent(matches && matches.length > 0 ? matches[0] : null);
-      } else {
-        onHoverIntent(null);
+    if (interactionMode === 'face_pick') {
+      if (!fid) {
+        setHoveredFaceId(null);
+        setSkippedFilletHint(null);
+        return;
       }
+      const fr = faceRangeMap.get(fid);
+      if (isFaceBlockedByLock(fr)) {
+        setHoveredFaceId(null);
+        setSkippedFilletHint('已略過圓角／自由曲面（可關閉濾鏡選取）');
+        return;
+      }
+      setSkippedFilletHint(null);
+      setHoveredFaceId(fid);
+      return;
+    }
+    setSkippedFilletHint(null);
+    setHoveredFaceId(fid);
+    if (fid) {
+      const matches = faceToIntents.get(fid);
+      onHoverIntent(matches && matches.length > 0 ? matches[0] : null);
+    } else {
+      onHoverIntent(null);
     }
   };
 
-  const handleFaceClick = (fid: string) => {
+  const handleFaceClick = (fid: string, shiftKey: boolean) => {
+    if (shiftKey && onShiftClickFace) {
+      onShiftClickFace(fid);
+      return;
+    }
     if (interactionMode === 'face_pick') {
+      const fr = faceRangeMap.get(fid);
+      if (isFaceBlockedByLock(fr)) {
+        setSkippedFilletHint('已略過圓角／自由曲面（可關閉濾鏡選取）');
+        return;
+      }
+      setSkippedFilletHint(null);
       onTogglePickFace(fid);
       return;
     }
     const matches = faceToIntents.get(fid);
     if (matches && matches.length > 0) {
-      onToggleIntent(matches[0]);
+      const uniqueMatches = Array.from(new Set(matches));
+      if (onFocusIntents) {
+        onFocusIntents(uniqueMatches, fid);
+      } else {
+        onToggleIntent(uniqueMatches[0]);
+      }
     }
   };
 
   const hoveredFaceInfo = useMemo(() => {
-    if (!hoveredFaceId || !mesh) return null;
-    return mesh.face_ranges.find((f) => f.face_id === hoveredFaceId) || null;
-  }, [hoveredFaceId, mesh]);
+    if (!hoveredFaceId) return null;
+    return faceRangeMap.get(hoveredFaceId) || null;
+  }, [hoveredFaceId, faceRangeMap]);
+
+  const liveMeasurePreview = useMemo(() => {
+    if (
+      !mesh ||
+      interactionMode !== 'face_pick' ||
+      pickedFaceIds.length !== 1 ||
+      !hoveredFaceId ||
+      hoveredFaceId === pickedFaceIds[0]
+    ) {
+      return null;
+    }
+    const f1 = faceRangeMap.get(pickedFaceIds[0]);
+    const f2 = faceRangeMap.get(hoveredFaceId);
+    const c1 = f1?.centroid ?? f1?.center;
+    const c2 = f2?.centroid ?? f2?.center;
+    if (!Array.isArray(c1) || c1.length < 3 || !Array.isArray(c2) || c2.length < 3) {
+      return null;
+    }
+    const dx = c2[0] - c1[0];
+    const dy = c2[1] - c1[1];
+    const dz = c2[2] - c1[2];
+    const distMm = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(distMm)) return null;
+    const p1: [number, number, number] = [
+      c1[0] - mesh.center[0],
+      c1[1] - mesh.center[1],
+      c1[2] - mesh.center[2],
+    ];
+    const p2: [number, number, number] = [
+      c2[0] - mesh.center[0],
+      c2[1] - mesh.center[1],
+      c2[2] - mesh.center[2],
+    ];
+    return { p1, p2, distMm };
+  }, [mesh, interactionMode, pickedFaceIds, hoveredFaceId, faceRangeMap]);
 
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%', background: '#111111' }}>
@@ -715,6 +923,48 @@ export function V3Viewport3D({
               </button>
             )}
           </div>
+          {hasSurfTypeMeta && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTop: '1px solid #262626', paddingTop: 5 }}>
+              <button
+                type="button"
+                onClick={() => setPlaneCylinderLock((v) => !v)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '3px 8px',
+                  background: planeCylinderLock ? '#1e3a8a' : '#262626',
+                  color: planeCylinderLock ? '#ffffff' : '#a3a3a3',
+                  border: `1px solid ${planeCylinderLock ? '#2563eb' : '#404040'}`,
+                  borderRadius: 3,
+                  cursor: 'pointer',
+                  fontSize: 11,
+                  fontWeight: 500,
+                }}
+                title="開啟時僅允許選取平面與圓柱面，自動略過小圓角與自由曲面"
+              >
+                <Filter size={11} />
+                <span>僅鎖定平面／圓柱面（忽略圓角）</span>
+                <span style={{ fontSize: 10, color: planeCylinderLock ? '#93c5fd' : '#737373' }}>
+                  {planeCylinderLock ? '開' : '關'}
+                </span>
+              </button>
+            </div>
+          )}
+          {skippedFilletHint && (
+            <div
+              style={{
+                padding: '3px 7px',
+                background: '#262112',
+                border: '1px solid #a16207',
+                borderRadius: 3,
+                color: '#fde047',
+                fontSize: 10,
+              }}
+            >
+              {skippedFilletHint}
+            </div>
+          )}
           {onAssignPickedFacesToZone && pickedFaceIds.length > 0 && (
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, borderTop: '1px solid #262626', paddingTop: 6 }}>
               <button
@@ -801,6 +1051,40 @@ export function V3Viewport3D({
         </div>
       )}
 
+      {/* Live 3D Dashed Measurement Preview Floating HUD Pill */}
+      {liveMeasurePreview && (
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 44,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 12,
+            pointerEvents: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 12px',
+            background: '#171717',
+            border: '1px solid #38bdf8',
+            borderRadius: 4,
+            fontSize: 12,
+            color: '#e5e5e5',
+            whiteSpace: 'nowrap',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.5)',
+          }}
+        >
+          <Ruler size={13} color="#38bdf8" />
+          <span>
+            即時預覽距離：≈{' '}
+            <strong style={{ color: '#38bdf8', fontFamily: 'monospace' }}>
+              {liveMeasurePreview.distMm.toFixed(2)} mm
+            </strong>
+            {' — 點擊第 2 面以量測精確特徵'}
+          </span>
+        </div>
+      )}
+
       {/* Bottom Face Telemetry Bar */}
       <div
         style={{
@@ -819,9 +1103,12 @@ export function V3Viewport3D({
         {hoveredFaceInfo ? (
           <span>
             Face <strong style={{ color: '#f5f5f5' }}>{hoveredFaceInfo.face_id}</strong> ·{' '}
-            {hoveredFaceInfo.surface_type}
+            {hoveredFaceInfo.surf_type ?? hoveredFaceInfo.surface_type}
             {hoveredFaceInfo.radius != null
               ? ` · R=${hoveredFaceInfo.radius.toFixed(2)} (Ø${(hoveredFaceInfo.radius * 2).toFixed(2)})`
+              : ''}
+            {typeof hoveredFaceInfo.area === 'number'
+              ? ` · 面積 ${hoveredFaceInfo.area.toFixed(1)} mm²`
               : ''}
             {hoveredFaceInfo.is_concave === true
               ? ' · 內凹(孔)'
@@ -833,12 +1120,19 @@ export function V3Viewport3D({
                 · 區域：{zoneFaceLabelMap.get(hoveredFaceInfo.face_id)}
               </span>
             ) : null}
+            {onShiftClickFace ? (
+              <span style={{ color: '#93c5fd', marginLeft: 6 }}>
+                · Shift+點擊曲面可過濾右側相關特徵
+              </span>
+            ) : null}
           </span>
+        ) : skippedFilletHint ? (
+          <span style={{ color: '#fde047' }}>{skippedFilletHint}</span>
         ) : (
           <span>
             {interactionMode === 'face_pick'
-              ? '點擊 1 個圓柱/倒角面量測直徑或角度，或點擊 2 個面量測間距／壁厚／中心距'
-              : '滑鼠移至 3D 實體面高亮對應 AAG 特徵，點擊切換勾選；左鍵旋轉、滾輪縮放'}
+              ? `點擊 1 個圓柱/倒角面量測直徑或角度，或點擊 2 個面量測間距／壁厚／中心距${onShiftClickFace ? '；Shift+點擊曲面可過濾右側相關特徵' : ''}`
+              : '左鍵點擊模型／特徵可於右側清單定位高亮（不直接勾選）；Shift+點擊曲面可過濾相關特徵'}
           </span>
         )}
       </div>
@@ -853,7 +1147,9 @@ export function V3Viewport3D({
           <SolidFaceMesh
             mesh={mesh}
             highlightedFaceIds={highlightedFaceIds}
+            focusedFaceIds={focusedFaceIds}
             pickedFaceIds={pickedSet}
+            externalHighlightFaceIds={externalHighlightFaceIds}
             hoveredFaceId={hoveredFaceId}
             zoneFaceColorMap={zoneFaceColorMap}
             hoveredZoneFaceIds={hoveredZoneFaceIds}
@@ -864,15 +1160,25 @@ export function V3Viewport3D({
           {showSurfaceZoneColors && (
             <HeatpipeThermalOverlays3D mesh={mesh} thermalZones={heatpipeThermalZones} />
           )}
+          {liveMeasurePreview && (
+            <LiveMeasurePreview3D
+              p1={liveMeasurePreview.p1}
+              p2={liveMeasurePreview.p2}
+              diagonal={mesh.diagonal}
+            />
+          )}
           {interactionMode === 'feature' && (
             <FeatureOverlays
               mesh={mesh}
               intents={intents}
               selectedIntentIds={selectedIntentIds}
               hoveredIntentId={hoveredIntentId}
+              focusedIntentId={focusedIntentId}
+              focusedRelatedIds={focusedRelatedIds}
               categoryFilter={categoryFilter}
               onHoverIntent={onHoverIntent}
               onToggleIntent={onToggleIntent}
+              onFocusIntents={onFocusIntents}
             />
           )}
         </Canvas>

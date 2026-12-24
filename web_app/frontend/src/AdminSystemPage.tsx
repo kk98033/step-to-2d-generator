@@ -1,7 +1,21 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
 import axios from 'axios';
-import { Activity, Cpu, HardDrive, MemoryStick, PauseCircle, PlayCircle, RefreshCw, Server, ShieldAlert } from 'lucide-react';
+import {
+  Activity,
+  Clock3,
+  Cpu,
+  Download,
+  Gauge,
+  HardDrive,
+  MemoryStick,
+  PauseCircle,
+  PlayCircle,
+  RefreshCw,
+  Server,
+  ShieldAlert,
+} from 'lucide-react';
 import { LoginPage, apiErrorMessage, buttonStyle, fieldStyle, type AuthUser } from './AccountPortal';
+import { auditActionLabels } from './AuditRequestDetails';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const panel: CSSProperties = { background: '#171717', border: '1px solid #303030', borderRadius: 6, padding: 16 };
@@ -46,6 +60,103 @@ type ResourceSample = {
   }[];
 };
 
+type TelemetryMetricStats = {
+  count: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
+  avg_ms: number | null;
+};
+
+type TelemetryActionSummary = {
+  action: string;
+  count: number;
+  error_count: number;
+  cache_hit_count: number;
+  cache_eligible_count: number;
+  cache_hit_rate: number | null;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
+  avg_ms: number | null;
+};
+
+type TelemetrySlowOperation = {
+  id: string;
+  timestamp: string;
+  user: string;
+  action: string;
+  event_type?: string;
+  operation_id?: string;
+  render_id?: string;
+  model_id?: string;
+  part_id?: string;
+  cache_hit?: boolean | null;
+  queue_wait_ms?: number | null;
+  analysis_ms?: number | null;
+  retrieval_ms?: number | null;
+  apply_ms?: number | null;
+  render_ms?: number | null;
+  total_server_ms?: number | null;
+  e2e_visible_ms?: number | null;
+  effective_ms?: number | null;
+  view_count?: number | null;
+  dimension_count?: number | null;
+  engine_version?: string;
+  status: string;
+  error_reason?: string;
+};
+
+type TelemetrySummaryPayload = {
+  status: string;
+  days: number;
+  generated_at: string;
+  total_events: number;
+  error_count: number;
+  error_rate: number;
+  cache_hit_count: number;
+  cache_eligible_count: number;
+  cache_hit_rate: number;
+  metrics: {
+    queue_wait_ms: TelemetryMetricStats;
+    analysis_ms: TelemetryMetricStats;
+    retrieval_ms: TelemetryMetricStats;
+    apply_ms: TelemetryMetricStats;
+    render_ms: TelemetryMetricStats;
+    total_server_ms: TelemetryMetricStats;
+    e2e_visible_ms: TelemetryMetricStats;
+  };
+  by_action: TelemetryActionSummary[];
+  slow_operations: TelemetrySlowOperation[];
+};
+
+const TELEMETRY_STAGE_ROWS: Array<{ key: keyof TelemetrySummaryPayload['metrics']; label: string }> = [
+  { key: 'queue_wait_ms', label: '佇列等待 (queue_wait_ms)' },
+  { key: 'analysis_ms', label: '3D 幾何分析 (analysis_ms)' },
+  { key: 'retrieval_ms', label: '參考圖檢索 (retrieval_ms)' },
+  { key: 'apply_ms', label: '參考圖套用 (apply_ms)' },
+  { key: 'render_ms', label: '2D 多視圖出圖 (render_ms)' },
+  { key: 'total_server_ms', label: '伺服器總耗時 (total_server_ms)' },
+  { key: 'e2e_visible_ms', label: '端對端畫面呈現 (e2e_visible_ms)' },
+];
+
+function formatLatencyMs(value?: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—';
+  if (value >= 1000) return `${(value / 1000).toFixed(2)} s`;
+  return `${value.toFixed(0)} ms`;
+}
+
+function formatPercent(ratio?: number | null): string {
+  if (ratio == null || !Number.isFinite(ratio)) return '—';
+  return `${(ratio * 100).toFixed(1)}%`;
+}
+
+function formatLocalTimestamp(iso?: string): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  return Number.isNaN(dt.getTime()) ? iso : dt.toLocaleString('zh-TW', { hour12: false });
+}
+
 function formatDuration(seconds: number) {
   const total = Math.max(0, Math.floor(seconds || 0));
   const days = Math.floor(total / 86400); const hours = Math.floor((total % 86400) / 3600); const minutes = Math.floor((total % 3600) / 60);
@@ -79,6 +190,11 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [resourceSamples, setResourceSamples] = useState<ResourceSample[]>([]);
+  const [telemetryDays, setTelemetryDays] = useState<number>(7);
+  const [telemetry, setTelemetry] = useState<TelemetrySummaryPayload | null>(null);
+  const [telemetryLoading, setTelemetryLoading] = useState(false);
+  const [telemetryError, setTelemetryError] = useState('');
+  const [exportingTelemetryCsv, setExportingTelemetryCsv] = useState(false);
 
   const load = async () => {
     const response = await axios.get(`${API_BASE}/api/admin/runtime`);
@@ -93,6 +209,46 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
     }
   };
 
+  const loadTelemetry = useCallback(async (days: number) => {
+    setTelemetryLoading(true);
+    setTelemetryError('');
+    try {
+      const response = await axios.get<TelemetrySummaryPayload>(
+        `${API_BASE}/api/admin/telemetry/summary?days=${encodeURIComponent(days)}`,
+      );
+      setTelemetry(response.data);
+    } catch (reasonValue) {
+      setTelemetryError(apiErrorMessage(reasonValue, '端對端效能遙測載入失敗'));
+    } finally {
+      setTelemetryLoading(false);
+    }
+  }, []);
+
+  const downloadTelemetryCsv = async () => {
+    setExportingTelemetryCsv(true);
+    setTelemetryError('');
+    try {
+      const response = await axios.get(
+        `${API_BASE}/api/admin/telemetry/export.csv?days=${encodeURIComponent(telemetryDays)}`,
+        { responseType: 'blob' },
+      );
+      const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      link.download = `drawbridge-telemetry-${telemetryDays}d-${stamp}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (reasonValue) {
+      setTelemetryError(apiErrorMessage(reasonValue, '匯出效能日誌 CSV 失敗'));
+    } finally {
+      setExportingTelemetryCsv(false);
+    }
+  };
+
   useEffect(() => {
     axios.get(`${API_BASE}/api/auth/me`).then(response => setUser(response.data.user)).catch(() => setUser(null)).finally(() => setChecking(false));
   }, []);
@@ -102,6 +258,12 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
     const timer = window.setInterval(() => load().catch(() => undefined), 2000);
     return () => window.clearInterval(timer);
   }, [user?.role]);
+  useEffect(() => {
+    if (user?.role !== 'ADMIN' || mode !== 'monitor') return;
+    loadTelemetry(telemetryDays).catch(() => undefined);
+    const timer = window.setInterval(() => loadTelemetry(telemetryDays).catch(() => undefined), 30000);
+    return () => window.clearInterval(timer);
+  }, [user?.role, mode, telemetryDays, loadTelemetry]);
 
   const setMaintenance = async (enabled: boolean) => {
     const action = enabled ? '停止接受新的分析與標註工作' : '恢復接受 CAD 工作';
@@ -248,6 +410,170 @@ export default function AdminSystemPage({ mode = 'monitor' }: { mode?: 'monitor'
           <tr><td style={td}>智慧標註</td><td style={td}>{data?.active_heavy_jobs.annotation ?? '—'}</td><td style={td}>{data?.queued_jobs.annotation ?? '—'}</td><td style={td}>{data?.active_slots.annotation ?? '—'}</td><td style={td}>{data?.concurrency.annotation_max_concurrency ?? '—'}</td></tr>
         </tbody></table>
       </section>}
+
+      {mode === 'monitor' && <section style={panel}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+          <h3 style={{ margin: 0, display: 'flex', gap: 8, alignItems: 'center' }}><Gauge size={17} color="#60a5fa" />端對端效能遙測摘要（P50 / P95）</h3>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {[1, 7, 30].map(daysOption => (
+              <button
+                key={daysOption}
+                type="button"
+                onClick={() => setTelemetryDays(daysOption)}
+                style={{
+                  ...buttonStyle,
+                  background: telemetryDays === daysOption ? '#2563eb' : '#262626',
+                  borderColor: telemetryDays === daysOption ? '#2563eb' : '#404040',
+                  padding: '5px 10px',
+                  fontSize: 12,
+                }}
+              >
+                近 {daysOption} 天
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={telemetryLoading}
+              onClick={() => loadTelemetry(telemetryDays)}
+              style={{ ...buttonStyle, background: '#262626', padding: '5px 10px', fontSize: 12 }}
+            >
+              <RefreshCw size={14} />{telemetryLoading ? '更新中' : '重新整理'}
+            </button>
+            <button
+              type="button"
+              disabled={exportingTelemetryCsv}
+              onClick={downloadTelemetryCsv}
+              style={{ ...buttonStyle, background: '#2563eb', borderColor: '#2563eb', padding: '5px 12px', fontSize: 12 }}
+            >
+              <Download size={14} />{exportingTelemetryCsv ? '匯出中…' : '匯出效能日誌 CSV'}
+            </button>
+          </div>
+        </div>
+
+        {telemetryError && (
+          <div style={{ background: '#2a1717', border: '1px solid #7f1d1d', borderRadius: 4, padding: 10, color: '#fecaca', fontSize: 12, marginBottom: 12 }}>
+            {telemetryError}
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: 10, marginBottom: 14 }}>
+          <div style={subCard}>
+            <div style={muted}>計時事件總數（近 {telemetry?.days ?? telemetryDays} 天）</div>
+            <div style={{ color: '#f5f5f5', fontSize: 20, fontWeight: 700, marginTop: 6 }}>{telemetry?.total_events ?? 0}</div>
+          </div>
+          <div style={subCard}>
+            <div style={muted}>快取命中率</div>
+            <div style={{ color: '#34d399', fontSize: 20, fontWeight: 700, marginTop: 6 }}>
+              {telemetry && telemetry.cache_eligible_count > 0 ? formatPercent(telemetry.cache_hit_rate) : '—'}
+            </div>
+            <div style={muted}>命中 {telemetry?.cache_hit_count ?? 0} / {telemetry?.cache_eligible_count ?? 0} 筆</div>
+          </div>
+          <div style={subCard}>
+            <div style={muted}>失敗／逾時／取消</div>
+            <div style={{ color: (telemetry?.error_count || 0) > 0 ? '#f87171' : '#f5f5f5', fontSize: 20, fontWeight: 700, marginTop: 6 }}>
+              {telemetry?.error_count ?? 0}
+            </div>
+            <div style={muted}>異常率 {telemetry && telemetry.total_events > 0 ? formatPercent(telemetry.error_rate) : '0.0%'}</div>
+          </div>
+          <div style={subCard}>
+            <div style={muted}>端對端畫面呈現 P50 / P95</div>
+            <div style={{ color: '#60a5fa', fontSize: 18, fontWeight: 700, marginTop: 6 }}>
+              {formatLatencyMs(telemetry?.metrics.e2e_visible_ms.p50_ms)} / {formatLatencyMs(telemetry?.metrics.e2e_visible_ms.p95_ms)}
+            </div>
+            <div style={muted}>樣本 {telemetry?.metrics.e2e_visible_ms.count ?? 0} 筆</div>
+          </div>
+        </div>
+
+        <div style={{ overflowX: 'auto', marginBottom: 14 }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+            <thead>
+              <tr>
+                {['階段延遲指標', '樣本數', 'P50', 'P95', 'Max', '平均'].map(header => <th key={header} style={th}>{header}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {TELEMETRY_STAGE_ROWS.map(stage => {
+                const stat = telemetry?.metrics[stage.key];
+                return (
+                  <tr key={stage.key}>
+                    <td style={td}>{stage.label}</td>
+                    <td style={td}>{stat?.count ?? 0}</td>
+                    <td style={td}>{formatLatencyMs(stat?.p50_ms)}</td>
+                    <td style={{ ...td, color: '#93c5fd', fontWeight: 600 }}>{formatLatencyMs(stat?.p95_ms)}</td>
+                    <td style={td}>{formatLatencyMs(stat?.max_ms)}</td>
+                    <td style={td}>{formatLatencyMs(stat?.avg_ms)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {telemetry && telemetry.by_action.length > 0 && (
+          <div style={{ marginBottom: 14 }}>
+            <h4 style={{ margin: '0 0 8px', fontSize: 13, color: '#d4d4d4' }}>各動作統計摘要</h4>
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    {['動作類型', '總次數', '失敗數', '快取命中率', 'P50', 'P95', 'Max'].map(header => <th key={header} style={th}>{header}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {telemetry.by_action.map(row => (
+                    <tr key={row.action}>
+                      <td style={td}>
+                        <div>{auditActionLabels[row.action] || row.action}</div>
+                        <div style={{ ...muted, fontSize: 11 }}>{row.action}</div>
+                      </td>
+                      <td style={td}>{row.count}</td>
+                      <td style={{ ...td, color: row.error_count > 0 ? '#f87171' : '#d4d4d4' }}>{row.error_count}</td>
+                      <td style={td}>{row.cache_eligible_count > 0 ? `${formatPercent(row.cache_hit_rate)} (${row.cache_hit_count}/${row.cache_eligible_count})` : '—'}</td>
+                      <td style={td}>{formatLatencyMs(row.p50_ms)}</td>
+                      <td style={td}>{formatLatencyMs(row.p95_ms)}</td>
+                      <td style={td}>{formatLatencyMs(row.max_ms)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        <div>
+          <h4 style={{ margin: '0 0 8px', fontSize: 13, color: '#d4d4d4', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Clock3 size={14} color="#a3a3a3" />最近最慢操作 Top 15
+          </h4>
+          {!telemetry || telemetry.slow_operations.length === 0 ? (
+            <div style={{ ...subCard, color: '#a3a3a3', fontSize: 12 }}>目前期間尚無計時效能遙測事件。</div>
+          ) : (
+            <div style={{ overflowX: 'auto' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+                <thead>
+                  <tr>
+                    {['時間', '操作者', '動作', '模型 / 零件', '快取', '佇列', '伺服器總時', '畫面呈現', '狀態'].map(header => <th key={header} style={th}>{header}</th>)}
+                  </tr>
+                </thead>
+                <tbody>
+                  {telemetry.slow_operations.map((op, index) => (
+                    <tr key={`${op.id || op.operation_id || index}`}>
+                      <td style={{ ...td, whiteSpace: 'nowrap' }}>{formatLocalTimestamp(op.timestamp)}</td>
+                      <td style={td}>{op.user}</td>
+                      <td style={td}>{auditActionLabels[op.action] || op.action}</td>
+                      <td style={td}>{op.model_id ? `${op.model_id}${op.part_id ? ` / ${op.part_id}` : ''}` : '—'}</td>
+                      <td style={td}>{op.cache_hit == null ? '—' : (op.cache_hit ? '命中' : '冷啟動')}</td>
+                      <td style={td}>{formatLatencyMs(op.queue_wait_ms)}</td>
+                      <td style={td}>{formatLatencyMs(op.total_server_ms)}</td>
+                      <td style={{ ...td, color: '#93c5fd', fontWeight: 600 }}>{formatLatencyMs(op.e2e_visible_ms)}</td>
+                      <td style={{ ...td, color: (op.status === 'completed' || op.status === 'ok') ? '#4ade80' : '#f87171' }}>{op.status}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </section>}
     </main>
   </div>;
 }
@@ -257,5 +583,6 @@ function Metric({ label, value, color = '#f5f5f5' }: { label: string; value: str
 }
 
 const centerStyle: CSSProperties = { minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#171717', color: '#eee', textAlign: 'center' };
+const subCard: CSSProperties = { background: '#101010', border: '1px solid #292929', borderRadius: 6, padding: 12 };
 const th: CSSProperties = { textAlign: 'left', color: '#a3a3a3', padding: 9, borderBottom: '1px solid #333' };
 const td: CSSProperties = { padding: 10, borderBottom: '1px solid #262626', color: '#d4d4d4' };

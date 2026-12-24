@@ -335,6 +335,11 @@ def _execute_worker_action(envelope: Dict[str, Any]) -> Dict[str, Any]:
             thermal_zone_override=p.get("thermal_zone_override"),
             show_datum_symbols=bool(p.get("show_datum_symbols", True)),
             show_overlay_circles=bool(p.get("show_overlay_circles", True)),
+            balloon_mode=str(p.get("balloon_mode") or "all_sequential"),
+            balloon_color_scheme=str(p.get("balloon_color_scheme") or "dual"),
+            balloon_numbering_mode=str(p.get("balloon_numbering_mode") or "dual"),
+            show_bom_balloons=bool(p.get("show_bom_balloons", False)),
+            include_iso=p.get("include_iso"),
         )
 
     raise ValueError(f"Unsupported isolated worker action: {action}")

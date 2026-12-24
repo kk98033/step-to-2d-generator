@@ -427,6 +427,7 @@ class TestSys2QueueVisibilityAndWorkforce(unittest.TestCase):
                 ), patch.object(
                     v3_aag_api, "_run_with_capacity_slot", side_effect=spy_run_slot
                 ):
+                    server.app.middleware_stack = None
                     client = TestClient(server.app)
 
                     # 1. Cold `/api/v3/mesh` -> goes through capacity slot + gets Cache-Control max-age=300
@@ -552,6 +553,7 @@ class TestSys2QueueVisibilityAndWorkforce(unittest.TestCase):
                             v3_aag_api._v3_active_jobs.pop("v3-anal-live2", None)
             finally:
                 server.app.dependency_overrides.clear()
+                server.app.middleware_stack = None
                 if old_v4_db is None:
                     os.environ.pop("CAD_V4_HISTORICAL_DB", None)
                 else:

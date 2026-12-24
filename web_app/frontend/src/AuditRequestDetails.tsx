@@ -4,9 +4,17 @@ export const auditActionLabels: Record<string, string> = {
   PASSWORD_CHANGED: '變更密碼', PASSWORD_CHANGE_FAILED: '變更密碼失敗',
   INITIAL_PASSWORDS_EXPORTED: '匯出帳號初始密碼',
   V3_ANALYSIS_SUBMITTED: 'V5.8 3D 幾何分析',
+  V3_ANALYSE_COMPLETED: 'V5.9 3D 幾何分析完成',
+  V3_ANALYSE_FAILED: 'V5.9 3D 幾何分析失敗',
   V3_REFERENCE_APPLIED: 'V5.8 套用歷史參考圖規則',
+  V3_APPLY_COMPANY_COMPLETED: 'V5.9 套用參考圖規則完成',
+  V3_APPLY_COMPANY_FAILED: 'V5.9 套用參考圖規則失敗',
   V3_RENDER_SUBMITTED: 'V5.8 多視圖 2D 自動出圖',
+  V3_RENDER_COMPLETED: 'V5.9 多視圖 2D 出圖完成',
+  V3_RENDER_FAILED: 'V5.9 多視圖 2D 出圖失敗',
   V3_REFERENCE_SAVED: 'V5.8 儲存圖面至參考資料庫',
+  V3_SAVE_REFERENCE_DB: 'V5.9 儲存參考圖庫完成',
+  V3_E2E_TIMING: 'V5.9 端對端畫面呈現遙測',
   V3_HABITS_RESET: '重設個人標註習慣',
   V3_CUSTOMER_CREATED: '建立個人客戶分類',
   V3_CUSTOMER_UPDATED: '更新／刪除個人客戶分類',
@@ -24,6 +32,8 @@ export const auditActionLabels: Record<string, string> = {
   MODEL_RENAMED: '修改模型名稱',
   MODEL_DELETED: '刪除模型（含圖庫連帶處理）',
   MODEL_DIFF_COMPARED: '新舊版本 3D 模型比對',
+  'model_diff.complete': '3D 版本比對完成',
+  'model_diff.recompute': '3D 版本比對重算',
   BOM_EXPORTED: '輸出 BOM 表',
   STRESS_TEST_STARTED: '啟動 CAD 壓力測試',
   STRESS_TEST_STOPPED: '停止 CAD 壓力測試',
@@ -40,13 +50,42 @@ export function requestInfo(details: any) {
   return { ...(details?.request || {}), ...(details || {}) };
 }
 
+function formatMsInline(value: any): string | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(0)} ms`;
+}
+
 export function AuditRequestDetails({ details }: { details: any }) {
   const info = requestInfo(details);
+  const timingParts: string[] = [];
+  if (typeof info.cache_hit === 'boolean') timingParts.push(info.cache_hit ? '快取命中' : '冷啟動計算');
+  const qStr = formatMsInline(info.queue_wait_ms);
+  if (qStr) timingParts.push(`佇列 ${qStr}`);
+  const anaStr = formatMsInline(info.analysis_ms);
+  if (anaStr) timingParts.push(`分析 ${anaStr}`);
+  const appStr = formatMsInline(info.apply_ms ?? info.retrieval_ms);
+  if (appStr) timingParts.push(`比對 ${appStr}`);
+  const renStr = formatMsInline(info.render_ms);
+  if (renStr) timingParts.push(`出圖 ${renStr}`);
+  const srvStr = formatMsInline(info.total_server_ms);
+  if (srvStr) timingParts.push(`伺服器 ${srvStr}`);
+  const e2eStr = formatMsInline(info.e2e_visible_ms);
+  if (e2eStr) timingParts.push(`畫面呈現 ${e2eStr}`);
+
   return <div style={{ fontSize: 12, color: '#a3a3a3', overflowWrap: 'anywhere' }}>
     <div>IP：{info.client_ip || info.login_ip || '未記錄（舊紀錄或系統工作）'}
       {info.status_code != null && ` · HTTP ${info.status_code}`}
       {info.duration_ms != null && ` · ${info.duration_ms} ms`}
       {info.result && ` · ${info.result === 'SUCCESS' ? '成功' : '失敗'}`}</div>
+    {timingParts.length > 0 && <div style={{ color: '#cbd5e1', marginTop: 2 }}>
+      效能遙測：{timingParts.join(' · ')}
+      {info.model_id ? ` · 模型 ${info.model_id}` : ''}
+      {info.part_id ? ` / ${info.part_id}` : ''}
+      {info.matched_drawing ? ` · 參考圖 ${info.matched_drawing}` : ''}
+    </div>}
+    {(info.error_or_abort_reason || info.error_reason) && <div style={{ color: '#fca5a5', marginTop: 2 }}>
+      失敗／中斷原因：{info.error_or_abort_reason || info.error_reason}
+    </div>}
     {info.method && <div>{info.method} {info.path}</div>}
     {info.user_agent && <div>瀏覽器：{info.user_agent}</div>}
     {info.request_id && <div>請求編號：{info.request_id}</div>}

@@ -768,9 +768,12 @@ class BRepAAG:
             face_ranges.append({
                 "face_id": fid,
                 "surface_type": node.surface_type,
+                "surf_type": str(node.surface_type),
+                "area": round_fn(float(node.area), 3),
                 "is_concave": node.is_concave,
-                "radius": round_fn(node.radius, 4) if node.radius is not None else None,
+                "radius": round_fn(float(node.radius), 3) if node.radius is not None else None,
                 "center": [round_fn(v, 4) for v in node.center],
+                "centroid": [round_fn(float(c), 3) for c in node.center],
                 "start_tri": start_tri,
                 "tri_count": tri_cursor - start_tri,
             })

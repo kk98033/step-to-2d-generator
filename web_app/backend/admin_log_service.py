@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import csv
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote
@@ -15,6 +19,53 @@ from auto_2d_drawing.config import MODELS_DIR, OUTPUT_DIR
 
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9-]{8,80}$")
+
+TELEMETRY_ACTIONS = frozenset({
+    "V3_ANALYSE_COMPLETED",
+    "V3_ANALYSE_FAILED",
+    "V3_APPLY_COMPANY_COMPLETED",
+    "V3_APPLY_COMPANY_FAILED",
+    "V3_RENDER_COMPLETED",
+    "V3_RENDER_FAILED",
+    "V3_SAVE_REFERENCE_DB",
+    "V3_E2E_TIMING",
+    "FILE_DOWNLOAD",
+})
+
+TELEMETRY_METRIC_KEYS = (
+    "queue_wait_ms",
+    "analysis_ms",
+    "retrieval_ms",
+    "apply_ms",
+    "render_ms",
+    "total_server_ms",
+    "e2e_visible_ms",
+)
+
+TELEMETRY_CSV_COLUMNS = (
+    "timestamp",
+    "user",
+    "action",
+    "model_id",
+    "part_id",
+    "cache_hit",
+    "queue_wait_ms",
+    "analysis_ms",
+    "apply_ms",
+    "render_ms",
+    "total_server_ms",
+    "e2e_visible_ms",
+    "view_count",
+    "dimension_count",
+    "engine_version",
+    "status",
+    "error_reason",
+    "retrieval_ms",
+    "operation_id",
+    "render_id",
+)
+
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def _audit_files(root: Path) -> Iterable[Path]:
@@ -337,3 +388,358 @@ def get_operation_reproduction(
         "replay_available": replay_available,
         "model_binary_included": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# V5.9 End-to-End Operation & Performance Telemetry Audit Aggregation & Export
+# ---------------------------------------------------------------------------
+
+
+def _as_nonneg_float(value: Any) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return round(num, 2)
+
+
+def _as_nonneg_int(value: Any) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num >= 0 else None
+
+
+def _percentile(values: List[float], pct: float) -> Optional[float]:
+    if not values:
+        return None
+    ordered = sorted(float(v) for v in values)
+    if len(ordered) == 1:
+        return round(ordered[0], 2)
+    idx = (max(0.0, min(100.0, float(pct))) / 100.0) * (len(ordered) - 1)
+    lo = int(math.floor(idx))
+    hi = int(math.ceil(idx))
+    if lo == hi:
+        return round(ordered[lo], 2)
+    interp = ordered[lo] + (ordered[hi] - ordered[lo]) * (idx - lo)
+    return round(interp, 2)
+
+
+def _metric_stats(values: List[float]) -> Dict[str, Any]:
+    if not values:
+        return {
+            "count": 0,
+            "p50_ms": None,
+            "p95_ms": None,
+            "max_ms": None,
+            "avg_ms": None,
+        }
+    return {
+        "count": len(values),
+        "p50_ms": _percentile(values, 50.0),
+        "p95_ms": _percentile(values, 95.0),
+        "max_ms": round(max(values), 2),
+        "avg_ms": round(sum(values) / len(values), 2),
+    }
+
+
+def _is_telemetry_event(event: Dict[str, Any]) -> bool:
+    action = str(event.get("action") or "")
+    if action in TELEMETRY_ACTIONS:
+        return True
+    details = event.get("details")
+    if isinstance(details, dict):
+        return any(details.get(key) is not None for key in TELEMETRY_METRIC_KEYS)
+    return False
+
+
+def _normalize_telemetry_row(event: Dict[str, Any]) -> Dict[str, Any]:
+    details = event.get("details") if isinstance(event.get("details"), dict) else {}
+    req = details.get("request") if isinstance(details.get("request"), dict) else {}
+    action = str(event.get("action") or "")
+
+    queue_wait_ms = _as_nonneg_float(details.get("queue_wait_ms"))
+    analysis_ms = _as_nonneg_float(details.get("analysis_ms"))
+    retrieval_ms = _as_nonneg_float(details.get("retrieval_ms"))
+    apply_ms = _as_nonneg_float(details.get("apply_ms"))
+    render_ms = _as_nonneg_float(details.get("render_ms"))
+    total_server_ms = _as_nonneg_float(details.get("total_server_ms"))
+    if total_server_ms is None and action == "FILE_DOWNLOAD":
+        total_server_ms = _as_nonneg_float(details.get("duration_ms"))
+    e2e_visible_ms = _as_nonneg_float(details.get("e2e_visible_ms"))
+    image_load_ms = _as_nonneg_float(details.get("image_load_ms"))
+    total_client_ms = _as_nonneg_float(details.get("total_client_ms"))
+
+    raw_cache_hit = details.get("cache_hit")
+    cache_hit: Optional[bool] = raw_cache_hit if isinstance(raw_cache_hit, bool) else None
+
+    error_reason = str(
+        details.get("error_or_abort_reason")
+        or details.get("error_reason")
+        or details.get("error")
+        or ""
+    ).strip()
+
+    status_code = details.get("status_code")
+    raw_status = str(details.get("status") or "").strip().lower()
+    raw_result = str(details.get("result") or "").strip().upper()
+    is_error = (
+        action.endswith("_FAILED")
+        or raw_status in {"failed", "error", "cancelled", "timeout"}
+        or raw_result == "FAILURE"
+        or bool(error_reason)
+        or (isinstance(status_code, (int, float)) and int(status_code) >= 400)
+    )
+    if raw_status:
+        status_label = raw_status
+    elif is_error:
+        status_label = "failed"
+    else:
+        status_label = "completed"
+
+    user_label = (
+        str(
+            event.get("actor_display_name")
+            or req.get("actor_display_name")
+            or event.get("actor_email")
+            or req.get("actor_email")
+            or event.get("actor_user_id")
+            or "system"
+        ).strip()
+        or "system"
+    )
+
+    dim_count = _as_nonneg_int(details.get("dimension_count"))
+    if dim_count is None:
+        dim_count = _as_nonneg_int(details.get("intent_count"))
+
+    effective_candidates = [
+        val
+        for val in (e2e_visible_ms, total_server_ms, render_ms, analysis_ms, apply_ms, retrieval_ms)
+        if val is not None
+    ]
+    effective_ms = max(effective_candidates) if effective_candidates else None
+
+    return {
+        "id": str(event.get("id") or ""),
+        "timestamp": str(event.get("created_at") or ""),
+        "user": user_label,
+        "actor_email": str(event.get("actor_email") or req.get("actor_email") or ""),
+        "action": action,
+        "event_type": str(details.get("event_type") or ""),
+        "operation_id": str(details.get("operation_id") or ""),
+        "render_id": str(details.get("render_id") or ""),
+        "model_id": str(details.get("model_id") or ""),
+        "part_id": str(details.get("part_id") or ""),
+        "cache_hit": cache_hit,
+        "queue_wait_ms": queue_wait_ms,
+        "analysis_ms": analysis_ms,
+        "retrieval_ms": retrieval_ms,
+        "apply_ms": apply_ms,
+        "render_ms": render_ms,
+        "total_server_ms": total_server_ms,
+        "e2e_visible_ms": e2e_visible_ms,
+        "image_load_ms": image_load_ms,
+        "total_client_ms": total_client_ms,
+        "effective_ms": effective_ms,
+        "view_count": _as_nonneg_int(details.get("view_count")),
+        "dimension_count": dim_count,
+        "intent_count": _as_nonneg_int(details.get("intent_count")),
+        "face_count": _as_nonneg_int(details.get("face_count")),
+        "reference_source_mode": str(details.get("reference_source_mode") or ""),
+        "matched_drawing": str(details.get("matched_drawing") or ""),
+        "engine_version": str(details.get("engine_version") or ""),
+        "status": status_label,
+        "is_error": is_error,
+        "error_reason": error_reason,
+    }
+
+
+def sanitize_csv_cell(value: Any) -> str:
+    """Escape spreadsheet formula prefixes (=, +, -, @, tab, CR) to prevent CSV injection."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return ""
+        return str(value)
+    text = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+    if not text:
+        return ""
+    stripped = text.lstrip(" \t")
+    if text[0] in _CSV_FORMULA_PREFIXES or (stripped and stripped[0] in ("=", "+", "-", "@")):
+        return f"'{text}"
+    return text
+
+
+def summarize_telemetry_events(
+    events: Iterable[Dict[str, Any]],
+    *,
+    days: int = 7,
+    slow_limit: int = 15,
+) -> Dict[str, Any]:
+    """Compute P50/P95/Max latency stats, cache hit rate, per-action counts, and slowest operations."""
+    bounded_days = max(1, min(int(days), 365))
+    normalized = [_normalize_telemetry_row(ev) for ev in events if isinstance(ev, dict) and _is_telemetry_event(ev)]
+
+    metric_buckets: Dict[str, List[float]] = {key: [] for key in TELEMETRY_METRIC_KEYS}
+    action_groups: Dict[str, Dict[str, Any]] = {}
+    error_count = 0
+    cache_hit_count = 0
+    cache_eligible_count = 0
+
+    for row in normalized:
+        act = row["action"]
+        is_e2e_client_row = act == "V3_E2E_TIMING"
+        if row["is_error"]:
+            error_count += 1
+        # Avoid double-counting server-side cache_hit & stage latencies from client V3_E2E_TIMING echo rows
+        if (not is_e2e_client_row) and row["cache_hit"] is not None:
+            cache_eligible_count += 1
+            if row["cache_hit"]:
+                cache_hit_count += 1
+
+        for key in TELEMETRY_METRIC_KEYS:
+            if is_e2e_client_row and key != "e2e_visible_ms":
+                continue
+            val = row.get(key)
+            if val is not None:
+                metric_buckets[key].append(val)
+
+        grp = action_groups.get(act)
+        if grp is None:
+            grp = {
+                "action": act,
+                "count": 0,
+                "error_count": 0,
+                "cache_hit_count": 0,
+                "cache_eligible_count": 0,
+                "_latencies": [],
+            }
+            action_groups[act] = grp
+        grp["count"] += 1
+        if row["is_error"]:
+            grp["error_count"] += 1
+        if row["cache_hit"] is not None:
+            grp["cache_eligible_count"] += 1
+            if row["cache_hit"]:
+                grp["cache_hit_count"] += 1
+        primary_ms = row["e2e_visible_ms"] if act == "V3_E2E_TIMING" else (row["total_server_ms"] if row["total_server_ms"] is not None else row["effective_ms"])
+        if primary_ms is not None:
+            grp["_latencies"].append(primary_ms)
+
+    by_action: List[Dict[str, Any]] = []
+    for grp in sorted(action_groups.values(), key=lambda item: (-item["count"], item["action"])):
+        latencies = grp.pop("_latencies")
+        stats = _metric_stats(latencies)
+        elig = grp["cache_eligible_count"]
+        by_action.append({
+            **grp,
+            "cache_hit_rate": round(grp["cache_hit_count"] / elig, 4) if elig else None,
+            "p50_ms": stats["p50_ms"],
+            "p95_ms": stats["p95_ms"],
+            "max_ms": stats["max_ms"],
+            "avg_ms": stats["avg_ms"],
+        })
+
+    timed_rows = [row for row in normalized if row["effective_ms"] is not None]
+    timed_rows.sort(key=lambda item: (item["effective_ms"] or 0.0, item["timestamp"]), reverse=True)
+    slow_ops = [
+        {k: v for k, v in row.items() if k != "is_error"}
+        for row in timed_rows[: max(1, min(int(slow_limit), 100))]
+    ]
+
+    total_events = len(normalized)
+    return {
+        "status": "ok",
+        "days": bounded_days,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "total_events": total_events,
+        "error_count": error_count,
+        "error_rate": round(error_count / total_events, 4) if total_events else 0.0,
+        "cache_hit_count": cache_hit_count,
+        "cache_eligible_count": cache_eligible_count,
+        "cache_hit_rate": round(cache_hit_count / cache_eligible_count, 4) if cache_eligible_count else 0.0,
+        "metrics": {key: _metric_stats(metric_buckets[key]) for key in TELEMETRY_METRIC_KEYS},
+        "by_action": by_action,
+        "slow_operations": slow_ops,
+    }
+
+
+def export_telemetry_csv(events: Iterable[Dict[str, Any]]) -> str:
+    """Serialize timed telemetry/audit events to a UTF-8-SIG formula-safe CSV string."""
+    output = StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(TELEMETRY_CSV_COLUMNS)
+    for ev in events:
+        if not isinstance(ev, dict) or not _is_telemetry_event(ev):
+            continue
+        row = _normalize_telemetry_row(ev)
+        writer.writerow([sanitize_csv_cell(row.get(col)) for col in TELEMETRY_CSV_COLUMNS])
+    return "\ufeff" + output.getvalue()
+
+
+def fetch_telemetry_events(
+    store: Any,
+    *,
+    days: int = 7,
+    limit: int = 50_000,
+) -> List[Dict[str, Any]]:
+    """Query timed telemetry/audit events from IdentityStore within the last `days` days."""
+    from sqlalchemy import select
+    from web_app.backend.identity_store import audit_events, users
+
+    bounded_days = max(1, min(int(days), 365))
+    bounded_limit = max(1, min(int(limit), 100_000))
+    cutoff = datetime.now(timezone.utc) - timedelta(days=bounded_days)
+
+    stmt = (
+        select(
+            audit_events,
+            users.c.display_name.label("actor_display_name"),
+            users.c.email.label("actor_email"),
+        )
+        .select_from(audit_events.outerjoin(users, audit_events.c.actor_user_id == users.c.id))
+        .where(audit_events.c.created_at >= cutoff)
+        .order_by(audit_events.c.created_at.desc())
+        .limit(bounded_limit)
+    )
+    with store.engine.connect() as conn:
+        rows = conn.execute(stmt).all()
+
+    results: List[Dict[str, Any]] = []
+    for row in rows:
+        item = dict(row._mapping)
+        raw_json = item.pop("details_json", "{}")
+        try:
+            parsed = json.loads(raw_json) if raw_json else {}
+        except (TypeError, json.JSONDecodeError):
+            parsed = {}
+        item["details"] = parsed if isinstance(parsed, dict) else {}
+        created = item.get("created_at")
+        if isinstance(created, datetime):
+            item["created_at"] = (
+                created.replace(tzinfo=timezone.utc) if created.tzinfo is None else created
+            ).isoformat()
+        if _is_telemetry_event(item):
+            results.append(item)
+    return results
+
+
+def get_telemetry_summary(store: Any, *, days: int = 7) -> Dict[str, Any]:
+    events = fetch_telemetry_events(store, days=days)
+    return summarize_telemetry_events(events, days=days)
+
+
+def build_telemetry_csv(store: Any, *, days: int = 7) -> str:
+    events = fetch_telemetry_events(store, days=days)
+    return export_telemetry_csv(events)

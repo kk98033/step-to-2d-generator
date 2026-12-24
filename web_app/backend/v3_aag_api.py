@@ -15,6 +15,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -42,8 +43,9 @@ from drawing_v3_aag import (
     ENGINE_VERSION,
     V3EngineService,
 )
-from web_app.backend.account_api import require_user
+from web_app.backend.account_api import require_user, store as identity_store
 from web_app.backend.identity_store import CurrentUser
+from web_app.backend.request_audit import audit_context, safe_details
 from web_app.backend.v3_isolated_worker import (
     IsolatedWorkerCancelledError,
     IsolatedWorkerCrashError,
@@ -131,6 +133,62 @@ def configure_v3_runtime_bridge(bridge: V3RuntimeBridge) -> None:
     _ensure_v3_watchdog_started()
 
 
+_SECRET_TEXT_RE = re.compile(
+    r"(?i)\b(bearer\s+[A-Za-z0-9._\-+/=]+|(?:password|passwd|token|secret|api[_-]?key|authorization)\s*[:=]\s*[^\s,;]+)"
+)
+
+
+def _ms_since(start_mono: Optional[float], end_mono: Optional[float] = None) -> float:
+    if start_mono is None:
+        return 0.0
+    end_val = time.perf_counter() if end_mono is None else end_mono
+    return round(max(0.0, (end_val - start_mono) * 1000.0), 2)
+
+
+def _sanitize_ms(value: Any, *, max_ms: float = 86_400_000.0) -> Optional[float]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(max(0.0, min(num, max_ms)), 2)
+
+
+def _sanitize_int(value: Any, *, max_val: int = 10_000_000) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0, min(num, max_val))
+
+
+def _sanitize_str(value: Any, *, max_len: int = 240, scrub_secrets: bool = False) -> Optional[str]:
+    if value is None:
+        return None
+    text = str(value).replace("\r", " ").replace("\n", " ").replace("\x00", "").strip()
+    if not text:
+        return None
+    if scrub_secrets:
+        text = _SECRET_TEXT_RE.sub("[REDACTED]", text)
+    return text[:max_len]
+
+
+def _capture_request_meta() -> Optional[Dict[str, Any]]:
+    ctx = audit_context.get()
+    if not isinstance(ctx, dict) or not ctx:
+        return None
+    return {
+        k: ctx.get(k)
+        for k in ("request_id", "client_ip", "method", "path", "user_agent", "actor_email", "actor_display_name", "actor_role")
+        if ctx.get(k) is not None
+    }
+
+
 def _emit_v3_audit(
     actor_user_id: Optional[str],
     action: str,
@@ -138,13 +196,144 @@ def _emit_v3_audit(
     target_id: Optional[str],
     details: Dict[str, Any],
 ) -> None:
+    cleaned = safe_details(details) if isinstance(details, dict) else {}
     bridge = _bridge
-    if bridge is None or bridge.audit_event_fn is None:
-        return
+    audit_fn = bridge.audit_event_fn if (bridge is not None and bridge.audit_event_fn is not None) else identity_store.record_audit_event
     try:
-        bridge.audit_event_fn(actor_user_id, action, target_type, target_id, details)
+        audit_fn(actor_user_id, action, target_type, target_id, cleaned)
     except Exception:
         pass
+
+
+def _build_v3_telemetry_details(
+    *,
+    queue_wait_ms: Optional[float] = 0.0,
+    analysis_ms: Optional[float] = None,
+    retrieval_ms: Optional[float] = None,
+    apply_ms: Optional[float] = None,
+    render_ms: Optional[float] = None,
+    total_server_ms: Optional[float] = None,
+    cache_hit: bool = False,
+    model_id: Optional[str] = None,
+    part_id: Optional[str] = None,
+    face_count: Optional[int] = None,
+    intent_count: Optional[int] = None,
+    dimension_count: Optional[int] = None,
+    view_count: Optional[int] = None,
+    reference_source_mode: Optional[str] = None,
+    matched_drawing: Optional[str] = None,
+    operation_id: Optional[str] = None,
+    render_id: Optional[str] = None,
+    status: str = "completed",
+    error_or_abort_reason: Optional[str] = None,
+    request_meta: Optional[Dict[str, Any]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    norm_status = _sanitize_str(status, max_len=40) or "completed"
+    err_clean = _sanitize_str(error_or_abort_reason, max_len=500, scrub_secrets=True)
+    is_fail = norm_status.lower() in {"failed", "error", "cancelled", "timeout"} or bool(err_clean)
+    details: Dict[str, Any] = {
+        "queue_wait_ms": _sanitize_ms(queue_wait_ms) if queue_wait_ms is not None else 0.0,
+        "total_server_ms": _sanitize_ms(total_server_ms) if total_server_ms is not None else 0.0,
+        "cache_hit": bool(cache_hit),
+        "engine_version": ENGINE_VERSION,
+        "model_id": _sanitize_str(model_id, max_len=160) or "",
+        "part_id": _sanitize_str(part_id, max_len=160) or "",
+        "operation_id": _sanitize_str(operation_id, max_len=120),
+        "render_id": _sanitize_str(render_id, max_len=160),
+        "reference_source_mode": _sanitize_str(reference_source_mode, max_len=64),
+        "matched_drawing": _sanitize_str(matched_drawing, max_len=240),
+        "status": norm_status,
+        "result": "FAILURE" if is_fail else "SUCCESS",
+    }
+    if analysis_ms is not None:
+        details["analysis_ms"] = _sanitize_ms(analysis_ms)
+    if retrieval_ms is not None:
+        details["retrieval_ms"] = _sanitize_ms(retrieval_ms)
+    if apply_ms is not None:
+        details["apply_ms"] = _sanitize_ms(apply_ms)
+    if render_ms is not None:
+        details["render_ms"] = _sanitize_ms(render_ms)
+    if face_count is not None:
+        details["face_count"] = _sanitize_int(face_count)
+    if intent_count is not None:
+        details["intent_count"] = _sanitize_int(intent_count)
+    if dimension_count is not None:
+        details["dimension_count"] = _sanitize_int(dimension_count)
+    if view_count is not None:
+        details["view_count"] = _sanitize_int(view_count)
+    if err_clean:
+        details["error_or_abort_reason"] = err_clean
+    if request_meta:
+        details["request"] = request_meta
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                details[k] = v
+    return safe_details(details)
+
+
+def _extract_analyse_telemetry_meta(
+    payload: Optional[Dict[str, Any]],
+    fallback_ref_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"reference_source_mode": fallback_ref_mode}
+    aag_summary = payload.get("aag_summary") if isinstance(payload.get("aag_summary"), dict) else {}
+    intents = payload.get("intents") if isinstance(payload.get("intents"), list) else []
+    similar = payload.get("similar_drawings") if isinstance(payload.get("similar_drawings"), list) else []
+    top_sim = similar[0] if similar and isinstance(similar[0], dict) else {}
+    prefs = payload.get("profile_preferences") if isinstance(payload.get("profile_preferences"), dict) else {}
+    return {
+        "face_count": _sanitize_int(aag_summary.get("face_count")),
+        "intent_count": len(intents),
+        "reference_source_mode": payload.get("reference_source_mode") or prefs.get("reference_source_mode") or fallback_ref_mode,
+        "matched_drawing": top_sim.get("drawing_file") or top_sim.get("part_name"),
+    }
+
+
+def _extract_apply_telemetry_meta(
+    payload: Optional[Dict[str, Any]],
+    drawing_ref: Optional[str] = None,
+    fallback_ref_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {
+            "matched_drawing": drawing_ref,
+            "reference_source_mode": fallback_ref_mode,
+        }
+    matched_items = payload.get("matched_items") if isinstance(payload.get("matched_items"), list) else []
+    matched_count = _sanitize_int(payload.get("matched_count"))
+    if matched_count is None:
+        matched_count = len(matched_items)
+    rec_views = payload.get("recommended_views") if isinstance(payload.get("recommended_views"), list) else []
+    return {
+        "matched_drawing": payload.get("drawing_file") or drawing_ref,
+        "intent_count": matched_count,
+        "dimension_count": matched_count,
+        "view_count": len(rec_views) if rec_views else None,
+        "reference_source_mode": fallback_ref_mode,
+    }
+
+
+def _extract_render_telemetry_meta(
+    payload: Optional[Dict[str, Any]],
+    params: Dict[str, Any],
+) -> Dict[str, Any]:
+    selections = params.get("selections") if isinstance(params.get("selections"), list) else []
+    aud = (payload or {}).get("audit") if isinstance((payload or {}).get("audit"), dict) else {}
+    views = (payload or {}).get("rendered_views") or (payload or {}).get("views") or params.get("enabled_views") or []
+    dim_count = _sanitize_int(aud.get("dimension_count"))
+    if dim_count is None:
+        dim_count = len(selections)
+    return {
+        "render_id": (payload or {}).get("render_id"),
+        "operation_id": (payload or {}).get("operation_id"),
+        "intent_count": len(selections),
+        "dimension_count": dim_count,
+        "view_count": len(views) if isinstance(views, (list, tuple)) else None,
+        "matched_drawing": params.get("reference_drawing_file"),
+    }
 
 
 def _get_cancel_event(job_id: str) -> threading.Event:
@@ -396,6 +585,7 @@ def _write_v3_operation_audit(
     started_at: Optional[str],
     completed_at: str,
     elapsed_seconds: float,
+    queue_wait_ms: Optional[float] = None,
     result_payload: Optional[Dict[str, Any]] = None,
     failure: Optional[Dict[str, Any]] = None,
     source_operation_id: Optional[str] = None,
@@ -525,6 +715,9 @@ def _write_v3_operation_audit(
             },
             "execution": {
                 "worker_elapsed_seconds": round(float(elapsed_seconds), 2),
+                "queue_wait_ms": _sanitize_ms(queue_wait_ms) if queue_wait_ms is not None else 0.0,
+                "render_ms": round(max(0.0, float(elapsed_seconds) * 1000.0), 2),
+                "total_server_ms": round((_sanitize_ms(queue_wait_ms) or 0.0) + max(0.0, float(elapsed_seconds) * 1000.0), 2),
                 "rendered_views": list((result_payload or {}).get("rendered_views") or []),
                 "paper_scale_label": str((result_payload or {}).get("paper_scale_label") or ""),
                 "gates_passed_count": aud_metrics.get("gates_passed_count"),
@@ -611,6 +804,7 @@ def _run_with_capacity_slot(
     engine: str = ENGINE_ID,
     fast_cached: bool = False,
     allow_unbridged: bool = False,
+    timing_out: Optional[Dict[str, float]] = None,
 ) -> Any:
     bridge = _bridge
     if bridge is None:
@@ -619,8 +813,16 @@ def _run_with_capacity_slot(
     else:
         bridge.reject_heavy_fn()
 
+    submitted_mono = time.perf_counter()
     if fast_cached:
-        return fn()
+        try:
+            return fn()
+        finally:
+            if timing_out is not None:
+                exec_ms = _ms_since(submitted_mono)
+                timing_out["queue_wait_ms"] = 0.0
+                timing_out["exec_ms"] = exec_ms
+                timing_out["total_server_ms"] = exec_ms
 
     op_name = str(operation or kind)
     job_id = f"v3-{kind[:4]}-{uuid.uuid4().hex[:8]}"
@@ -644,18 +846,27 @@ def _run_with_capacity_slot(
 
     limiter = None
     acquired = False
+    started_mono: Optional[float] = None
     try:
         if bridge is not None:
             limiter = bridge.analysis_slots if kind == "analysis" else bridge.annotation_slots
             cap_fn = bridge.analysis_capacity_fn if kind == "analysis" else bridge.annotation_capacity_fn
             limiter.acquire(cap_fn, blocking=True)
             acquired = True
+        started_mono = time.perf_counter()
         with _v3_jobs_lock:
             if job_id in _v3_active_jobs:
                 _v3_active_jobs[job_id]["status"] = "processing"
                 _v3_active_jobs[job_id]["started_at"] = _utc_iso()
         return fn()
     finally:
+        if timing_out is not None:
+            end_mono = time.perf_counter()
+            q_ms = _ms_since(submitted_mono, started_mono if started_mono is not None else end_mono)
+            e_ms = _ms_since(started_mono, end_mono) if started_mono is not None else 0.0
+            timing_out["queue_wait_ms"] = q_ms
+            timing_out["exec_ms"] = e_ms
+            timing_out["total_server_ms"] = _ms_since(submitted_mono, end_mono)
         if acquired and limiter is not None:
             limiter.release()
         with _v3_jobs_lock:
@@ -798,6 +1009,7 @@ def save_to_reference_db(
     body: Dict[str, Any] = Body(...),
     current_user: CurrentUser = Depends(require_user),
 ):
+    started_mono = time.perf_counter()
     model_id = str(body.get("model_id") or "")
     part_id = str(body.get("part_id") or "")
     target_db = str(body.get("target_db") or "personal").strip().lower()
@@ -829,6 +1041,11 @@ def save_to_reference_db(
     view_alignment_plan = body.get("view_alignment_plan")
     thermal_zone_override = body.get("thermal_zone_override")
     reference_drawing_file = body.get("reference_drawing_file")
+    balloon_mode = body.get("balloon_mode")
+    balloon_color_scheme = body.get("balloon_color_scheme")
+    balloon_numbering_mode = body.get("balloon_numbering_mode")
+    show_bom_balloons = body.get("show_bom_balloons")
+    include_iso = body.get("include_iso")
 
     # Allow promoting directly from an existing render history entry (also fills missing layout/notes metadata!)
     if history_id:
@@ -861,6 +1078,16 @@ def save_to_reference_db(
                 thermal_zone_override = dict(req_p.get("thermal_zone_override") or {})
             if reference_drawing_file is None and req_p.get("reference_drawing_file"):
                 reference_drawing_file = str(req_p.get("reference_drawing_file"))
+            if balloon_mode is None and req_p.get("balloon_mode"):
+                balloon_mode = str(req_p.get("balloon_mode"))
+            if balloon_color_scheme is None and req_p.get("balloon_color_scheme"):
+                balloon_color_scheme = str(req_p.get("balloon_color_scheme"))
+            if balloon_numbering_mode is None and req_p.get("balloon_numbering_mode"):
+                balloon_numbering_mode = str(req_p.get("balloon_numbering_mode"))
+            if show_bom_balloons is None and req_p.get("show_bom_balloons") is not None:
+                show_bom_balloons = bool(req_p.get("show_bom_balloons"))
+            if include_iso is None and req_p.get("include_iso") is not None:
+                include_iso = bool(req_p.get("include_iso"))
 
     if not selections:
         raise HTTPException(status_code=400, detail="selections 不可為空，請先選擇標註特徵或指定歷史出圖")
@@ -885,6 +1112,11 @@ def save_to_reference_db(
         view_alignment_plan=view_alignment_plan if isinstance(view_alignment_plan, dict) else None,
         thermal_zone_override=thermal_zone_override if isinstance(thermal_zone_override, dict) else None,
         reference_drawing_file=str(reference_drawing_file).strip() if reference_drawing_file else None,
+        balloon_mode=str(balloon_mode).strip().lower() if balloon_mode else None,
+        balloon_color_scheme=str(balloon_color_scheme).strip().lower() if balloon_color_scheme else None,
+        balloon_numbering_mode=str(balloon_numbering_mode).strip().lower() if balloon_numbering_mode else None,
+        show_bom_balloons=bool(show_bom_balloons) if show_bom_balloons is not None else None,
+        include_iso=bool(include_iso) if include_iso is not None else None,
     )
     if history_id:
         svc.store.mark_render_history_saved(
@@ -894,10 +1126,38 @@ def save_to_reference_db(
             snapshot_id=saved["snapshot_id"],
         )
     profile = svc.store.get_profile(current_user.id)
+    ref_mode = profile.get("reference_source_mode", "COMPANY_ONLY")
+    total_ms = _ms_since(started_mono)
+    _emit_v3_audit(
+        current_user.id,
+        "V3_SAVE_REFERENCE_DB",
+        "REFERENCE_SNAPSHOT",
+        str(saved.get("snapshot_id") or f"{model_id}/{part_id}"),
+        _build_v3_telemetry_details(
+            queue_wait_ms=0.0,
+            total_server_ms=total_ms,
+            cache_hit=False,
+            model_id=model_id,
+            part_id=part_id,
+            intent_count=len(selections),
+            dimension_count=len(selections),
+            view_count=len(enabled_views) if isinstance(enabled_views, list) else None,
+            reference_source_mode=ref_mode,
+            matched_drawing=str(reference_drawing_file).strip() if reference_drawing_file else None,
+            operation_id=str(saved.get("snapshot_id") or ""),
+            render_id=render_id or None,
+            status="completed",
+            extra={
+                "target_db": target_db,
+                "customer_id": customer_id,
+                "snapshot_id": saved.get("snapshot_id"),
+            },
+        ),
+    )
     return {
         "status": "saved",
         **saved,
-        "reference_source_mode": profile.get("reference_source_mode", "COMPANY_ONLY"),
+        "reference_source_mode": ref_mode,
     }
 
 
@@ -1220,6 +1480,7 @@ def _v3_analysis_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "completed_at": job.get("completed_at"),
+        "timing": job.get("timing"),
     }
     if job.get("status") == "completed" and job.get("result") is not None:
         out["result"] = job["result"]
@@ -1259,13 +1520,26 @@ def _run_async_v3_analysis_job(
 ) -> None:
     acquired = False
     cancel_ev = _get_cancel_event(job_id)
+    with _v3_jobs_lock:
+        init_job = dict(_v3_analysis_jobs.get(job_id) or {})
+    submitted_mono = float(init_job.get("submitted_mono") or time.perf_counter())
+    owner_user_id = init_job.get("owner_user_id")
+    model_id = str(init_job.get("model_id") or "")
+    part_id = str(init_job.get("part_id") or "")
+    ref_source_mode = init_job.get("reference_source_mode")
+    drawing_ref = init_job.get("drawing_ref")
+    req_meta = init_job.get("request_meta")
+    is_apply = operation == "v3_apply_company_drawing"
+    started_mono: Optional[float] = None
     try:
         _acquire_slot_cancellable(bridge.analysis_slots, bridge.analysis_capacity_fn, cancel_ev, job_id)
         acquired = True
+        started_mono = time.perf_counter()
+        queue_wait_ms = _ms_since(submitted_mono, started_mono)
         now = _utc_iso()
         running_msg = (
             "已取得算力，正在比對公司歷史圖庫並映射特徵規則..."
-            if operation == "v3_apply_company_drawing"
+            if is_apply
             else "已取得算力，正在執行 3D B-Rep AAG 幾何特徵分析..."
         )
         with _v3_jobs_lock:
@@ -1283,10 +1557,24 @@ def _run_async_v3_analysis_job(
         payload = work_fn()
         if cancel_ev.is_set():
             raise IsolatedWorkerCancelledError(_get_cancel_reason(job_id) or "背景分析任務已取消並釋放資源。")
+        end_mono = time.perf_counter()
+        work_ms = _ms_since(started_mono, end_mono)
+        total_server_ms = _ms_since(submitted_mono, end_mono)
+        timing_info: Dict[str, Any] = {
+            "queue_wait_ms": queue_wait_ms,
+            "total_server_ms": total_server_ms,
+            "cache_hit": False,
+        }
+        if is_apply:
+            timing_info["retrieval_ms"] = work_ms
+            timing_info["apply_ms"] = work_ms
+        else:
+            timing_info["analysis_ms"] = work_ms
+
         done_at = _utc_iso()
         done_msg = (
             "歷史參考圖規則套用完成"
-            if operation == "v3_apply_company_drawing"
+            if is_apply
             else "3D 幾何特徵分析完成"
         )
         with _v3_jobs_lock:
@@ -1297,25 +1585,107 @@ def _run_async_v3_analysis_job(
                     progress=1.0,
                     message=done_msg,
                     result=payload,
+                    timing=timing_info,
                     completed_at=done_at,
                 )
+
+        if is_apply:
+            meta = _extract_apply_telemetry_meta(payload, drawing_ref=drawing_ref, fallback_ref_mode=ref_source_mode)
+            _emit_v3_audit(
+                owner_user_id,
+                "V3_APPLY_COMPANY_COMPLETED",
+                "MODEL_PART",
+                f"{model_id}/{part_id}",
+                _build_v3_telemetry_details(
+                    queue_wait_ms=queue_wait_ms,
+                    retrieval_ms=work_ms,
+                    apply_ms=work_ms,
+                    total_server_ms=total_server_ms,
+                    cache_hit=False,
+                    model_id=model_id,
+                    part_id=part_id,
+                    intent_count=meta.get("intent_count"),
+                    dimension_count=meta.get("dimension_count"),
+                    view_count=meta.get("view_count"),
+                    reference_source_mode=meta.get("reference_source_mode"),
+                    matched_drawing=meta.get("matched_drawing"),
+                    operation_id=job_id,
+                    status="completed",
+                    request_meta=req_meta,
+                ),
+            )
+        else:
+            meta = _extract_analyse_telemetry_meta(payload, fallback_ref_mode=ref_source_mode)
+            _emit_v3_audit(
+                owner_user_id,
+                "V3_ANALYSE_COMPLETED",
+                "MODEL_PART",
+                f"{model_id}/{part_id}",
+                _build_v3_telemetry_details(
+                    queue_wait_ms=queue_wait_ms,
+                    analysis_ms=work_ms,
+                    total_server_ms=total_server_ms,
+                    cache_hit=False,
+                    model_id=model_id,
+                    part_id=part_id,
+                    face_count=meta.get("face_count"),
+                    intent_count=meta.get("intent_count"),
+                    reference_source_mode=meta.get("reference_source_mode"),
+                    matched_drawing=meta.get("matched_drawing"),
+                    operation_id=job_id,
+                    status="completed",
+                    request_meta=req_meta,
+                ),
+            )
     except IsolatedWorkerCancelledError as exc:
         done_at = _utc_iso()
+        end_mono = time.perf_counter()
+        q_ms = _ms_since(submitted_mono, started_mono if started_mono is not None else end_mono)
+        w_ms = _ms_since(started_mono, end_mono) if started_mono is not None else 0.0
+        total_ms = _ms_since(submitted_mono, end_mono)
         reason = _get_cancel_reason(job_id) or str(exc)
+        fail_stage = "cancelled"
         with _v3_jobs_lock:
             if job_id in _v3_analysis_jobs:
                 cur_stage = _v3_analysis_jobs[job_id].get("stage")
+                fail_stage = "timeout" if cur_stage == "timeout" else "cancelled"
                 _v3_analysis_jobs[job_id].update(
                     status="error",
-                    stage="timeout" if cur_stage == "timeout" else "cancelled",
+                    stage=fail_stage,
                     progress=1.0,
                     error=reason,
                     message=reason,
                     cancelled=True,
                     completed_at=done_at,
                 )
+        _emit_v3_audit(
+            owner_user_id,
+            "V3_APPLY_COMPANY_FAILED" if is_apply else "V3_ANALYSE_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=q_ms,
+                analysis_ms=None if is_apply else w_ms,
+                retrieval_ms=w_ms if is_apply else None,
+                apply_ms=w_ms if is_apply else None,
+                total_server_ms=total_ms,
+                cache_hit=False,
+                model_id=model_id,
+                part_id=part_id,
+                reference_source_mode=ref_source_mode,
+                matched_drawing=drawing_ref if is_apply else None,
+                operation_id=job_id,
+                status=fail_stage,
+                error_or_abort_reason=reason,
+                request_meta=req_meta,
+            ),
+        )
     except Exception as exc:
         done_at = _utc_iso()
+        end_mono = time.perf_counter()
+        q_ms = _ms_since(submitted_mono, started_mono if started_mono is not None else end_mono)
+        w_ms = _ms_since(started_mono, end_mono) if started_mono is not None else 0.0
+        total_ms = _ms_since(submitted_mono, end_mono)
         with _v3_jobs_lock:
             if job_id in _v3_analysis_jobs:
                 _v3_analysis_jobs[job_id].update(
@@ -1326,6 +1696,28 @@ def _run_async_v3_analysis_job(
                     message=f"分析處理失敗：{exc}",
                     completed_at=done_at,
                 )
+        _emit_v3_audit(
+            owner_user_id,
+            "V3_APPLY_COMPANY_FAILED" if is_apply else "V3_ANALYSE_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=q_ms,
+                analysis_ms=None if is_apply else w_ms,
+                retrieval_ms=w_ms if is_apply else None,
+                apply_ms=w_ms if is_apply else None,
+                total_server_ms=total_ms,
+                cache_hit=False,
+                model_id=model_id,
+                part_id=part_id,
+                reference_source_mode=ref_source_mode,
+                matched_drawing=drawing_ref if is_apply else None,
+                operation_id=job_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+                request_meta=req_meta,
+            ),
+        )
     finally:
         if acquired:
             bridge.analysis_slots.release()
@@ -1434,15 +1826,61 @@ def submit_v3_analyse_job(
         }
 
     # Instant cache hit (RAM payload OR persistent disk 3D geometry cache) -> zero queue wait, zero slot consumed!
+    submitted_mono = time.perf_counter()
     if (not force_refresh) and svc.is_analysis_cached(
         stp_path,
         profile_id=current_user.id,
         customer_id=customer_id,
         reference_source_mode=ref_source_mode,
     ):
-        payload = _build_payload()
+        cache_job_id = f"acache-{uuid.uuid4().hex[:8]}"
+        try:
+            payload = _build_payload()
+        except Exception as exc:
+            err_ms = _ms_since(submitted_mono)
+            _emit_v3_audit(
+                current_user.id,
+                "V3_ANALYSE_FAILED",
+                "MODEL_PART",
+                f"{model_id}/{part_id}",
+                _build_v3_telemetry_details(
+                    queue_wait_ms=0.0,
+                    analysis_ms=err_ms,
+                    total_server_ms=err_ms,
+                    cache_hit=True,
+                    model_id=model_id,
+                    part_id=part_id,
+                    reference_source_mode=ref_source_mode,
+                    operation_id=cache_job_id,
+                    status="failed",
+                    error_or_abort_reason=str(exc),
+                ),
+            )
+            raise
+        analysis_ms = _ms_since(submitted_mono)
+        meta = _extract_analyse_telemetry_meta(payload, fallback_ref_mode=ref_source_mode)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_ANALYSE_COMPLETED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=0.0,
+                analysis_ms=analysis_ms,
+                total_server_ms=analysis_ms,
+                cache_hit=True,
+                model_id=model_id,
+                part_id=part_id,
+                face_count=meta.get("face_count"),
+                intent_count=meta.get("intent_count"),
+                reference_source_mode=meta.get("reference_source_mode"),
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=cache_job_id,
+                status="completed",
+            ),
+        )
         return {
-            "job_id": f"acache-{uuid.uuid4().hex[:8]}",
+            "job_id": cache_job_id,
             "kind": "analysis",
             "operation": "v3_analyse",
             "status": "completed",
@@ -1455,6 +1893,12 @@ def submit_v3_analyse_job(
             "queue_length": 0,
             "worker_limit": int(bridge.analysis_capacity_fn()),
             "cache_hit": True,
+            "timing": {
+                "queue_wait_ms": 0.0,
+                "analysis_ms": analysis_ms,
+                "total_server_ms": analysis_ms,
+                "cache_hit": True,
+            },
             "result": payload,
         }
 
@@ -1462,6 +1906,7 @@ def submit_v3_analyse_job(
     now = _utc_iso()
     owner_id = str(current_user.id)
     owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    req_meta = _capture_request_meta()
     with _v3_jobs_lock:
         existing = _active_v3_analysis_job_for_user(owner_id)
         if existing is not None:
@@ -1487,6 +1932,9 @@ def submit_v3_analyse_job(
             "model_id": model_id,
             "part_id": part_id,
             "part_name": str(body.get("part_name") or part_id),
+            "reference_source_mode": ref_source_mode,
+            "request_meta": req_meta,
+            "submitted_mono": submitted_mono,
             "cache_hit": False,
             "result": None,
             "created_at": now,
@@ -1567,15 +2015,66 @@ def submit_v3_apply_company_job(
         )
 
     # Instant cache hit (RAM or persistent disk alignment cache) -> zero queue wait, zero slot consumed!
+    submitted_mono = time.perf_counter()
+    profile_mode = svc.store.get_profile(current_user.id).get("reference_source_mode", "COMPANY_ONLY")
     if (not force_refresh) and svc.is_company_apply_cached(
         stp_path,
         drawing_ref,
         profile_id=current_user.id,
         customer_id=customer_id,
     ):
-        payload = _work()
+        cache_job_id = f"mcache-{uuid.uuid4().hex[:8]}"
+        try:
+            payload = _work()
+        except Exception as exc:
+            err_ms = _ms_since(submitted_mono)
+            _emit_v3_audit(
+                current_user.id,
+                "V3_APPLY_COMPANY_FAILED",
+                "MODEL_PART",
+                f"{model_id}/{part_id}",
+                _build_v3_telemetry_details(
+                    queue_wait_ms=0.0,
+                    retrieval_ms=err_ms,
+                    apply_ms=err_ms,
+                    total_server_ms=err_ms,
+                    cache_hit=True,
+                    model_id=model_id,
+                    part_id=part_id,
+                    reference_source_mode=profile_mode,
+                    matched_drawing=drawing_ref,
+                    operation_id=cache_job_id,
+                    status="failed",
+                    error_or_abort_reason=str(exc),
+                ),
+            )
+            raise
+        apply_ms = _ms_since(submitted_mono)
+        meta = _extract_apply_telemetry_meta(payload, drawing_ref=drawing_ref, fallback_ref_mode=profile_mode)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_APPLY_COMPANY_COMPLETED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=0.0,
+                retrieval_ms=apply_ms,
+                apply_ms=apply_ms,
+                total_server_ms=apply_ms,
+                cache_hit=True,
+                model_id=model_id,
+                part_id=part_id,
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=meta.get("reference_source_mode"),
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=cache_job_id,
+                status="completed",
+            ),
+        )
         return {
-            "job_id": f"mcache-{uuid.uuid4().hex[:8]}",
+            "job_id": cache_job_id,
             "kind": "analysis",
             "operation": "v3_apply_company_drawing",
             "status": "completed",
@@ -1589,6 +2088,13 @@ def submit_v3_apply_company_job(
             "queue_length": 0,
             "worker_limit": int(bridge.analysis_capacity_fn()),
             "cache_hit": True,
+            "timing": {
+                "queue_wait_ms": 0.0,
+                "retrieval_ms": apply_ms,
+                "apply_ms": apply_ms,
+                "total_server_ms": apply_ms,
+                "cache_hit": True,
+            },
             "result": payload,
         }
 
@@ -1596,6 +2102,7 @@ def submit_v3_apply_company_job(
     now = _utc_iso()
     owner_id = str(current_user.id)
     owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    req_meta = _capture_request_meta()
     with _v3_jobs_lock:
         existing = _active_v3_analysis_job_for_user(owner_id)
         if existing is not None:
@@ -1621,6 +2128,10 @@ def submit_v3_apply_company_job(
             "model_id": model_id,
             "part_id": part_id,
             "part_name": drawing_ref,
+            "drawing_ref": drawing_ref,
+            "reference_source_mode": profile_mode,
+            "request_meta": req_meta,
+            "submitted_mono": submitted_mono,
             "cache_hit": False,
             "result": None,
             "created_at": now,
@@ -1704,19 +2215,43 @@ def analyse_part_v3(
         customer_id=customer_id,
         reference_source_mode=ref_source_mode,
     )
-    result = _run_with_capacity_slot(
-        kind="analysis",
-        current_user=current_user,
-        model_id=model_id,
-        part_id=part_id,
-        operation="v3_analyse",
-        fast_cached=fast_hit,
-        fn=_work,
-    )
+    op_id = f"v3a-sync-{uuid.uuid4().hex[:8]}"
+    timing_out: Dict[str, float] = {}
+    try:
+        result = _run_with_capacity_slot(
+            kind="analysis",
+            current_user=current_user,
+            model_id=model_id,
+            part_id=part_id,
+            operation="v3_analyse",
+            fast_cached=fast_hit,
+            fn=_work,
+            timing_out=timing_out,
+        )
+    except Exception as exc:
+        _emit_v3_audit(
+            current_user.id,
+            "V3_ANALYSE_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+                analysis_ms=timing_out.get("exec_ms", 0.0),
+                total_server_ms=timing_out.get("total_server_ms", 0.0),
+                cache_hit=fast_hit,
+                model_id=model_id,
+                part_id=part_id,
+                reference_source_mode=ref_source_mode,
+                operation_id=op_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+            ),
+        )
+        raise
     assembly_hint = _compute_assembly_hint(result, part_id, svc)
     safe_result = _sanitize_analysis_for_role(result, bool(getattr(current_user, "is_admin", False)))
     profile = svc.store.get_profile(current_user.id)
-    return {
+    response_payload = {
         "engine_id": ENGINE_ID,
         "model_id": model_id,
         "part_id": part_id,
@@ -1728,6 +2263,28 @@ def analyse_part_v3(
         },
         "assembly_hint": assembly_hint,
     }
+    meta = _extract_analyse_telemetry_meta(response_payload, fallback_ref_mode=ref_source_mode)
+    _emit_v3_audit(
+        current_user.id,
+        "V3_ANALYSE_COMPLETED",
+        "MODEL_PART",
+        f"{model_id}/{part_id}",
+        _build_v3_telemetry_details(
+            queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+            analysis_ms=timing_out.get("exec_ms", 0.0),
+            total_server_ms=timing_out.get("total_server_ms", 0.0),
+            cache_hit=fast_hit,
+            model_id=model_id,
+            part_id=part_id,
+            face_count=meta.get("face_count"),
+            intent_count=meta.get("intent_count"),
+            reference_source_mode=meta.get("reference_source_mode"),
+            matched_drawing=meta.get("matched_drawing"),
+            operation_id=op_id,
+            status="completed",
+        ),
+    )
+    return response_payload
 
 
 @router.get("/mesh/{model_id}/{part_id}")
@@ -1830,8 +2387,11 @@ def apply_company_drawing_v3(
         profile_id=current_user.id,
         customer_id=body.get("customer_id") or None,
     )
+    op_id = f"v3m-sync-{uuid.uuid4().hex[:8]}"
+    profile_mode = svc.store.get_profile(current_user.id).get("reference_source_mode", "COMPANY_ONLY")
+    timing_out: Dict[str, float] = {}
     try:
-        return _run_with_capacity_slot(
+        payload = _run_with_capacity_slot(
             kind="analysis",
             current_user=current_user,
             model_id=model_id,
@@ -1839,9 +2399,76 @@ def apply_company_drawing_v3(
             operation="v3_apply_company_drawing",
             fast_cached=fast_hit,
             fn=_work,
+            timing_out=timing_out,
         )
     except ValueError as exc:
+        _emit_v3_audit(
+            current_user.id,
+            "V3_APPLY_COMPANY_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+                retrieval_ms=timing_out.get("exec_ms", 0.0),
+                apply_ms=timing_out.get("exec_ms", 0.0),
+                total_server_ms=timing_out.get("total_server_ms", 0.0),
+                cache_hit=fast_hit,
+                model_id=model_id,
+                part_id=part_id,
+                reference_source_mode=profile_mode,
+                matched_drawing=drawing_ref,
+                operation_id=op_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+            ),
+        )
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        _emit_v3_audit(
+            current_user.id,
+            "V3_APPLY_COMPANY_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+                retrieval_ms=timing_out.get("exec_ms", 0.0),
+                apply_ms=timing_out.get("exec_ms", 0.0),
+                total_server_ms=timing_out.get("total_server_ms", 0.0),
+                cache_hit=fast_hit,
+                model_id=model_id,
+                part_id=part_id,
+                reference_source_mode=profile_mode,
+                matched_drawing=drawing_ref,
+                operation_id=op_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+            ),
+        )
+        raise
+    meta = _extract_apply_telemetry_meta(payload, drawing_ref=drawing_ref, fallback_ref_mode=profile_mode)
+    _emit_v3_audit(
+        current_user.id,
+        "V3_APPLY_COMPANY_COMPLETED",
+        "MODEL_PART",
+        f"{model_id}/{part_id}",
+        _build_v3_telemetry_details(
+            queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+            retrieval_ms=timing_out.get("exec_ms", 0.0),
+            apply_ms=timing_out.get("exec_ms", 0.0),
+            total_server_ms=timing_out.get("total_server_ms", 0.0),
+            cache_hit=fast_hit,
+            model_id=model_id,
+            part_id=part_id,
+            intent_count=meta.get("intent_count"),
+            dimension_count=meta.get("dimension_count"),
+            view_count=meta.get("view_count"),
+            reference_source_mode=meta.get("reference_source_mode"),
+            matched_drawing=meta.get("matched_drawing"),
+            operation_id=op_id,
+            status="completed",
+        ),
+    )
+    return payload
 
 
 def _normalize_render_request(
@@ -1893,6 +2520,15 @@ def _normalize_render_request(
     thermal_zone_override = dict(tz_ov_raw) if isinstance(tz_ov_raw, dict) and len(tz_ov_raw) > 0 else None
     show_datum_symbols = bool(body.get("show_datum_symbols", True))
     show_overlay_circles = bool(body.get("show_overlay_circles", True))
+    bm_raw = str(body.get("balloon_mode") or "all_sequential").strip().lower()
+    balloon_mode = bm_raw if bm_raw in ("all_sequential", "cpk_only", "off") else "all_sequential"
+    bcs_raw = str(body.get("balloon_color_scheme") or "dual").strip().lower()
+    balloon_color_scheme = bcs_raw if bcs_raw in ("dual", "yellow") else "dual"
+    bnm_raw = str(body.get("balloon_numbering_mode") or "dual").strip().lower()
+    balloon_numbering_mode = bnm_raw if bnm_raw in ("dual", "unified") else "dual"
+    show_bom_balloons = bool(body.get("show_bom_balloons", False))
+    raw_iso = body.get("include_iso")
+    include_iso = None if raw_iso is None else bool(raw_iso)
     return {
         "model_id": model_id,
         "part_id": part_id,
@@ -1916,6 +2552,11 @@ def _normalize_render_request(
         "thermal_zone_override": thermal_zone_override,
         "show_datum_symbols": show_datum_symbols,
         "show_overlay_circles": show_overlay_circles,
+        "balloon_mode": balloon_mode,
+        "balloon_color_scheme": balloon_color_scheme,
+        "balloon_numbering_mode": balloon_numbering_mode,
+        "show_bom_balloons": show_bom_balloons,
+        "include_iso": include_iso,
         "force_rerender": bool(body.get("force_rerender", False)),
     }
 
@@ -1945,6 +2586,11 @@ def _compute_render_cache_key(params: Dict[str, Any]) -> str:
         "thermal_zone_override": params.get("thermal_zone_override"),
         "show_datum_symbols": params.get("show_datum_symbols", True),
         "show_overlay_circles": params.get("show_overlay_circles", True),
+        "balloon_mode": params.get("balloon_mode", "all_sequential"),
+        "balloon_color_scheme": params.get("balloon_color_scheme", "dual"),
+        "balloon_numbering_mode": params.get("balloon_numbering_mode", "dual"),
+        "show_bom_balloons": params.get("show_bom_balloons", False),
+        "include_iso": params.get("include_iso"),
         "selections": params["selections"],
     }
     raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
@@ -2017,6 +2663,7 @@ def _execute_v3_render_payload(
     cancel_event: Optional[threading.Event] = None,
     is_replay: bool = False,
     source_operation_id: Optional[str] = None,
+    queue_wait_ms: Optional[float] = None,
 ) -> Dict[str, Any]:
     model_id = params["model_id"]
     part_id = params["part_id"]
@@ -2029,7 +2676,7 @@ def _execute_v3_render_payload(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     started_at = _utc_iso()
-    started_mono = time.monotonic()
+    started_mono = time.perf_counter()
     try:
         res = _run_v3_isolated_or_direct(
             svc,
@@ -2056,6 +2703,11 @@ def _execute_v3_render_payload(
                 "thermal_zone_override": params.get("thermal_zone_override"),
                 "show_datum_symbols": bool(params.get("show_datum_symbols", True)),
                 "show_overlay_circles": bool(params.get("show_overlay_circles", True)),
+                "balloon_mode": str(params.get("balloon_mode") or "all_sequential"),
+                "balloon_color_scheme": str(params.get("balloon_color_scheme") or "dual"),
+                "balloon_numbering_mode": str(params.get("balloon_numbering_mode") or "dual"),
+                "show_bom_balloons": bool(params.get("show_bom_balloons", False)),
+                "include_iso": params.get("include_iso"),
             },
             lambda: svc.render_and_optionally_archive(
                 params["stp_path"],
@@ -2079,6 +2731,11 @@ def _execute_v3_render_payload(
                 thermal_zone_override=params.get("thermal_zone_override"),
                 show_datum_symbols=bool(params.get("show_datum_symbols", True)),
                 show_overlay_circles=bool(params.get("show_overlay_circles", True)),
+                balloon_mode=str(params.get("balloon_mode") or "all_sequential"),
+                balloon_color_scheme=str(params.get("balloon_color_scheme") or "dual"),
+                balloon_numbering_mode=str(params.get("balloon_numbering_mode") or "dual"),
+                show_bom_balloons=bool(params.get("show_bom_balloons", False)),
+                include_iso=params.get("include_iso"),
             ),
             job_id=job_id,
             cancel_event=cancel_event,
@@ -2093,7 +2750,8 @@ def _execute_v3_render_payload(
             message=f"V5.8 出圖失敗：{exc}",
             started_at=started_at,
             completed_at=_utc_iso(),
-            elapsed_seconds=time.monotonic() - started_mono,
+            elapsed_seconds=time.perf_counter() - started_mono,
+            queue_wait_ms=queue_wait_ms,
             result_payload=None,
             failure={
                 "error_type": type(exc).__name__,
@@ -2160,6 +2818,16 @@ def _execute_v3_render_payload(
         "audit": res.get("audit"),
         "archived": res.get("archived"),
         "archived_snapshot_id": (res.get("archived") or {}).get("snapshot_id"),
+        "balloon_mode": res.get("balloon_mode", params.get("balloon_mode", "all_sequential")),
+        "balloon_color_scheme": res.get("balloon_color_scheme", params.get("balloon_color_scheme", "dual")),
+        "balloon_numbering_mode": res.get("balloon_numbering_mode", params.get("balloon_numbering_mode", "dual")),
+        "show_bom_balloons": res.get("show_bom_balloons", params.get("show_bom_balloons", False)),
+        "include_iso": res.get("include_iso", params.get("include_iso")),
+        "fai_balloon_table": list(res.get("fai_balloon_table") or []),
+        "bom_balloon_table": list(res.get("bom_balloon_table") or []),
+        "sheet_size_mm": list(res.get("sheet_size_mm") or [420.0, 297.0]),
+        "dimension_hotspots": list(res.get("dimension_hotspots") or []),
+        "interactive_2d_edges": list(res.get("interactive_2d_edges") or []),
         "cache_hit": False,
     }
 
@@ -2197,6 +2865,15 @@ def _execute_v3_render_payload(
         for pdir in pruned_dirs:
             _safe_remove_render_dir(bridge, pdir)
 
+    elapsed_sec = time.perf_counter() - started_mono
+    render_ms = round(max(0.0, elapsed_sec * 1000.0), 2)
+    q_ms = _sanitize_ms(queue_wait_ms) if queue_wait_ms is not None else 0.0
+    payload["timing"] = {
+        "queue_wait_ms": q_ms,
+        "render_ms": render_ms,
+        "total_server_ms": round(q_ms + render_ms, 2),
+        "cache_hit": False,
+    }
     _write_v3_operation_audit(
         bridge,
         current_user,
@@ -2206,7 +2883,8 @@ def _execute_v3_render_payload(
         message="V5.8 隔離重跑完成" if is_replay else "V5.8 工程圖已完成並保存稽核快照",
         started_at=started_at,
         completed_at=_utc_iso(),
-        elapsed_seconds=time.monotonic() - started_mono,
+        elapsed_seconds=elapsed_sec,
+        queue_wait_ms=q_ms,
         result_payload=payload,
         failure=None,
         source_operation_id=source_operation_id,
@@ -2254,6 +2932,7 @@ def _v3_render_job_payload(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": job.get("created_at"),
         "started_at": job.get("started_at"),
         "completed_at": job.get("completed_at"),
+        "timing": job.get("timing"),
     }
     if job.get("status") == "completed" and job.get("result") is not None:
         out["result"] = job["result"]
@@ -2298,9 +2977,24 @@ def _run_async_v3_render_job(
 ) -> None:
     acquired = False
     cancel_ev = _get_cancel_event(job_id)
+    with _v3_jobs_lock:
+        init_job = dict(_v3_render_jobs.get(job_id) or {})
+    submitted_mono = float(init_job.get("submitted_mono") or time.perf_counter())
+    req_meta = init_job.get("request_meta")
+    ref_source_mode = init_job.get("reference_source_mode")
+    if not ref_source_mode:
+        try:
+            ref_source_mode = svc.store.get_profile(current_user.id).get("reference_source_mode", "COMPANY_ONLY")
+        except Exception:
+            ref_source_mode = None
+    model_id = str(params.get("model_id") or "")
+    part_id = str(params.get("part_id") or "")
+    started_mono: Optional[float] = None
     try:
         _acquire_slot_cancellable(bridge.annotation_slots, bridge.annotation_capacity_fn, cancel_ev, job_id)
         acquired = True
+        started_mono = time.perf_counter()
+        queue_wait_ms = _ms_since(submitted_mono, started_mono)
         now = _utc_iso()
         with _v3_jobs_lock:
             if job_id in _v3_render_jobs:
@@ -2324,9 +3018,20 @@ def _run_async_v3_render_job(
             cancel_event=cancel_ev,
             is_replay=is_replay,
             source_operation_id=source_operation_id,
+            queue_wait_ms=queue_wait_ms,
         )
         if cancel_ev.is_set():
             raise IsolatedWorkerCancelledError(_get_cancel_reason(job_id) or "背景出圖任務已取消並釋放資源。")
+        end_mono = time.perf_counter()
+        render_ms = _ms_since(started_mono, end_mono)
+        total_server_ms = _ms_since(submitted_mono, end_mono)
+        timing_info = {
+            "queue_wait_ms": queue_wait_ms,
+            "render_ms": render_ms,
+            "total_server_ms": total_server_ms,
+            "cache_hit": False,
+        }
+        payload["timing"] = timing_info
         done_at = _utc_iso()
         with _v3_jobs_lock:
             if job_id in _v3_render_jobs:
@@ -2336,25 +3041,85 @@ def _run_async_v3_render_job(
                     progress=1.0,
                     message="V5.8 隔離重跑已完成" if is_replay else "V5.8 工程圖已完成並自動保存至歷史紀錄",
                     result=payload,
+                    timing=timing_info,
                     completed_at=done_at,
                 )
+        meta = _extract_render_telemetry_meta(payload, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_COMPLETED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=queue_wait_ms,
+                render_ms=render_ms,
+                total_server_ms=total_server_ms,
+                cache_hit=False,
+                model_id=model_id,
+                part_id=part_id,
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=ref_source_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=meta.get("operation_id") or job_id,
+                render_id=meta.get("render_id"),
+                status="completed",
+                request_meta=req_meta,
+                extra={"is_replay": bool(is_replay)},
+            ),
+        )
     except IsolatedWorkerCancelledError as exc:
         done_at = _utc_iso()
+        end_mono = time.perf_counter()
+        q_ms = _ms_since(submitted_mono, started_mono if started_mono is not None else end_mono)
+        r_ms = _ms_since(started_mono, end_mono) if started_mono is not None else 0.0
+        total_ms = _ms_since(submitted_mono, end_mono)
         reason = _get_cancel_reason(job_id) or str(exc)
+        fail_stage = "cancelled"
         with _v3_jobs_lock:
             if job_id in _v3_render_jobs:
                 cur_stage = _v3_render_jobs[job_id].get("stage")
+                fail_stage = "timeout" if cur_stage == "timeout" else "cancelled"
                 _v3_render_jobs[job_id].update(
                     status="error",
-                    stage="timeout" if cur_stage == "timeout" else "cancelled",
+                    stage=fail_stage,
                     progress=1.0,
                     error=reason,
                     message=reason,
                     cancelled=True,
                     completed_at=done_at,
                 )
+        meta = _extract_render_telemetry_meta(None, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=q_ms,
+                render_ms=r_ms,
+                total_server_ms=total_ms,
+                cache_hit=False,
+                model_id=model_id,
+                part_id=part_id,
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=ref_source_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=job_id,
+                status=fail_stage,
+                error_or_abort_reason=reason,
+                request_meta=req_meta,
+            ),
+        )
     except Exception as exc:
         done_at = _utc_iso()
+        end_mono = time.perf_counter()
+        q_ms = _ms_since(submitted_mono, started_mono if started_mono is not None else end_mono)
+        r_ms = _ms_since(started_mono, end_mono) if started_mono is not None else 0.0
+        total_ms = _ms_since(submitted_mono, end_mono)
         with _v3_jobs_lock:
             if job_id in _v3_render_jobs:
                 _v3_render_jobs[job_id].update(
@@ -2365,6 +3130,30 @@ def _run_async_v3_render_job(
                     message=f"工程圖生成失敗：{exc}",
                     completed_at=done_at,
                 )
+        meta = _extract_render_telemetry_meta(None, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_FAILED",
+            "MODEL_PART",
+            f"{model_id}/{part_id}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=q_ms,
+                render_ms=r_ms,
+                total_server_ms=total_ms,
+                cache_hit=False,
+                model_id=model_id,
+                part_id=part_id,
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=ref_source_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=job_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+                request_meta=req_meta,
+            ),
+        )
     finally:
         if acquired:
             bridge.annotation_slots.release()
@@ -2397,6 +3186,8 @@ def submit_v3_replay_job(
     cache_key = _compute_render_cache_key(params)
     job_id = f"v3rep-{uuid.uuid4().hex[:10]}"
     now = _utc_iso()
+    submitted_mono = time.perf_counter()
+    req_meta = _capture_request_meta()
     owner_id = str(admin.id)
     owner_name = str(getattr(admin, "display_name", "") or owner_id)
     with _v3_jobs_lock:
@@ -2413,6 +3204,8 @@ def submit_v3_replay_job(
             "model_id": params.get("model_id"),
             "part_id": params.get("part_id"),
             "part_name": params.get("part_name") or params.get("part_id"),
+            "request_meta": req_meta,
+            "submitted_mono": submitted_mono,
             "cache_hit": False,
             "result": None,
             "created_at": now,
@@ -2456,17 +3249,52 @@ def submit_v3_render_job(
     current_user: CurrentUser = Depends(require_user),
 ):
     """80+ user queued V5.5 render with instant cache hit & atomic per-account 1-job concurrency lock."""
+    submitted_mono = time.perf_counter()
     bridge = _require_bridge()
     bridge.reject_heavy_fn()
     params = _normalize_render_request(body, current_user)
     svc = get_v3_service()
     cache_key = _compute_render_cache_key(params)
+    profile_mode = svc.store.get_profile(current_user.id).get("reference_source_mode", "COMPANY_ONLY")
 
     # 1. Instant Cache Hit: zero queue wait, zero OCC recompute, zero slot consumed!
     cached_payload = _lookup_valid_cached_render(bridge, svc, current_user.id, params, cache_key)
     if cached_payload is not None:
+        cache_job_id = f"cache-{uuid.uuid4().hex[:8]}"
+        render_ms = _ms_since(submitted_mono)
+        timing_info = {
+            "queue_wait_ms": 0.0,
+            "render_ms": render_ms,
+            "total_server_ms": render_ms,
+            "cache_hit": True,
+        }
+        cached_payload["timing"] = timing_info
+        cached_payload["operation_id"] = cache_job_id
+        meta = _extract_render_telemetry_meta(cached_payload, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_COMPLETED",
+            "MODEL_PART",
+            f"{params['model_id']}/{params['part_id']}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=0.0,
+                render_ms=render_ms,
+                total_server_ms=render_ms,
+                cache_hit=True,
+                model_id=params["model_id"],
+                part_id=params["part_id"],
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=profile_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=meta.get("operation_id") or cache_job_id,
+                render_id=meta.get("render_id"),
+                status="completed",
+            ),
+        )
         return {
-            "job_id": f"cache-{uuid.uuid4().hex[:8]}",
+            "job_id": cache_job_id,
             "status": "completed",
             "stage": "completed",
             "progress": 1.0,
@@ -2475,6 +3303,8 @@ def submit_v3_render_job(
             "queue_length": 0,
             "worker_limit": int(bridge.annotation_capacity_fn()),
             "cache_hit": True,
+            "operation_id": meta.get("operation_id") or cache_job_id,
+            "timing": timing_info,
             "result": cached_payload,
         }
 
@@ -2483,6 +3313,7 @@ def submit_v3_render_job(
     now = _utc_iso()
     owner_id = str(current_user.id)
     owner_name = str(getattr(current_user, "display_name", "") or owner_id)
+    req_meta = _capture_request_meta()
     with _v3_jobs_lock:
         existing = _active_v3_render_job_for_user(owner_id)
         if existing is not None:
@@ -2507,6 +3338,9 @@ def submit_v3_render_job(
             "model_id": params["model_id"],
             "part_id": params["part_id"],
             "part_name": params["part_name"],
+            "reference_source_mode": profile_mode,
+            "request_meta": req_meta,
+            "submitted_mono": submitted_mono,
             "cache_hit": False,
             "result": None,
             "created_at": now,
@@ -2562,13 +3396,45 @@ def render_drawing_v3(
     current_user: CurrentUser = Depends(require_user),
 ):
     """Backwards-compatible synchronous V5.5 render (with instant cache hit + per-account lock + auto history)."""
+    submitted_mono = time.perf_counter()
     bridge = _require_bridge()
     params = _normalize_render_request(body, current_user)
     svc = get_v3_service()
     cache_key = _compute_render_cache_key(params)
+    profile_mode = svc.store.get_profile(current_user.id).get("reference_source_mode", "COMPANY_ONLY")
 
     cached_payload = _lookup_valid_cached_render(bridge, svc, current_user.id, params, cache_key)
     if cached_payload is not None:
+        render_ms = _ms_since(submitted_mono)
+        cached_payload["timing"] = {
+            "queue_wait_ms": 0.0,
+            "render_ms": render_ms,
+            "total_server_ms": render_ms,
+            "cache_hit": True,
+        }
+        meta = _extract_render_telemetry_meta(cached_payload, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_COMPLETED",
+            "MODEL_PART",
+            f"{params['model_id']}/{params['part_id']}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=0.0,
+                render_ms=render_ms,
+                total_server_ms=render_ms,
+                cache_hit=True,
+                model_id=params["model_id"],
+                part_id=params["part_id"],
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=profile_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=meta.get("operation_id") or f"cache-{uuid.uuid4().hex[:8]}",
+                render_id=meta.get("render_id"),
+                status="completed",
+            ),
+        )
         return cached_payload
 
     existing = _active_v3_render_job_for_user(str(current_user.id))
@@ -2583,14 +3449,74 @@ def render_drawing_v3(
             },
         )
 
-    return _run_with_capacity_slot(
-        kind="annotation",
-        current_user=current_user,
-        model_id=params["model_id"],
-        part_id=params["part_id"],
-        operation="v3_render",
-        fn=lambda: _execute_v3_render_payload(bridge, svc, current_user, params, cache_key),
+    op_id = f"v3r-sync-{uuid.uuid4().hex[:8]}"
+    timing_out: Dict[str, float] = {}
+    try:
+        payload = _run_with_capacity_slot(
+            kind="annotation",
+            current_user=current_user,
+            model_id=params["model_id"],
+            part_id=params["part_id"],
+            operation="v3_render",
+            fn=lambda: _execute_v3_render_payload(bridge, svc, current_user, params, cache_key, job_id=op_id),
+            timing_out=timing_out,
+        )
+    except Exception as exc:
+        meta = _extract_render_telemetry_meta(None, params)
+        _emit_v3_audit(
+            current_user.id,
+            "V3_RENDER_FAILED",
+            "MODEL_PART",
+            f"{params['model_id']}/{params['part_id']}",
+            _build_v3_telemetry_details(
+                queue_wait_ms=timing_out.get("queue_wait_ms", 0.0),
+                render_ms=timing_out.get("exec_ms", 0.0),
+                total_server_ms=timing_out.get("total_server_ms", 0.0),
+                cache_hit=False,
+                model_id=params["model_id"],
+                part_id=params["part_id"],
+                intent_count=meta.get("intent_count"),
+                dimension_count=meta.get("dimension_count"),
+                view_count=meta.get("view_count"),
+                reference_source_mode=profile_mode,
+                matched_drawing=meta.get("matched_drawing"),
+                operation_id=op_id,
+                status="failed",
+                error_or_abort_reason=str(exc),
+            ),
+        )
+        raise
+    timing_info = {
+        "queue_wait_ms": timing_out.get("queue_wait_ms", 0.0),
+        "render_ms": timing_out.get("exec_ms", 0.0),
+        "total_server_ms": timing_out.get("total_server_ms", 0.0),
+        "cache_hit": False,
+    }
+    payload["timing"] = timing_info
+    meta = _extract_render_telemetry_meta(payload, params)
+    _emit_v3_audit(
+        current_user.id,
+        "V3_RENDER_COMPLETED",
+        "MODEL_PART",
+        f"{params['model_id']}/{params['part_id']}",
+        _build_v3_telemetry_details(
+            queue_wait_ms=timing_info["queue_wait_ms"],
+            render_ms=timing_info["render_ms"],
+            total_server_ms=timing_info["total_server_ms"],
+            cache_hit=False,
+            model_id=params["model_id"],
+            part_id=params["part_id"],
+            intent_count=meta.get("intent_count"),
+            dimension_count=meta.get("dimension_count"),
+            view_count=meta.get("view_count"),
+            reference_source_mode=profile_mode,
+            matched_drawing=meta.get("matched_drawing"),
+            operation_id=meta.get("operation_id") or op_id,
+            render_id=meta.get("render_id"),
+            status="completed",
+        ),
     )
+    return payload
 
 
 @router.get("/render-history")
@@ -2629,6 +3555,12 @@ def get_latest_v3_render_for_part(
     )
     if not item or not _render_files_still_exist(bridge, str(item.get("output_dir_rel") or "")):
         return {"found": False, "item": None}
+    # Never auto-restore a stale render from an older engine version (prevents old
+    # 5.9.0 defaults like show_bom_balloons=True or missing arc_points_paper_mm from
+    # poisoning a freshly upgraded workbench; older renders stay accessible in history list).
+    item_ev = str(item.get("engine_version") or "").strip()
+    if item_ev and item_ev != str(ENGINE_VERSION):
+        return {"found": False, "item": None, "stale_engine_version": item_ev}
     res_payload = dict(item.get("result") or {})
     res_payload["history_id"] = item["history_id"]
     res_payload["cache_hit"] = True
@@ -2827,6 +3759,86 @@ def preview_reference_drawing_v3(
         cached_svg.write_text(svg_str, encoding="utf-8")
 
     return FileResponse(str(cached_svg), media_type="image/svg+xml")
+
+
+@router.post("/telemetry/e2e")
+def report_v3_e2e_telemetry(
+    body: Dict[str, Any] = Body(...),
+    current_user: CurrentUser = Depends(require_user),
+):
+    """Record authenticated client-to-visible E2E timing telemetry joined by operation_id / render_id."""
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Invalid telemetry payload")
+    event_type = _sanitize_str(body.get("event_type"), max_len=80)
+    if not event_type:
+        raise HTTPException(status_code=400, detail="event_type is required")
+
+    raw_e2e = body.get("e2e_visible_ms")
+    if raw_e2e is None or isinstance(raw_e2e, bool):
+        raise HTTPException(status_code=400, detail="e2e_visible_ms must be a finite number")
+    e2e_visible_ms = _sanitize_ms(raw_e2e)
+    if e2e_visible_ms is None:
+        raise HTTPException(status_code=400, detail="e2e_visible_ms must be a finite number")
+
+    operation_id = _sanitize_str(body.get("operation_id"), max_len=120)
+    render_id = _sanitize_str(body.get("render_id"), max_len=160)
+    model_id = _sanitize_str(body.get("model_id"), max_len=160) or ""
+    part_id = _sanitize_str(body.get("part_id"), max_len=160) or ""
+    error_reason = _sanitize_str(body.get("error_reason") or body.get("error_or_abort_reason"), max_len=500, scrub_secrets=True)
+    raw_status = _sanitize_str(body.get("status"), max_len=40)
+    status = raw_status or ("failed" if error_reason else "completed")
+    is_fail = status.lower() in {"failed", "error", "cancelled", "timeout"} or bool(error_reason)
+
+    details: Dict[str, Any] = {
+        "event_type": event_type,
+        "operation_id": operation_id,
+        "render_id": render_id,
+        "model_id": model_id,
+        "part_id": part_id,
+        "e2e_visible_ms": e2e_visible_ms,
+        "engine_version": ENGINE_VERSION,
+        "status": status,
+        "result": "FAILURE" if is_fail else "SUCCESS",
+    }
+    if isinstance(body.get("cache_hit"), bool):
+        details["cache_hit"] = bool(body["cache_hit"])
+    for ms_key in ("queue_wait_ms", "analysis_ms", "retrieval_ms", "apply_ms", "render_ms", "total_server_ms", "image_load_ms", "total_client_ms"):
+        if body.get(ms_key) is not None:
+            sanitized_val = _sanitize_ms(body.get(ms_key))
+            if sanitized_val is not None:
+                details[ms_key] = sanitized_val
+    for int_key in ("view_count", "dimension_count", "intent_count", "face_count"):
+        if body.get(int_key) is not None:
+            sanitized_int = _sanitize_int(body.get(int_key))
+            if sanitized_int is not None:
+                details[int_key] = sanitized_int
+    ref_mode = _sanitize_str(body.get("reference_source_mode"), max_len=64)
+    if ref_mode:
+        details["reference_source_mode"] = ref_mode
+    matched_dwg = _sanitize_str(body.get("matched_drawing"), max_len=240)
+    if matched_dwg:
+        details["matched_drawing"] = matched_dwg
+    if error_reason:
+        details["error_reason"] = error_reason
+        details["error_or_abort_reason"] = error_reason
+
+    sanitized_details = safe_details(details)
+    target_id = operation_id or render_id or (f"{model_id}/{part_id}" if model_id else event_type)
+    _emit_v3_audit(
+        current_user.id,
+        "V3_E2E_TIMING",
+        "V3_OPERATION",
+        target_id,
+        sanitized_details,
+    )
+    return {
+        "status": "ok",
+        "action": "V3_E2E_TIMING",
+        "event_type": event_type,
+        "operation_id": operation_id,
+        "render_id": render_id,
+        "e2e_visible_ms": e2e_visible_ms,
+    }
 
 
 @router.get("/jobs/active")

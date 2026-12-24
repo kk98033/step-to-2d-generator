@@ -243,6 +243,10 @@ def _reproject_intent_for_frame(
       orthogonal 2D basis transform between matching view planes of ``base_frame`` and ``active_frame``.
     """
     out = dict(intent)
+    if str(intent.get("source_layer") or "").upper() == "USER_2D_PICK":
+        if not out.get("anchors_by_view") and isinstance(out.get("anchors"), Mapping):
+            out["anchors_by_view"] = dict(out["anchors"])
+        return out
     orig_ancs = dict(intent.get("anchors_by_view") or {})
     mr_role = str(intent.get("measurement_role") or "").upper()
     dt = str(intent.get("dim_type") or "").upper()
@@ -592,9 +596,9 @@ def _tag_orthographic_edges_by_solid(
     cell_sz = 4.0
     tol_match = 0.18
 
-    # Build fast 2D segment/circle index for each secondary solid (solids[1:9]); unmatched edges default to solid_0 ("VISIBLE").
+    # Build fast 2D segment/circle index for each secondary solid (solids[1:16]); unmatched edges default to solid_0 ("VISIBLE").
     sec_indices: list[tuple[int, dict[tuple[int, int], list[tuple[float, float, float, float]]], list[tuple[float, float, float]]]] = []
-    for s_idx in range(1, min(len(solids), 10)):
+    for s_idx in range(1, min(len(solids), 16)):
         sol = solids[s_idx]
         n_faces = 0
         fe = TopExp_Explorer(sol, TopAbs_FACE)
@@ -716,12 +720,11 @@ def _tag_orthographic_edges_by_solid(
                     if all(_pt_near_solid(sp, sg, circs) for sp in sample_pts):
                         matched_idx = s_idx
                         break
+        e_copy = dict(e)
+        e_copy["solid_index"] = matched_idx
         if matched_idx > 0:
-            e_copy = dict(e)
             e_copy["layer"] = _solid_layer_name(matched_idx)
-            tagged.append(e_copy)
-        else:
-            tagged.append(e)
+        tagged.append(e_copy)
     return tagged
 
 
@@ -864,6 +867,7 @@ project_point = _project_point_6
 
 _DARK_THEME_PALETTE: dict[str, str] = {
     "VISIBLE": "#ffffff",
+    "VISIBLE_BLIND_HOLE": "#38bdf8",
     "VISIBLE_SOLID_1": "#ffffff",
     "VISIBLE_SOLID_2": "#f1f5f9",
     "VISIBLE_SOLID_3": "#e2e8f0",
@@ -880,6 +884,8 @@ _DARK_THEME_PALETTE: dict[str, str] = {
     "TITLE": "#38bdf8",
     "NOTES": "#facc15",
     "CPK_SYMBOL": "#facc15",
+    "FAI_BALLOON": "#f87171",
+    "BOM_BALLOON": "#38bdf8",
     "CALLOUT": "#00f040",
     "CALLOUT_THROUGH": "#facc15",
     "CALLOUT_BLIND": "#38bdf8",
@@ -897,6 +903,7 @@ _DARK_THEME_PALETTE: dict[str, str] = {
 
 _LIGHT_THEME_PALETTE: dict[str, str] = {
     "VISIBLE": "#111827",
+    "VISIBLE_BLIND_HOLE": "#0369a1",
     "VISIBLE_SOLID_1": "#111827",
     "VISIBLE_SOLID_2": "#1f2937",
     "VISIBLE_SOLID_3": "#334155",
@@ -913,6 +920,8 @@ _LIGHT_THEME_PALETTE: dict[str, str] = {
     "TITLE": "#1e293b",
     "NOTES": "#1e293b",
     "CPK_SYMBOL": "#b45309",
+    "FAI_BALLOON": "#dc2626",
+    "BOM_BALLOON": "#0284c7",
     "CALLOUT": "#047857",
     "CALLOUT_THROUGH": "#b45309",
     "CALLOUT_BLIND": "#0284c7",
@@ -1095,6 +1104,7 @@ def _setup_v3_document(paper_scale: float, *, fine_lineweight: bool = False) -> 
     # Industrial CAD layers (ACI colors for AutoCAD + themed true-color overrides for PNG/PDF exports)
     layer_specs = [
         ("VISIBLE", 7, "CONTINUOUS", vis_lw),
+        ("VISIBLE_BLIND_HOLE", 4, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_1", 7, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_2", 7, "CONTINUOUS", vis_lw),
         ("VISIBLE_SOLID_3", 7, "CONTINUOUS", vis_lw),
@@ -1111,6 +1121,8 @@ def _setup_v3_document(paper_scale: float, *, fine_lineweight: bool = False) -> 
         ("TITLE", 4, "CONTINUOUS", 15),
         ("NOTES", 2, "CONTINUOUS", 15),
         ("CPK_SYMBOL", 2, "CONTINUOUS", dim_lw),
+        ("FAI_BALLOON", 1, "CONTINUOUS", 25),
+        ("BOM_BALLOON", 4, "CONTINUOUS", 18),
         ("CALLOUT", 3, "CONTINUOUS", dim_lw),
         ("CALLOUT_THROUGH", 2, "CONTINUOUS", dim_lw),
         ("CALLOUT_BLIND", 4, "CONTINUOUS", dim_lw),
@@ -6634,6 +6646,12 @@ from .v3_renderer_overlays import (  # noqa: E402
     _plan_detail_b_micro_cluster,
     _maybe_build_detail_b_inset,
     draw_surface_zones_overlay,
+    _place_view_sequential_balloons,
+    _draw_assembly_bom_balloons,
+    _collect_blind_holes_3d,
+    _tag_blind_hole_edges_for_view,
+    _build_dimension_hotspots_paper,
+    _build_interactive_2d_edges_paper,
 )
 
 
@@ -6677,6 +6695,11 @@ def render_v3_drawing(
     spec_tables: Sequence[dict[str, Any]] | None = None,
     use_iso_cross_layout: bool = True,
     png_dpi: int = 300,
+    balloon_mode: str = "all_sequential",
+    balloon_color_scheme: str = "dual",
+    balloon_numbering_mode: str = "dual",
+    show_bom_balloons: bool = False,
+    include_iso: bool | None = None,
 ) -> dict[str, Any]:
     """Render a complete V3/V4 1:1 mm multiview DXF + PDF + Dual Dark/Light PNG and run strict audit.
 
@@ -6689,6 +6712,13 @@ def render_v3_drawing(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     eff_theme = "light" if str(render_theme or "dark").strip().lower() == "light" else "dark"
+    _bm_norm = str(balloon_mode or "all_sequential").strip().lower()
+    eff_balloon_mode = _bm_norm if _bm_norm in ("all_sequential", "cpk_only", "off") else "all_sequential"
+    _bcs_norm = str(balloon_color_scheme or "dual").strip().lower()
+    eff_balloon_color_scheme = _bcs_norm if _bcs_norm in ("dual", "yellow") else "dual"
+    _bnm_norm = str(balloon_numbering_mode or "dual").strip().lower()
+    eff_balloon_numbering_mode = _bnm_norm if _bnm_norm in ("dual", "unified") else "dual"
+    eff_show_bom_balloons = bool(show_bom_balloons)
 
     classification = analysis.get("classification") or {}
     part_family = str(classification.get("part_family") or "GENERAL")
@@ -6754,7 +6784,7 @@ def render_v3_drawing(
                 enabled_list.append(v_l)
 
     has_explicit_enabled = len(enabled_list) > 0
-    want_iso = ("iso" in enabled_list)
+    want_iso = ("iso" in enabled_list) if include_iso is None else bool(include_iso)
     want_auxiliary = ("auxiliary" in enabled_list) or ("auxiliary" in explicit_sel_views)
     if has_explicit_enabled:
         want_section = ("section" in enabled_list) or bool(include_section) or ("section" in multi_view_requested)
@@ -6849,8 +6879,12 @@ def render_v3_drawing(
                 active_views.insert(f_idx_c, "back")
             protected_views.add("back")
             back_explicitly_requested = True
-        if "iso" in cold_extras:
+        if "iso" in cold_extras and include_iso is None:
             want_iso = True
+    if include_iso is False:
+        want_iso = False
+    elif include_iso is True:
+        want_iso = True
 
     # V5.2 Sprint C3: Smooth G1 tangent edges (Rg1LineVCompound) for non-rotational, non-molded-housing parts
     use_smooth_tangents = (not is_rot_sym) and (part_family.upper() != "HOUSING_BLOWER")
@@ -7001,6 +7035,8 @@ def render_v3_drawing(
         view_names=list(active_views),
         include_smooth_tangents=use_smooth_tangents,
     )
+    # V5.9 Phase 4: Collect verified 3D blind holes / counterbores for VISIBLE_BLIND_HOLE cyan-blue layer routing
+    blind_holes_3d = _collect_blind_holes_3d(aag, cylinders, intents_by_id)
 
     if (
         section_view_data is not None
@@ -7377,8 +7413,26 @@ def render_v3_drawing(
             else None
         )
     )
+    # V5.9.1 Forcecon Standard Note #2 Legend: ensure CPK/FAI balloon legend appears cleanly when balloons are active
+    eff_drawing_notes_v5: list[str] = [str(n) for n in (drawing_notes or ()) if str(n or "").strip()]
+    if eff_balloon_mode != "off":
+        _has_cpk_fai_note = any(
+            any(tok in str(n or "").upper() for tok in ("CPK", "FAI", "重點尺寸", "重點管制", "重要管制", "檢驗尺寸"))
+            for n in eff_drawing_notes_v5
+        )
+        if not _has_cpk_fai_note:
+            _forcecon_note2 = (
+                "符號 <XX> 為重點管制尺寸 (CPK >= 1.33)，需做製程能力檢驗。"
+                if eff_balloon_mode == "cpk_only"
+                else "符號 <XX> 為重點管制尺寸 (CPK >= 1.33)；符號 (XX) 為首件檢驗尺寸 (FAI)。"
+            )
+            if len(eff_drawing_notes_v5) >= 1:
+                eff_drawing_notes_v5.insert(1, _forcecon_note2)
+            else:
+                eff_drawing_notes_v5.append(_forcecon_note2)
+
     clean_notes_for_layout = prepare_full_notes_v5(
-        drawing_notes,
+        eff_drawing_notes_v5,
         unmodeled_views=unmodeled_views_list,
         max_notes=30,
     )
@@ -7437,6 +7491,10 @@ def render_v3_drawing(
     active_fine_scale: float | None = None
     fine_scale_queue: list[float] = []
     fine_refine_done = False
+    final_fai_balloon_table: list[dict[str, Any]] = []
+    final_bom_balloon_table: list[dict[str, Any]] = []
+    final_dimension_hotspots: list[dict[str, Any]] = []
+    final_interactive_2d_edges: list[dict[str, Any]] = []
 
     def _step_down_scale() -> None:
         nonlocal attempt_idx, allow_detail_b, failed_hi_scale, active_fine_scale
@@ -7468,6 +7526,13 @@ def render_v3_drawing(
         view_occupied_segs: dict[str, list[tuple[tuple[float, float], tuple[float, float]]]] = {v: [] for v in view_order}
         pending_cutline_labels: dict[str, list[dict[str, Any]]] = {}
         total_circle_arcs = 0
+        # V5.9.1 Per-attempt clean reset for Forcecon dual/unified sequential balloons, BOM balloons, and hotspots
+        fai_balloon_table: list[dict[str, Any]] = []
+        bom_balloon_table: list[dict[str, Any]] = []
+        used_balloon_nums: set[int] = set()
+        seq_balloon_state: dict[str, int] = {"fai_next": 1, "cpk_next": 1, "unified_next": 1}
+        pending_balloon_passes: list[dict[str, Any]] = []
+        rendered_dim_hotspots_ms: list[dict[str, Any]] = []
 
         for idx, v in enumerate(view_order):
             active_sec_vd = (
@@ -7580,8 +7645,13 @@ def render_v3_drawing(
                         msp, _hid_list_v, ox, oy, "HIDDEN", part_max_dim=part_max_dim_v
                     )
                     total_circle_arcs += c_hid
+                vis_edges_to_draw = (
+                    _tag_blind_hole_edges_for_view(vd.get("visible") or [], v, blind_holes_3d, active_frame)
+                    if blind_holes_3d and v in CANONICAL_ORTHO_VIEWS
+                    else (vd.get("visible") or [])
+                )
                 _, c_vis = _draw_hlr_edges(
-                    msp, vd.get("visible") or [], ox, oy, "VISIBLE", part_max_dim=part_max_dim_v
+                    msp, vis_edges_to_draw, ox, oy, "VISIBLE", part_max_dim=part_max_dim_v
                 )
                 total_circle_arcs += c_vis
                 tan_segs = _draw_aag_tangent_transition_edges(
@@ -7715,6 +7785,7 @@ def render_v3_drawing(
             if not items_in:
                 return
             items = list(items_in)
+            pending_dim_balloons_v: list[dict[str, Any]] = []
             angular_wedges: list[tuple[tuple[float, float], float, float]] = []
             drawn_pitch_circles: list[tuple[tuple[float, float], float]] = []
             used_ref_ang_indices: set[int] = set()
@@ -8023,7 +8094,10 @@ def render_v3_drawing(
                 is_ref_dim = bool(sel.get("is_reference") or str(tol_cfg_sel.get("mode") or "").upper() == "REFERENCE")
                 pat_cnt = int(sel.get("pattern_count") or intent.get("pattern_count") or 1)
                 cpk_sym = str(sel.get("cpk_symbol") or "").strip() or None
-                is_crit_cpk = bool(sel.get("is_critical_cpk") or bool(cpk_sym))
+                _parsed_cpk_sel = _parse_cpk_symbol(cpk_sym) if cpk_sym else None
+                _sym_is_hex_sel = (_parsed_cpk_sel is not None and _parsed_cpk_sel[0] == "HEX")
+                _sym_is_fai_sel = (_parsed_cpk_sel is not None and _parsed_cpk_sel[0] == "CIRCLE")
+                is_crit_cpk = bool(_sym_is_hex_sel or (bool(sel.get("is_critical_cpk")) and not _sym_is_fai_sel))
                 prefix_parsed, up_dev, lo_dev = _parse_tolerance_label(label, tol_cfg_sel)
                 prefix = prefix_parsed or str(sel.get("prefix") or "") or str(intent.get("default_prefix") or "")
                 # Round-3 P0 #2: Extract GT nominal + 3D measured nominal for unilateral double-tolerance guard
@@ -8636,9 +8710,13 @@ def render_v3_drawing(
                         except Exception:
                             pass
 
-                # GAP-11 + H2-6 + R2-5: Draw CPK hexagon (<A>/<01>) or FAI circle ((B)/(02)) avoiding body, boxes, segs & future ext!
-                if cpk_sym:
+                # V5.9.1: Capture exact dimension text bbox (Model Space) + analytical minimum glyph-width guard
+                # so balloons NEVER touch/overlap formatted prefixes (6-, 3-Ø) or stacked asymmetric tolerances!
+                if new_ents:
                     dim_tbox = occupied_boxes[-1] if len(occupied_boxes) > prev_occ_len else None
+                    dim_text_h_ms: float | None = None
+                    dim_text_is_vert = False
+                    dim_mtext_raw = ""
                     for ne in new_ents:
                         if ne.dxftype() == "DIMENSION":
                             try:
@@ -8653,23 +8731,181 @@ def render_v3_drawing(
                                         min(dim_tbox[0], vb[0]), min(dim_tbox[1], vb[1]),
                                         max(dim_tbox[2], vb[2]), max(dim_tbox[3], vb[3]),
                                     )
+                                    occupied_boxes.append(vb)
+                                for te_item in t_e:
+                                    try:
+                                        if te_item.dxftype() == "MTEXT":
+                                            dim_text_h_ms = float(getattr(te_item.dxf, "char_height", 0.0) or 0.0) or dim_text_h_ms
+                                            rot_d = float(te_item.get_rotation())
+                                            dim_mtext_raw = str(getattr(te_item, "text", "") or "")
+                                        else:
+                                            dim_text_h_ms = float(getattr(te_item.dxf, "height", 0.0) or 0.0) or dim_text_h_ms
+                                            rot_d = float(getattr(te_item.dxf, "rotation", 0.0) or 0.0)
+                                            dim_mtext_raw = str(getattr(te_item.dxf, "text", "") or "")
+                                        if abs((rot_d % 180.0) - 90.0) <= 25.0:
+                                            dim_text_is_vert = True
+                                    except Exception:
+                                        pass
+                                if te_ext.has_data:
                                     break
                             except Exception:
                                 pass
-                    badge_ents = _draw_cpk_symbol_badge(
-                        msp,
-                        dim_tbox,
-                        cpk_sym,
-                        is_critical_cpk=is_crit_cpk,
-                        paper_scale=eff_scale_v,
-                        occupied_text_boxes=occupied_boxes,
-                        occupied_dim_segments=occupied_dim_segs,
-                        part_bbox=pbox_v,
-                        future_ext_coords=future_ext_coords_v,
-                        typo_scale=sheet_typo_scale,
+                        elif ne.dxftype() in ("TEXT", "MTEXT"):
+                            try:
+                                if ne.dxftype() == "MTEXT":
+                                    dim_text_h_ms = float(getattr(ne.dxf, "char_height", 0.0) or 0.0) or dim_text_h_ms
+                                    dim_mtext_raw = dim_mtext_raw or str(getattr(ne, "text", "") or "")
+                                else:
+                                    dim_text_h_ms = float(getattr(ne.dxf, "height", 0.0) or 0.0) or dim_text_h_ms
+                                    dim_mtext_raw = dim_mtext_raw or str(getattr(ne.dxf, "text", "") or "")
+                            except Exception:
+                                pass
+                    if dim_tbox is None:
+                        try:
+                            ne_ext = bbox.extents(new_ents)
+                            if ne_ext.has_data:
+                                dim_tbox = (
+                                    float(ne_ext.extmin.x), float(ne_ext.extmin.y),
+                                    float(ne_ext.extmax.x), float(ne_ext.extmax.y),
+                                )
+                        except Exception:
+                            dim_tbox = None
+
+                    raw_dim_tbox = dim_tbox
+
+                    # Format readable tolerance string for FAI balloon inspection table & analytical width guard
+                    tol_str_b = ""
+                    if isinstance(tol_cfg_sel, Mapping) and tol_cfg_sel.get("mode") not in (None, "NONE"):
+                        try:
+                            from .tolerance_engine import format_tolerance_value
+                            tol_str_b = str(format_tolerance_value(dict(tol_cfg_sel)) or "")
+                        except Exception:
+                            tol_str_b = ""
+                    elif is_ref_dim:
+                        tol_str_b = "(REF)"
+                    elif up_dev is not None and lo_dev is not None:
+                        if abs(up_dev + lo_dev) < 1e-6:
+                            tol_str_b = f"±{abs(up_dev):g}"
+                        else:
+                            tol_str_b = f"+{up_dev:g}/{lo_dev:+g}"
+
+                    # Analytical minimum text box expansion (guards against ezdxf MTEXT width underestimation!)
+                    if dim_tbox is not None:
+                        inv_s_tb = 1.0 / max(eff_scale_v, 0.05)
+                        text_h_ms = dim_text_h_ms if (dim_text_h_ms is not None and dim_text_h_ms > 1e-3) else (2.35 * inv_s_tb)
+                        cur_w_tb = max(dim_tbox[2] - dim_tbox[0], 0.0)
+                        cur_h_tb = max(dim_tbox[3] - dim_tbox[1], 0.0)
+                        if cur_h_tb > cur_w_tb * 1.15:
+                            dim_text_is_vert = True
+
+                        pref_vis = str(prefix or "").replace("%%c", "Ø").replace("%%C", "Ø").strip()
+                        if mode == "CIRCULAR_DIAMETER" and "Ø" not in pref_vis:
+                            pref_vis = f"{pref_vis}Ø" if pref_vis else "Ø"
+                        elif mode == "RADIUS" and not pref_vis.upper().startswith("R"):
+                            pref_vis = f"{pref_vis}R" if pref_vis else "R"
+                        nom_vis = f"{meas_nom_val:.1f}°" if mode == "ANGULAR_RAYS" else f"{meas_nom_val:.2f}"
+                        base_vis = f"{pref_vis}{nom_vis}"
+                        has_stacked_tol = bool(
+                            ("\\S" in dim_mtext_raw)
+                            or (up_dev is not None and lo_dev is not None and abs(float(up_dev) + float(lo_dev)) > 1e-6)
+                            or ("/" in tol_str_b and not is_ref_dim)
+                            or (
+                                isinstance(tol_cfg_sel, Mapping)
+                                and str(tol_cfg_sel.get("mode") or "").upper() in ("ASYMMETRIC", "LIMITS", "UNILATERAL", "FIT", "ISO_FIT")
+                            )
+                        )
+                        if has_stacked_tol:
+                            tol_parts = [p.strip() for p in re.split(r"[/^]", tol_str_b) if p.strip()]
+                            tol_vis_chars = max((len(p) for p in tol_parts), default=5) * 0.78
+                            est_chars = len(base_vis) + tol_vis_chars
+                        elif is_ref_dim:
+                            est_chars = len(base_vis) + 2
+                        else:
+                            est_chars = len(base_vis) + len(tol_str_b)
+
+                        # Also inspect actual rendered MTEXT string if longer (e.g., companion tags / thread callouts)
+                        if dim_mtext_raw:
+                            plain_m = re.sub(r"\\S([^;^]+)\^([^;]+);", lambda m: " " * int(round(max(len(m.group(1).strip()), len(m.group(2).strip())) * 0.78)), dim_mtext_raw)
+                            plain_m = re.sub(r"\\[A-Za-z][^;]*;", "", plain_m).replace("{", "").replace("}", "").replace("%%c", "Ø").replace("%%C", "Ø")
+                            max_line_m = max((len(ln.strip()) for ln in plain_m.split("\\P") if ln.strip()), default=0)
+                            est_chars = max(est_chars, float(max_line_m))
+
+                        char_w = 0.72 * text_h_ms
+                        min_along = est_chars * char_w + (2.2 * inv_s_tb if has_stacked_tol else 0.0)
+                        min_perp = text_h_ms * (1.70 if has_stacked_tol else 1.15)
+                        cx_tb = 0.5 * (dim_tbox[0] + dim_tbox[2])
+                        cy_tb = 0.5 * (dim_tbox[1] + dim_tbox[3])
+                        if dim_text_is_vert:
+                            new_w_tb = max(cur_w_tb, min_perp)
+                            new_h_tb = max(cur_h_tb, min_along)
+                        else:
+                            new_w_tb = max(cur_w_tb, min_along)
+                            new_h_tb = max(cur_h_tb, min_perp)
+                        dim_tbox = (
+                            cx_tb - 0.5 * new_w_tb,
+                            cy_tb - 0.5 * new_h_tb,
+                            cx_tb + 0.5 * new_w_tb,
+                            cy_tb + 0.5 * new_h_tb,
+                        )
+
+                    dim_name_b = str(
+                        sel.get("name")
+                        or intent.get("name")
+                        or intent.get("measurement_role")
+                        or intent.get("intent_id")
+                        or ""
                     )
-                    if badge_ents:
-                        ent_list_v.extend(badge_ents)
+                    hs_rec = {
+                        "intent_id": str(intent["intent_id"]),
+                        "view": v_key,
+                        "name": dim_name_b,
+                        "nominal_value": round(meas_nom_val, 3),
+                        "balloon_symbol": None,
+                        "model_bbox": dim_tbox,
+                    }
+                    rendered_dim_hotspots_ms.append(hs_rec)
+                    pending_dim_balloons_v.append({
+                        "intent_id": str(intent["intent_id"]),
+                        "view": v_key,
+                        "name": dim_name_b,
+                        "nominal_value": round(meas_nom_val, 3),
+                        "tolerance_str": tol_str_b,
+                        "is_ref_dim": is_ref_dim,
+                        "explicit_cpk_sym": cpk_sym,
+                        "is_crit_cpk": is_crit_cpk,
+                        "dim_tbox": dim_tbox,
+                        "raw_dim_tbox": raw_dim_tbox,
+                        "hotspot_ref": hs_rec,
+                    })
+
+            # V5.9.1 DEMO-1A: Defer main-view balloon placement until all main views have rendered their
+            # dimensions & process callouts so balloons strictly follow clockwise order with zero collisions!
+            if v_key != "detail_b":
+                pending_balloon_passes.append({
+                    "pending": pending_dim_balloons_v,
+                    "paper_scale": eff_scale_v,
+                    "occupied_boxes": occupied_boxes,
+                    "occupied_dim_segs": occupied_dim_segs,
+                    "part_bbox": pbox_v,
+                    "ent_list_v": ent_list_v,
+                })
+            else:
+                _place_view_sequential_balloons(
+                    msp,
+                    pending_dim_balloons_v,
+                    balloon_mode=eff_balloon_mode,
+                    paper_scale=eff_scale_v,
+                    occupied_text_boxes=occupied_boxes,
+                    occupied_dim_segments=occupied_dim_segs,
+                    part_bbox=pbox_v,
+                    ent_list_v=ent_list_v,
+                    typo_scale=sheet_typo_scale,
+                    used_balloon_nums=used_balloon_nums,
+                    seq_balloon_state=seq_balloon_state,
+                    fai_balloon_table=fai_balloon_table,
+                    balloon_color_scheme=eff_balloon_color_scheme,
+                    balloon_numbering_mode=eff_balloon_numbering_mode,
+                )
 
         for v, items in grouped_sels.items():
             if not items:
@@ -8932,6 +9168,53 @@ def render_v3_drawing(
                 aag=aag,
                 typo_scale=sheet_typo_scale,
             )
+
+        # V5.9.1 Forcecon-Authentic Sequential Balloons: Place CPK capsules (<01>..<K>) and FAI circles
+        # ((01)..(N)) in clockwise reading order AFTER dimensions, overlays, AND process callouts with
+        # strictly continuous numbering (ZERO orphan reference numbers, ZERO 14-Gate regressions)!
+        for _bp in pending_balloon_passes:
+            _place_view_sequential_balloons(
+                msp,
+                _bp["pending"],
+                balloon_mode=eff_balloon_mode,
+                paper_scale=_bp["paper_scale"],
+                occupied_text_boxes=_bp["occupied_boxes"],
+                occupied_dim_segments=_bp["occupied_dim_segs"],
+                part_bbox=_bp["part_bbox"],
+                ent_list_v=_bp["ent_list_v"],
+                typo_scale=sheet_typo_scale,
+                used_balloon_nums=used_balloon_nums,
+                seq_balloon_state=seq_balloon_state,
+                fai_balloon_table=fai_balloon_table,
+                balloon_color_scheme=eff_balloon_color_scheme,
+                balloon_numbering_mode=eff_balloon_numbering_mode,
+            )
+
+        # V5.9 DEMO-1B: Assembly BOM Item Balloons on primary orthographic view (multi-solid >= 2 solids only)
+        if eff_show_bom_balloons:
+            primary_bom_v = (
+                "front"
+                if "front" in view_order and "front" in projected
+                else next((vk for vk in view_order if vk in CANONICAL_ORTHO_VIEWS and vk in projected), None)
+            )
+            if primary_bom_v is not None and primary_bom_v in view_part_bboxes and primary_bom_v in view_offsets:
+                box_ox, box_oy = view_offsets[primary_bom_v]
+                bom_balloon_table = _draw_assembly_bom_balloons(
+                    msp,
+                    primary_bom_v,
+                    projected[primary_bom_v].get("visible") or (),
+                    box_ox,
+                    box_oy,
+                    view_part_bboxes[primary_bom_v],
+                    view_occupied_boxes[primary_bom_v],
+                    view_occupied_segs[primary_bom_v],
+                    view_entity_lists[primary_bom_v],
+                    paper_scale=paper_scale,
+                    aag=aag,
+                    canonical_frame=active_frame,
+                    solid_names=analysis.get("solid_names"),
+                    max_items=16,
+                )
 
         # R2-2: Compute TRUE Model Space extents per view = union(part_bbox, entity_extents, occupied_boxes, occupied_segs) + 4.0mm paper margin!
         sec_title_lbl = (
@@ -9445,7 +9728,7 @@ def render_v3_drawing(
             material_note=material_note,
             scale=paper_scale,
             viewports=vp_specs,
-            drawing_notes=drawing_notes,
+            drawing_notes=eff_drawing_notes_v5,
             general_tolerance_table=general_tolerance_table,
             spec_tables=eff_spec_tables,
             unmodeled_views=unmodeled_views_list,
@@ -9497,6 +9780,40 @@ def render_v3_drawing(
         except Exception as _ms_exc:
             logger.warning("Failed to export AutoCAD ModelSpace unified DXF: %s", _ms_exc)
         final_view_boxes = view_part_bboxes
+        if eff_balloon_numbering_mode == "dual":
+            final_fai_balloon_table = sorted(
+                fai_balloon_table,
+                key=lambda item: (
+                    0 if str(item.get("category") or "") == "CPK" else 1,
+                    0 if str(item.get("balloon_no") or "").isdigit() else 1,
+                    int(item["balloon_no"]) if str(item.get("balloon_no") or "").isdigit() else 0,
+                    str(item.get("balloon_no") or ""),
+                ),
+            )
+        else:
+            final_fai_balloon_table = sorted(
+                fai_balloon_table,
+                key=lambda item: (
+                    0 if str(item.get("balloon_no") or "").isdigit() else 1,
+                    int(item["balloon_no"]) if str(item.get("balloon_no") or "").isdigit() else 0,
+                    str(item.get("balloon_no") or ""),
+                ),
+            )
+        final_bom_balloon_table = list(bom_balloon_table)
+        final_dimension_hotspots = _build_dimension_hotspots_paper(
+            rendered_dim_hotspots_ms, vp_specs, paper_scale
+        )
+        final_interactive_2d_edges = _build_interactive_2d_edges_paper(
+            projected,
+            view_order,
+            view_offsets,
+            vp_specs,
+            paper_scale,
+            aag=aag,
+            cylinders=cylinders,
+            canonical_frame=active_frame,
+            max_edges=600,
+        )
         break
 
     rendered_views = list(view_order) + (["iso"] if rendered_iso_vp and "iso" not in view_order else [])
@@ -9540,4 +9857,14 @@ def render_v3_drawing(
         "notes_rendered_count": int(notes_layout_plan.get("rendered_note_count") or 0),
         "notes_column_count": int(notes_layout_plan.get("column_count") or 0),
         "heatpipe_thermal_zones": analysis.get("heatpipe_thermal_zones"),
+        "balloon_mode": eff_balloon_mode,
+        "balloon_color_scheme": eff_balloon_color_scheme,
+        "balloon_numbering_mode": eff_balloon_numbering_mode,
+        "show_bom_balloons": eff_show_bom_balloons,
+        "include_iso": include_iso,
+        "fai_balloon_table": final_fai_balloon_table,
+        "bom_balloon_table": final_bom_balloon_table,
+        "sheet_size_mm": [420.0, 297.0],
+        "dimension_hotspots": final_dimension_hotspots,
+        "interactive_2d_edges": final_interactive_2d_edges,
     }

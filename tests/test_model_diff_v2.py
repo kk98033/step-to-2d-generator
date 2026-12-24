@@ -36,6 +36,7 @@ from drawing_v3_aag.engine.model_diff_v2 import (
     ENGINE_VERSION,
     compare_step_files_v2,
     normalize_part_name,
+    reformat_ecn_reports,
 )
 
 
@@ -455,3 +456,465 @@ def test_d_real_company_step_revision_pair_smoke(tmp_path: Path):
         f"unch={face_stats['unchanged_face_count']} ({face_stats['unchanged_area_pct']}%) | "
         f"parts={len(res['parts_diff'])} | regions={len(res['diff_regions'])}"
     )
+
+
+def test_e_precision_vs_standard_sub_005mm_hole_radius_and_decimals(tmp_path: Path):
+    """(e) 0.015mm hole radius delta (Ø6.000->Ø6.030, +0.030mm) caught in precision(0.005mm), ignored in standard(0.05mm)."""
+    old_shape = _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.000)
+    new_shape = _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.030)
+    old_stp = _write_step_shape(old_shape, tmp_path / "hole_tol-R00.stp")
+    new_stp = _write_step_shape(new_shape, tmp_path / "hole_tol-R01.stp")
+
+    # 1) Precision mode (0.005 mm) with 3 decimal places
+    out_p3 = tmp_path / "out_prec_3dp"
+    res_p3 = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(out_p3),
+        precision_mode="precision",
+        decimal_places=3,
+    )
+    basis_p3 = res_p3["comparison_basis"]
+    assert basis_p3["precision_mode"] == "precision"
+    assert basis_p3["precision_label"] == "精密模式 (0.005 mm)"
+    assert basis_p3["decimal_places"] == 3
+    assert basis_p3["coordinate_frame"] == "WORLD_ORIGIN"
+    assert basis_p3["alignment_translation_mm"] == [0.0, 0.0, 0.0]
+    assert basis_p3["thresholds_mm"]["face_centroid_mm"] == 0.005
+    assert basis_p3["thresholds_mm"]["cylinder_radius_mm"] == 0.005
+    assert basis_p3["thresholds_mm"]["plane_offset_mm"] == 0.005
+    assert basis_p3["thresholds_mm"]["part_displacement_mm"] == 0.005
+    assert "0.005 mm" in basis_p3["criteria_summary_zh"]
+    assert res_p3["stats"]["comparison_basis"] == basis_p3
+
+    hole_regs_3 = [r for r in res_p3["diff_regions"] if r.get("feature_type") == "HOLE_DIAMETER_CHANGE"]
+    assert len(hole_regs_3) == 1, f"Expected precision hole change, got: {res_p3['diff_regions']}"
+    assert hole_regs_3[0]["delta_mm"] == pytest.approx(0.030, abs=1e-4)
+    assert "Ø6.000 → Ø6.030 mm (+0.030 mm)" in hole_regs_3[0]["description"]
+    assert res_p3["parts_diff"][0]["status"] == "MODIFIED"
+
+    wb3 = _assert_valid_reports(res_p3["reports"], expected_min_regions=1)
+    ws1_3 = wb3["總覽與量化指標"]
+    ws1_texts_3 = [str(cell.value or "") for row in ws1_3.iter_rows() for cell in row]
+    assert any("精密模式 (0.005 mm)" in t for t in ws1_texts_3)
+    assert any("小數 3 位" in t for t in ws1_texts_3)
+    ws3_3 = wb3["3D幾何差異熱區明細"]
+    assert "Ø6.000 → Ø6.030 mm (+0.030 mm)" in str(ws3_3.cell(row=2, column=5).value)
+    assert ws3_3.cell(row=2, column=6).number_format == "0.000"
+
+    with open(res_p3["reports"]["csv"], "r", encoding="utf-8-sig", newline="") as fc:
+        csv_rows_3 = list(csv.DictReader(fc))
+    basis_rows_3 = [r for r in csv_rows_3 if r["記錄類型"] == "BASIS"]
+    region_rows_3 = [r for r in csv_rows_3 if r["記錄類型"] == "REGION"]
+    assert len(basis_rows_3) == 1 and "0.005" in basis_rows_3[0]["體積或面積變化"]
+    assert any("+0.030 mm" in r["工程說明"] for r in region_rows_3)
+
+    # 2) Precision mode with 4 decimal places (both direct & via reformat_ecn_reports)
+    out_p4 = tmp_path / "out_prec_4dp"
+    res_p4 = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(out_p4),
+        precision_mode="precision",
+        decimal_places=4,
+    )
+    assert res_p4["comparison_basis"]["decimal_places"] == 4
+    hole_regs_4 = [r for r in res_p4["diff_regions"] if r.get("feature_type") == "HOLE_DIAMETER_CHANGE"]
+    assert len(hole_regs_4) == 1
+    assert "Ø6.0000 → Ø6.0300 mm (+0.0300 mm)" in hole_regs_4[0]["description"]
+
+    wb4 = _assert_valid_reports(res_p4["reports"], expected_min_regions=1)
+    ws3_4 = wb4["3D幾何差異熱區明細"]
+    assert "Ø6.0000 → Ø6.0300 mm (+0.0300 mm)" in str(ws3_4.cell(row=2, column=5).value)
+    assert ws3_4.cell(row=2, column=6).number_format == "0.0000"
+    with open(res_p4["reports"]["csv"], "r", encoding="utf-8-sig", newline="") as fc:
+        csv_rows_4 = list(csv.DictReader(fc))
+    assert any("+0.0300 mm" in r["工程說明"] for r in csv_rows_4 if r["記錄類型"] == "REGION")
+
+    # Fast reformat of 3dp directory into 4dp reports
+    reformatted = reformat_ecn_reports(str(out_p3), decimal_places=4)
+    wb_ref = _assert_valid_reports(reformatted, expected_min_regions=1)
+    assert "Ø6.0000 → Ø6.0300 mm (+0.0300 mm)" in str(wb_ref["3D幾何差異熱區明細"].cell(row=2, column=5).value)
+    assert wb_ref["3D幾何差異熱區明細"].cell(row=2, column=6).number_format == "0.0000"
+
+    # 3) Standard mode (0.05 mm) cleanly treats 0.015 mm radius delta as sub-threshold
+    out_std = tmp_path / "out_std_hole"
+    res_std = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(out_std),
+        precision_mode="standard",
+        decimal_places=3,
+    )
+    assert res_std["comparison_basis"]["precision_mode"] == "standard"
+    assert res_std["comparison_basis"]["thresholds_mm"]["cylinder_radius_mm"] == 0.05
+    assert res_std["diff_regions"] == []
+    assert res_std["stats"]["face_stats"]["unchanged_area_pct"] == 100.0
+    assert res_std["parts_diff"][0]["status"] == "UNCHANGED"
+
+
+def test_f_precision_vs_standard_planar_shift_0020mm(tmp_path: Path):
+    """(f) 0.020mm planar face shift caught in precision(0.005mm) to 3 & 4 decimals, ignored in standard(0.05mm)."""
+    old_shape = _make_box_with_hole(length=60.000, width=40.0, height=15.0, hole_diam=6.0)
+    new_shape = _make_box_with_hole(length=60.020, width=40.0, height=15.0, hole_diam=6.0)
+    old_stp = _write_step_shape(old_shape, tmp_path / "plane_shift-R00.stp")
+    new_stp = _write_step_shape(new_shape, tmp_path / "plane_shift-R01.stp")
+
+    res_p3 = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(tmp_path / "out_plane_p3"),
+        precision_mode="precision",
+        decimal_places=3,
+    )
+    shift_regs = [r for r in res_p3["diff_regions"] if r.get("feature_type") == "PLANAR_SHIFT"]
+    assert len(shift_regs) == 1, f"Expected +0.020 mm planar shift region, got: {res_p3['diff_regions']}"
+    assert shift_regs[0]["delta_mm"] == pytest.approx(0.020, abs=1e-4)
+    assert "+0.020 mm" in shift_regs[0]["description"]
+    assert "X" in shift_regs[0]["description"]
+    assert res_p3["stats"]["diff"]["bbox"][0] == pytest.approx(0.020, abs=1e-4)
+    assert res_p3["parts_diff"][0]["status"] == "MODIFIED"
+
+    res_p4 = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(tmp_path / "out_plane_p4"),
+        precision_mode="precision",
+        decimal_places=4,
+    )
+    shift_regs_4 = [r for r in res_p4["diff_regions"] if r.get("feature_type") == "PLANAR_SHIFT"]
+    assert len(shift_regs_4) == 1 and "+0.0200 mm" in shift_regs_4[0]["description"]
+
+    res_std = compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(tmp_path / "out_plane_std"),
+        precision_mode="standard",
+        decimal_places=3,
+    )
+    assert res_std["diff_regions"] == []
+    assert res_std["stats"]["face_stats"]["unchanged_area_pct"] == 100.0
+    assert res_std["parts_diff"][0]["status"] == "UNCHANGED"
+
+
+def test_g_centroid_alignment_and_basis_disclosure(tmp_path: Path):
+    """(g) align_centroids=True ignores whole-model rigid shift and discloses translation vector in comparison_basis."""
+    base_shape = _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.000)
+    shifted_identical = _translate_shape(base_shape, 12.345, -4.500, 2.250)
+    shifted_and_enlarged = _translate_shape(
+        _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.030),
+        10.000,
+        0.000,
+        0.000,
+    )
+
+    old_stp = _write_step_shape(base_shape, tmp_path / "align_old.stp")
+    new_shift_stp = _write_step_shape(shifted_identical, tmp_path / "align_shift.stp")
+    new_combo_stp = _write_step_shape(shifted_and_enlarged, tmp_path / "align_combo.stp")
+
+    # 1) World origin detects rigid shift as MOVED
+    res_world = compare_step_files_v2(
+        old_stp,
+        new_shift_stp,
+        str(tmp_path / "out_align_world"),
+        precision_mode="precision",
+        decimal_places=3,
+        align_centroids=False,
+    )
+    assert res_world["comparison_basis"]["coordinate_frame"] == "WORLD_ORIGIN"
+    assert res_world["comparison_basis"]["alignment_translation_mm"] == [0.0, 0.0, 0.0]
+    assert res_world["parts_diff"][0]["status"] == "MOVED"
+    assert res_world["parts_diff"][0]["dx"] == pytest.approx(12.345, abs=1e-3)
+    assert res_world["parts_diff"][0]["dy"] == pytest.approx(-4.500, abs=1e-3)
+    assert res_world["parts_diff"][0]["dz"] == pytest.approx(2.250, abs=1e-3)
+    assert "12.345" in res_world["parts_diff"][0]["summary"]
+
+    # 2) Centroid-aligned ignores rigid shift completely -> 100% unchanged
+    res_aligned = compare_step_files_v2(
+        old_stp,
+        new_shift_stp,
+        str(tmp_path / "out_align_centroid"),
+        precision_mode="precision",
+        decimal_places=3,
+        align_centroids=True,
+    )
+    basis_al = res_aligned["comparison_basis"]
+    assert basis_al["coordinate_frame"] == "CENTROID_ALIGNED"
+    assert basis_al["align_centroids"] is True
+    assert basis_al["alignment_translation_mm"][0] == pytest.approx(-12.345, abs=1e-3)
+    assert basis_al["alignment_translation_mm"][1] == pytest.approx(4.500, abs=1e-3)
+    assert basis_al["alignment_translation_mm"][2] == pytest.approx(-2.250, abs=1e-3)
+    assert res_aligned["diff_regions"] == []
+    assert res_aligned["stats"]["face_stats"]["unchanged_area_pct"] == 100.0
+    assert res_aligned["parts_diff"][0]["status"] == "UNCHANGED"
+
+    wb_al = _assert_valid_reports(res_aligned["reports"], expected_min_regions=0)
+    ws1_texts = [str(cell.value or "") for row in wb_al["總覽與量化指標"].iter_rows() for cell in row]
+    assert any("CENTROID_ALIGNED" in t for t in ws1_texts)
+    assert any("-12.345" in t for t in ws1_texts)
+
+    # 3) Rigid +10mm shift + 0.030mm hole enlargement with align_centroids=True isolates ONLY the hole edit
+    res_combo = compare_step_files_v2(
+        old_stp,
+        new_combo_stp,
+        str(tmp_path / "out_align_combo"),
+        precision_mode="precision",
+        decimal_places=4,
+        align_centroids=True,
+    )
+    assert res_combo["comparison_basis"]["coordinate_frame"] == "CENTROID_ALIGNED"
+    hole_regs = [r for r in res_combo["diff_regions"] if r.get("feature_type") == "HOLE_DIAMETER_CHANGE"]
+    assert len(hole_regs) == 1
+    assert "+0.0300 mm" in hole_regs[0]["description"]
+
+
+# ---------------------------------------------------------------------------
+# FastAPI Endpoint Tests: Async Queue-Backed & Sync Recompute (V5.9.1 Track 6)
+# ---------------------------------------------------------------------------
+
+
+def _setup_isolated_diff_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, diff_id: str):
+    """Prepare an isolated TestClient + temp IdentityStore + precomputed diff dir."""
+    from fastapi.testclient import TestClient
+
+    from web_app.backend import account_api, server
+    from web_app.backend.identity_store import IdentityStore
+
+    test_store = IdentityStore(f"sqlite:///{(tmp_path / f'{diff_id}.db').as_posix()}")
+    monkeypatch.setattr(account_api, "store", test_store)
+    monkeypatch.setattr(server, "identity_store", test_store)
+
+    out_root = tmp_path / "output"
+    out_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(server, "OUTPUT_DIR", str(out_root))
+
+    old_shape = _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.000)
+    new_shape = _make_box_with_hole(length=60.0, width=40.0, height=15.0, hole_diam=6.030)
+    old_stp = _write_step_shape(old_shape, tmp_path / f"{diff_id}_old.stp")
+    new_stp = _write_step_shape(new_shape, tmp_path / f"{diff_id}_new.stp")
+
+    diff_dir = out_root / diff_id
+    compare_step_files_v2(
+        old_stp,
+        new_stp,
+        str(diff_dir),
+        precision_mode="standard",
+        decimal_places=3,
+        align_centroids=False,
+    )
+
+    client = TestClient(server.app)
+    login = client.post(
+        "/api/auth/login",
+        json={
+            "email_local": "admin",
+            "email_domain": "forcecon.com.tw",
+            "password": "ForceconAdmin!2026",
+        },
+    )
+    assert login.status_code == 200, f"Admin login failed: {login.text}"
+    admin_user_id = login.json()["user"]["id"]
+
+    test_store.claim_model(diff_id, admin_user_id, "box_old.stp vs box_new.stp")
+    server._write_diff_meta(
+        str(diff_dir),
+        {
+            "diff_id": diff_id,
+            "job_id": f"parent_{diff_id}",
+            "owner_user_id": admin_user_id,
+            "filename": "box_old.stp vs box_new.stp",
+            "old_path": old_stp,
+            "new_path": new_stp,
+            "precision_mode": "standard",
+            "decimal_places": 3,
+            "align_centroids": False,
+        },
+    )
+    return server, test_store, client
+
+
+def test_h_async_recompute_queue_polling_and_audit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """(h) Async POST /api/model-diff/{diff_id}/recompute returns job_id + queue_position,
+    polls GET /api/jobs/{job_id} to completed with full recompute_result, and audits queue_wait_ms.
+    """
+    diff_id = "diff_async_recomp"
+    server, test_store, client = _setup_isolated_diff_api(tmp_path, monkeypatch, diff_id)
+
+    with server.jobs_lock:
+        saved_jobs = dict(server.jobs)
+        server.jobs.clear()
+
+    slot_held = False
+    try:
+        # Static route /api/jobs/active must not be shadowed by /api/jobs/{job_id}
+        active_resp = client.get("/api/jobs/active")
+        assert active_resp.status_code == 200
+        assert active_resp.json()["job"] is None
+
+        # Force capacity=1 and occupy the slot so the async job genuinely queues
+        monkeypatch.setattr(server, "_analysis_capacity", lambda: 1)
+        slot_held = server.analysis_slots.acquire(lambda: 1, blocking=False)
+        assert slot_held is True
+
+        submit_resp = client.post(
+            f"/api/model-diff/{diff_id}/recompute",
+            json={
+                "precision_mode": "precision",
+                "decimal_places": 4,
+                "align_centroids": False,
+                "async_mode": True,
+            },
+        )
+        assert submit_resp.status_code in (200, 202), submit_resp.text
+        submit_data = submit_resp.json()
+        assert submit_data["async_job"] is True
+        job_id = submit_data["job_id"]
+        assert job_id.startswith("diffrecomp_")
+        assert submit_data["diff_id"] == diff_id
+        assert submit_data["status"] == "queued"
+        assert submit_data["queue_position"] >= 1
+        assert submit_data["active_analysis"] == 1
+        assert submit_data["analysis_capacity"] == 1
+        assert submit_data["precision_mode"] == "precision"
+        assert submit_data["decimal_places"] == 4
+        assert submit_data["align_centroids"] is False
+
+        # Hold the slot briefly so queue_wait_ms > 0 and verify queued poll state
+        time.sleep(0.08)
+        queued_poll = client.get(f"/api/jobs/{job_id}")
+        assert queued_poll.status_code == 200, queued_poll.text
+        queued_data = queued_poll.json()
+        assert queued_data["job_id"] == job_id
+        assert queued_data["status"] == "queued"
+        assert queued_data["queue_position"] >= 1
+        assert queued_data["progress"] == pytest.approx(0.05)
+
+        # Duplicate concurrent submission by same user must return 409
+        dup_resp = client.post(
+            f"/api/model-diff/{diff_id}/recompute",
+            json={"precision_mode": "standard", "async_mode": True},
+        )
+        assert dup_resp.status_code == 409
+
+        # Release capacity slot so worker executes recompute
+        server.analysis_slots.release()
+        slot_held = False
+
+        deadline = time.monotonic() + 25.0
+        final_poll = None
+        while time.monotonic() < deadline:
+            poll_resp = client.get(f"/api/jobs/{job_id}")
+            assert poll_resp.status_code == 200, poll_resp.text
+            poll_data = poll_resp.json()
+            if poll_data["status"] in ("completed", "error"):
+                final_poll = poll_data
+                break
+            time.sleep(0.05)
+
+        assert final_poll is not None, "Async recompute job timed out"
+        assert final_poll["status"] == "completed", f"Recompute failed: {final_poll}"
+        assert final_poll["progress"] == pytest.approx(1.0)
+        assert final_poll["message"] == "重新比對完成"
+
+        res = final_poll.get("recompute_result")
+        assert isinstance(res, dict), "Completed job payload must include recompute_result"
+        for required_key in (
+            "diff_id",
+            "diff_result",
+            "stats",
+            "comparison_basis",
+            "tree_old",
+            "tree_new",
+            "parts_diff",
+            "diff_regions",
+            "reports",
+            "duration_ms",
+            "queue_wait_ms",
+            "precision_mode",
+            "decimal_places",
+            "align_centroids",
+            "region_count",
+        ):
+            assert required_key in res, f"Missing {required_key} in recompute_result"
+
+        assert res["diff_id"] == diff_id
+        assert res["precision_mode"] == "precision"
+        assert res["decimal_places"] == 4
+        assert res["align_centroids"] is False
+        assert res["region_count"] == 1
+        assert len(res["diff_regions"]) == 1
+        assert "+0.0300 mm" in res["diff_regions"][0]["description"]
+        assert res["duration_ms"] > 0
+        assert res["queue_wait_ms"] >= 50.0
+
+        # Verify model_diff.recompute audit event recorded queue_wait_ms & duration_ms
+        events = test_store.list_audit_events(limit=50)
+        recomp_events = [
+            ev
+            for ev in events
+            if ev.get("action") == "model_diff.recompute" and ev.get("target_id") == diff_id
+        ]
+        assert len(recomp_events) >= 1, f"Missing model_diff.recompute audit event in {events}"
+        details = recomp_events[0]["details"]
+        assert details["queue_wait_ms"] >= 50.0
+        assert details["duration_ms"] > 0
+        assert details["precision_mode"] == "precision"
+        assert details["decimal_places"] == 4
+    finally:
+        if slot_held:
+            server.analysis_slots.release()
+        with server.jobs_lock:
+            server.jobs.clear()
+            server.jobs.update(saved_jobs)
+        client.close()
+        test_store.close()
+
+
+def test_i_sync_recompute_backward_compat_and_audit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """(i) Synchronous POST /api/model-diff/{diff_id}/recompute (async_mode=False) remains backward-compatible."""
+    diff_id = "diff_sync_recomp"
+    server, test_store, client = _setup_isolated_diff_api(tmp_path, monkeypatch, diff_id)
+
+    with server.jobs_lock:
+        saved_jobs = dict(server.jobs)
+        server.jobs.clear()
+
+    try:
+        resp = client.post(
+            f"/api/model-diff/{diff_id}/recompute",
+            json={
+                "precision_mode": "precision",
+                "decimal_places": 3,
+                "align_centroids": False,
+                "async_mode": False,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert "async_job" not in data
+        assert data["diff_id"] == diff_id
+        assert data["precision_mode"] == "precision"
+        assert data["decimal_places"] == 3
+        assert data["align_centroids"] is False
+        assert data["region_count"] == 1
+        assert len(data["diff_regions"]) == 1
+        assert data["duration_ms"] > 0
+        assert data["queue_wait_ms"] >= 0.0
+        assert data["diff_result"]
+        assert data["reports"]
+
+        events = test_store.list_audit_events(limit=50)
+        recomp_events = [
+            ev
+            for ev in events
+            if ev.get("action") == "model_diff.recompute" and ev.get("target_id") == diff_id
+        ]
+        assert len(recomp_events) >= 1
+        assert recomp_events[0]["details"]["queue_wait_ms"] >= 0.0
+        assert recomp_events[0]["details"]["duration_ms"] > 0
+    finally:
+        with server.jobs_lock:
+            server.jobs.clear()
+            server.jobs.update(saved_jobs)
+        client.close()
+        test_store.close()
