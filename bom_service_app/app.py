@@ -16,6 +16,7 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 import bom_parse as bp
+import bom_rules as br
 import bom_service as bs   # 只用料號抽取與 3D 零件讀取
 
 LIB = Path(os.environ.get("BOM_LIBRARY_DIR", str(HERE / "library")))
@@ -77,8 +78,14 @@ def products():
     return g
 
 
+def previous(d):
+    v = products()[d["product_no"] or d["filename"]]
+    i = next(i for i, x in enumerate(v) if x["id"] == d["id"])
+    return next((x for x in v[i + 1:] if x["revision"] != d["revision"]), None)
+
+
 def brief(d):
-    return {"id": d["id"], "revision": d["revision"], "filename": d["filename"], "rows": d["n_rows"], "checks": len(d["checks"]), "uploaded": bool(d.get("uploaded_at"))}
+    return {"id": d["id"], "revision": d["revision"], "filename": d["filename"], "rows": len(rows_of(d)), "uploaded": bool(d.get("uploaded_at"))}
 
 
 def get(doc_id):
@@ -88,30 +95,12 @@ def get(doc_id):
     return d
 
 
-def rows_of(d):
-    return [(s["label"], r) for sh in d["sheets"] for s in sh["sections"] for r in s["rows"]]
+rows_of = br.rows_of   # 不含已標示移出的料件
 
 
 # ---------- 比較與對帳 ----------
-FIELDS = [("item", "代號"), ("name", "品名"), ("spec", "規格／製程"), ("qty", "數量"), ("supplier", "廠商"), ("assembly", "組件"), ("rev3d", "3D版別"), ("rev2d", "2D版別"), ("note", "備註")]
-
-
 def diff(a, b):
-    def index(d):
-        out, seen = {}, defaultdict(int)
-        for label, r in rows_of(d):
-            k = r["part_no"] or f'{r["item"]} {r["name"]}'
-            out[(k, seen[k])] = (label, r); seen[k] += 1
-        return out
-    A, B = index(a), index(b)
-    row = lambda kind, label, r, ch=(): {"kind": kind, "section": label, "item": r["item"], "part_no": r["part_no"], "name": r["name"], "qty": r["qty"], "changes": list(ch)}
-    res = [row("新增", *B[k]) for k in B if k not in A] + [row("刪除", *A[k]) for k in A if k not in B]
-    for k in B:
-        if k in A:
-            ch = [{"field": t, "old": A[k][1][f], "new": B[k][1][f]} for f, t in FIELDS if A[k][1][f] != B[k][1][f]]
-            if ch:
-                res.append(row("修改", *B[k], ch))
-    return {"a": brief(a), "b": brief(b), "product_no": b["product_no"], "same": len(set(A) & set(B)) - sum(r["kind"] == "修改" for r in res), "rows": res}
+    return {"a": brief(a), "b": brief(b), "product_no": b["product_no"], **br.diff(a, b)}
 
 
 def model_parts(model_id, request):
@@ -145,6 +134,7 @@ def candidates(model_id, parts):
 
 def reconcile(model_id, parts, d):
     rows = rows_of(d)
+    gone = {r["part_no"] for _, r in br.rows_all(d) if br.removed(r) and r["part_no"]}
     first, by_item = {}, {}
     for label, r in rows:
         if r["part_no"]:
@@ -167,7 +157,8 @@ def reconcile(model_id, parts, d):
         if m := re.search(r"[-_]([RA]\d{2})(?![0-9A-Z])", x["part_id"].upper()):
             rec["rev_3d"] = m[1]
         if not p:
-            rec["status"] = "料號不在 BOM" if has else "3D 名稱沒有料號"
+            rec["part_no"] = match(x["part_id"], gone) or ""
+            rec["status"] = "BOM 已標示移出" if rec["part_no"] else "料號不在 BOM" if has else "3D 名稱沒有料號"
         else:
             r = first[p][1]; seen[p] += x["qty_3d"]
             rec.update(name=r["name"], qty_bom=r["qty"], rev_bom=r["rev3d"], status="相符")
@@ -176,7 +167,7 @@ def reconcile(model_id, parts, d):
         if rec["status"] == "相符":
             q = bp.qty_num(rec["qty_bom"])
             if q is not None and abs(q - seen[rec["part_no"]]) > 1e-6:
-                rec["status"] = "數量不同"
+                rec["status"] = "數量不同"; rec["qty_3d"] = seen[rec["part_no"]]   # 顯示這個料號在 3D 的總數
             elif rec["rev_3d"] and rec["rev_bom"] and rec["rev_3d"] not in re.split(r"\s*=\s*", rec["rev_bom"]):
                 rec["status"] = "版別不同"
     for label, r in rows:
@@ -235,7 +226,9 @@ def list_products():
 
 @app.get("/api/bom/doc/{doc_id}", dependencies=[Depends(user)])
 def doc(doc_id: str):
-    return get(doc_id)
+    d = get(doc_id); prev = previous(d)
+    sheets = [{**sh, "sections": [{**s, "rows": [{**r, "removed": br.removed(r)} for r in s["rows"]]} for s in sh["sections"]]} for sh in d["sheets"]]
+    return {**d, "sheets": sheets, "kind": br.kind_of(d), "checks": br.checks(d, prev), "compared": prev["revision"] if prev and br.consecutive(prev, d) else ""}
 
 
 @app.get("/api/bom/file/{doc_id}", dependencies=[Depends(user)])
@@ -274,8 +267,8 @@ def search(q: str, all: bool = False, export: bool = False):
 def compare(a: str, b: str, export: bool = False):
     r = diff(get(a), get(b))
     if export:
-        return xlsx(f'{r["product_no"]} {r["a"]["revision"]} → {r["b"]["revision"]}', ["變更", "區塊", "代號", "料號", "品名", "數量", "差異"],
-                    [[x["kind"], x["section"], x["item"], x["part_no"], x["name"], x["qty"], "\n".join(f'{c["field"]}：{c["old"] or "（空）"} → {c["new"] or "（空）"}' for c in x["changes"])] for x in r["rows"]],
+        return xlsx(f'{r["product_no"]} {r["a"]["revision"]} → {r["b"]["revision"]}', ["變更", "區塊", "代號", "料號", "品名", "數量", "差異", "標示"],
+                    [[x["kind"], x["section"], x["item"], x["part_no"], x["name"], x["qty"], "\n".join(f'{c["field"]}：{c["old"] or "（空）"} → {c["new"] or "（空）"}' for c in x["changes"]), x["mark"]] for x in r["rows"]],
                     f'BOM_比較_{r["product_no"]}_{r["a"]["revision"]}_{r["b"]["revision"]}.xlsx')
     return r
 
@@ -322,11 +315,12 @@ async def upload(request: Request, filename: str, u=Depends(admin)):
             return {"status": "exists", **brief(DOCS[d["id"]]), "product_no": DOCS[d["id"]]["product_no"]}
         same = products().get(d["product_no"])
         d.update(family=same[0].get("family", "") if same else "", case=same[0].get("case", "") if same else d["sheets"][0]["machine"],
+                 checks=[],   # 留著舊欄位，退回舊版程式時仍讀得到
                  old=False, source="網頁上傳", uploaded_at=datetime.now().isoformat(timespec="seconds"), uploaded_by=u.get("email") or u.get("id"))
         (UP / (d["id"] + Path(name).suffix.lower())).write_bytes(data)
         tmp = UP / (d["id"] + ".tmp"); tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8"); tmp.replace(UP / (d["id"] + ".json"))
         DOCS[d["id"]] = d
-    return {"status": "added", **brief(d), "product_no": d["product_no"], "check_list": d["checks"]}
+    return {"status": "added", **brief(d), "product_no": d["product_no"], "check_list": br.checks(d, previous(d))}
 
 
 @app.delete("/api/bom/doc/{doc_id}")

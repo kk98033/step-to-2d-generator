@@ -24,29 +24,63 @@ def _txt(v):
     return re.sub(r"[ \t\r\n]+", " ", str(v)).strip()
 
 
+def _md(v, fmt):
+    """分數 1/18 被 Excel 存成日期時，格式只有月/日、沒有年；還原成畫面上看到的 1/18。"""
+    return f"{v.month}/{v.day}" if isinstance(v, (dt.datetime, dt.date)) and "y" not in (fmt or "").lower() else None
+
+
+def _yellow(rgb):
+    return bool(rgb) and rgb[0] > 200 and rgb[1] > 180 and rgb[2] < 160
+
+
+def _xls_yellow(wb, s, r, c):
+    b = wb.xf_list[s.cell_xf_index(r, c)].background
+    return b.fill_pattern > 0 and _yellow(wb.colour_map.get(b.pattern_colour_index))
+
+
+def _xlsx_yellow(cell):
+    f = getattr(cell, "fill", None)
+    if not f or f.fill_type != "solid":
+        return False
+    c = f.fgColor
+    if c.type == "rgb" and isinstance(c.rgb, str):
+        return _yellow(tuple(int(c.rgb[-6:][i:i + 2], 16) for i in (0, 2, 4)))
+    return c.type == "indexed" and c.indexed in (5, 13, 34, 43)
+
+
 def _grids(data, filename):
+    """回傳 (工作表名, 文字列, 每列黃底的欄號, 每列「分數存成日期」的欄號)。黃底是力致標示設變的方式。"""
     if filename.lower().endswith(".xls"):
         import xlrd
-        wb = xlrd.open_workbook(file_contents=data)
+        wb = xlrd.open_workbook(file_contents=data, formatting_info=True)
         for s in wb.sheets():
-            rows = []
+            rows, ys, ds = [], [], []
             for r in range(min(s.nrows, MAX_ROWS)):
-                row = []
+                row = []; ds.append(set())
                 for c in range(min(s.ncols, MAX_COLS)):
                     x = s.cell(r, c)
                     if x.ctype == xlrd.XL_CELL_DATE:
-                        row.append(_txt(xlrd.xldate_as_datetime(x.value, wb.datemode)))
+                        v = xlrd.xldate_as_datetime(x.value, wb.datemode)
+                        t = _md(v, wb.format_map[wb.xf_list[s.cell_xf_index(r, c)].format_key].format_str)
+                        row.append(t or _txt(v))
+                        if t:
+                            ds[-1].add(c)
                     elif x.ctype in (xlrd.XL_CELL_ERROR, xlrd.XL_CELL_BLANK, xlrd.XL_CELL_EMPTY):
                         row.append("")
                     else:
                         row.append(_txt(x.value))
                 rows.append(row)
-            yield s.name, rows
+                ys.append({c for c in range(len(row)) if _xls_yellow(wb, s, r, c)})
+            yield s.name, rows, ys, ds
     else:
         import openpyxl
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         for s in wb.worksheets:
-            yield s.title, [[_txt(v) for v in r] for r in s.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLS, values_only=True)]
+            rows, ys, ds = [], [], []
+            for r in s.iter_rows(max_row=MAX_ROWS, max_col=MAX_COLS):
+                t = [_md(x.value, getattr(x, "number_format", "y")) for x in r]
+                rows.append([a or _txt(x.value) for a, x in zip(t, r)]); ds.append({c for c, a in enumerate(t) if a}); ys.append({c for c, x in enumerate(r) if _xlsx_yellow(x)})
+            yield s.title, rows, ys, ds
 
 
 def _header(row):
@@ -72,7 +106,7 @@ def formula(s):
     return ITEM.findall(re.sub(r"[(（][^)）]*[)）]", "", s or "").upper())
 
 
-def parse_sheet(name, rows):
+def parse_sheet(name, rows, ys, ds):
     out = {"sheet": name, "title": "", "customer": "", "machine": "", "doc_no": "", "sections": [], "ecn": [], "sign": {}}
     cur = cols = None
     ecn_at = None
@@ -123,9 +157,11 @@ def parse_sheet(name, rows):
         rec = {k: "" for k in ("rev3d", "rev2d", "item", "part_no", "name", "spec", "qty", "supplier", "assembly", "note")}
         for c, k in cols.items():
             rec[k] = row[c]
+        rec["y"] = [k for c, k in cols.items() if c in ys[i]]
+        rec["qty_date"] = any(k == "qty" and c in ds[i] for c, k in cols.items())
         if not (rec["item"] or rec["part_no"] or rec["name"]):
             continue
-        if not any(rec[k] for k in rec if k not in ("item", "rev3d", "rev2d")):
+        if not any(rec[k] for k in rec if k not in ("item", "rev3d", "rev2d", "y", "qty_date")):
             continue   # 只有代號的預留空列
         pno = rec["part_no"].upper().replace(" ", "")
         if re.search(r"[^\x00-\x7f]", pno) and not rec["name"]:
@@ -138,41 +174,19 @@ def parse_sheet(name, rows):
             for r in s["rows"]:
                 if formula(r["supplier"]):
                     r["assembly"], r["supplier"] = r["supplier"], ""
+                    r["y"] = ["assembly" if k == "supplier" else k for k in r["y"]]
             if any(r["assembly"] for r in s["rows"]):
                 s["columns"] = [["assembly", "組件"] if k == "supplier" else [k, v] for k, v in s["columns"]]
     out["ecn"].sort(key=lambda e: e["rev"])
     return out if any(s["rows"] for s in out["sections"]) else None
 
 
-def checks(sheets):
-    res = []
-    for sh in sheets:
-        rows = [(s["label"], r) for s in sh["sections"] for r in s["rows"]]
-        items = Counter(r["item"] for _, r in rows if ITEM.fullmatch(r["item"]))
-        pre = f'{sh["sheet"]}：' if len(sheets) > 1 else ""
-        dup = [k for k, n in items.items() if n > 1]
-        if dup:
-            res.append(f'{pre}代號重複：{"、".join(dup)}')
-        for label, r in rows:
-            who = f'{pre}{r["item"] or r["part_no"] or r["name"]}'
-            if not ITEM.fullmatch(r["item"]):
-                continue   # X（取消）或說明列
-            if not r["part_no"]:
-                res.append(f"{who} 沒有料號")
-            if not r["qty"]:
-                res.append(f"{who} 沒有數量")
-            miss = sorted({x for x in formula(r["assembly"]) if x not in items})
-            if miss:
-                res.append(f'{who} 的組件用到不存在的代號：{"、".join(miss)}')
-    return res
-
-
 def parse(data, filename):
-    sheets = [p for n, g in _grids(data, filename) if (p := parse_sheet(n, g))]
+    sheets = [p for x in _grids(data, filename) if (p := parse_sheet(*x))]
     if not sheets:
         raise ValueError("檔案內找不到 BOM 表（需要有「代號、料號、品名」的表頭）")
     stem = re.sub(r"\.xlsx?$", "", filename, flags=re.I)
     m = re.search(r"(?<![A-Z0-9])([0-9][A-Z0-9]{8,12})(?![A-Z0-9])", stem.upper()) or re.search(r"(0[A-Z0-9]{8,12})", sheets[0]["title"].upper())
     r = re.search(r"-([A-Z]\d{1,2})(?=[-_. ()（]|$)", stem.upper()) or re.match(r"([A-Z]\d{2})", sheets[0]["doc_no"].upper())
     return {"id": hashlib.sha256(data).hexdigest()[:16], "filename": filename, "product_no": m[1] if m else "", "revision": r[1] if r else "",
-            "sheets": sheets, "checks": checks(sheets), "n_rows": sum(len(s["rows"]) for sh in sheets for s in sh["sections"])}
+            "sheets": sheets, "n_rows": sum(len(s["rows"]) for sh in sheets for s in sh["sections"])}
