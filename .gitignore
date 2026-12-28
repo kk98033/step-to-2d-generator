@@ -108,6 +108,9 @@ examples_out.json
 auto_2d_drawing/test_single_out.txt
 docs/**
 !docs/deployment-docker.md
+!docs/handoff/
+!docs/handoff/TEAM_HANDOVER_GUIDE.md
+!docs/handoff/UX3_PHASE2_2D_DIRECT_PICKING_SPEC.md
 !docs/generated/
 !docs/generated/api_graph.json
 experimental_lab/**/*.md
